@@ -23,27 +23,42 @@ const IngressHeader = "X-Eurobase-Ingress"
 // (ConfigureIngressFromEnv).
 var (
 	ingressSecret  []byte // empty: not configured
+	ingressPrev    []byte // previous value, accepted during a rotation
 	ingressEnforce bool
 )
 
 // ConfigureIngressFromEnv reads INGRESS_PROXY_SECRET (the value nginx
-// sends in IngressHeader) and INGRESS_PROXY_ENFORCE ("true": drop the
-// forwarding headers of requests without the right value; otherwise only
-// log them). It returns the secret's length so the caller can refuse a
-// short one in production.
+// sends in IngressHeader), INGRESS_PROXY_SECRET_PREVIOUS (also accepted,
+// for rotating without a gap) and INGRESS_PROXY_ENFORCE ("true": drop the
+// forwarding headers of requests without a right value; otherwise only
+// log them). It returns the shortest configured length so the caller can
+// refuse a short secret.
 func ConfigureIngressFromEnv() int {
 	ingressSecret = []byte(strings.TrimSpace(os.Getenv("INGRESS_PROXY_SECRET")))
+	ingressPrev = []byte(strings.TrimSpace(os.Getenv("INGRESS_PROXY_SECRET_PREVIOUS")))
 	ingressEnforce = strings.EqualFold(strings.TrimSpace(os.Getenv("INGRESS_PROXY_ENFORCE")), "true")
-	return len(ingressSecret)
+	n := len(ingressSecret)
+	if len(ingressPrev) > 0 && (n == 0 || len(ingressPrev) < n) {
+		n = len(ingressPrev)
+	}
+	return n
+}
+
+// IngressConfigured reports whether a secret is set.
+func IngressConfigured() bool { return len(ingressSecret) > 0 }
+
+func matches(got string, want []byte) bool {
+	return len(want) > 0 && subtle.ConstantTimeCompare([]byte(got), want) == 1
 }
 
 // IngressEnforced reports whether requests without the ingress header
 // lose their forwarding headers.
 func IngressEnforced() bool { return ingressEnforce && len(ingressSecret) > 0 }
 
-// forwardingHeaders are the headers that name a client address. Only the
-// ingress may set them.
-var forwardingHeaders = []string{"X-Forwarded-For", "X-Real-IP", "Forwarded"}
+// forwardingHeaders describe the original request (client address,
+// scheme, host). Only the ingress may set them; requests that didn't come
+// through it lose them when enforcing.
+var forwardingHeaders = []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Forwarded-Proto", "X-Forwarded-Host", "X-Forwarded-Port"}
 
 // IngressRealIP replaces chi's middleware.RealIP. It must be the first
 // middleware, so nothing downstream sees what it removes:
@@ -62,12 +77,14 @@ var forwardingHeaders = []string{"X-Forwarded-For", "X-Real-IP", "Forwarded"}
 //     callers before switching enforcement on.
 func IngressRealIP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Never set by our ingress (nginx passes a client's Forwarded
+		// through untouched), so they can only come from the caller.
 		r.Header.Del("True-Client-IP")
+		r.Header.Del("Forwarded")
 		got := r.Header.Get(IngressHeader)
 		r.Header.Del(IngressHeader)
 
-		trusted := len(ingressSecret) == 0 ||
-			(got != "" && subtle.ConstantTimeCompare([]byte(got), ingressSecret) == 1)
+		trusted := len(ingressSecret) == 0 || matches(got, ingressSecret) || matches(got, ingressPrev)
 		if !trusted {
 			if hasForwarding(r) {
 				logUntrusted(r, ingressEnforce)

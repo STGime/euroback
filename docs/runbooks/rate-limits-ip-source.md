@@ -74,10 +74,33 @@ Rollout, without downtime:
 3. When the log shows no legitimate internal caller, set
    `INGRESS_PROXY_ENFORCE=true` and deploy.
 
-Rotating the value: set the new value in the ConfigMap and the Secret,
-then restart the gateway. Between the two, ingress requests lose their
-client address (they fall back to nginx's pod address); with enforcement
-on, do it at a quiet moment, or switch enforcement off for the rotation.
+Rotating the value, without a gap:
+
+1. Put the current value in `INGRESS_PROXY_SECRET_PREVIOUS` and the new one
+   in `INGRESS_PROXY_SECRET`; restart the gateway (it accepts both).
+2. Put the new value in the ingress ConfigMap.
+3. Remove `INGRESS_PROXY_SECRET_PREVIOUS`; restart the gateway.
+
+**Where the value is visible:** the ConfigMap and nginx's rendered config.
+nginx sends the header to every backend behind it (console, MCP server,
+gateway); none of them may log or forward incoming headers, and no Ingress
+may point at a third-party or ExternalName backend. The gateway removes it
+before anything else, and never forwards `x-eurobase-*` headers to edge
+functions. Keep the controller's log verbosity below `--v=2` (higher levels
+log config diffs, which would ship the value to the log store).
+
+**Who can talk to nginx directly:** nginx believes the first PROXY header
+on a connection. Only the load balancer may send one:
+
+- set `proxy-real-ip-cidr` in the controller ConfigMap to the load
+  balancer's source address (the address nginx saw before PROXY protocol,
+  `172.16.0.5` on the private network), so a PROXY header from anyone else
+  doesn't become the client address;
+- the Service's NodePorts must not be reachable from the internet (checked
+  closed from outside on 2026-11-28; Kapsule's security group);
+- edge functions can't reach private addresses
+  (`deploy/k8s/functions-networkpolicy.yaml`), so they can't reach nginx
+  except through the load balancer.
 
 Checking: from a pod inside the cluster, a request to
 `http://gateway.eurobase.svc:8080/...` with `X-Forwarded-For: 203.0.113.9`
