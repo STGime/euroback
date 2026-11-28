@@ -16,7 +16,11 @@ client ──TCP──▶ Scaleway load balancer ──PROXY v2 + TCP──▶ i
 - The gateway takes the client address from that entry with
   `internal/clientip` (`FromRequest(r, trustProxy=true, hops=1)`): the
   rightmost entry, the one nginx wrote. Anything a client puts in the header
-  itself is discarded.
+  itself is discarded — **for requests that came through nginx**. Requests
+  that reach the gateway another way (from inside the cluster) carry
+  whatever header the caller set; until the gateway only trusts the header
+  on requests from the ingress, keep that in mind before trusting it in
+  more places (see "Projects' apps" below).
 
 ## The two settings (both live only in the cluster)
 
@@ -27,8 +31,10 @@ client ──TCP──▶ Scaleway load balancer ──PROXY v2 + TCP──▶ i
 
 **Both sides must match.** If nginx expects the header and the load balancer
 doesn't send it (or the other way round), every new connection fails. CI
-doesn't manage these resources; `deploy/k8s/nginx-ingress-config.yaml`
-carries `use-proxy-protocol: "true"` so applying that file keeps it.
+doesn't manage these resources. `deploy/k8s/nginx-ingress-config.yaml`
+lists `use-proxy-protocol: "true"` too, but **don't apply that whole file**:
+it also switches to TLS 1.3 only and HSTS preload, a separate decision.
+Change single keys with `kubectl patch`.
 **Reinstalling or upgrading ingress-nginx (Helm values, a new Service) must
 keep both settings.**
 
@@ -44,7 +50,7 @@ Apply both right after each other; expect a few seconds of failed
 connections while the load balancer and nginx switch (it was 3–6 s):
 
 ```sh
-kubectl -n ingress-nginx annotate svc ingress-nginx-controller \
+kubectl -n ingress-nginx annotate --overwrite svc ingress-nginx-controller \
   service.beta.kubernetes.io/scw-loadbalancer-proxy-protocol-v2='*'
 kubectl -n ingress-nginx patch cm ingress-nginx-controller --type merge \
   -p '{"data":{"use-proxy-protocol":"true"}}'
@@ -52,7 +58,13 @@ kubectl -n ingress-nginx patch cm ingress-nginx-controller --type merge \
 
 ## Rolling back
 
-Same short interruption, in this order:
+**First** raise the platform per-IP limits below (revert to the
+product-wide values: signup 60/h, challenges 300/min, reset and resend
+60/h — a code change and a deploy). Without that, every console signup,
+reset and resend in the product shares the per-IP budget as soon as the
+load balancer stops passing client addresses.
+
+Then switch it off, with the same short interruption, in this order:
 
 ```sh
 kubectl -n ingress-nginx patch cm ingress-nginx-controller --type json \
@@ -60,10 +72,6 @@ kubectl -n ingress-nginx patch cm ingress-nginx-controller --type json \
 kubectl -n ingress-nginx annotate svc ingress-nginx-controller \
   service.beta.kubernetes.io/scw-loadbalancer-proxy-protocol-v2-
 ```
-
-After a rollback every per-IP limit below becomes product-wide again (all
-requests carry the load balancer's address) and must be raised, or
-legitimate users block each other.
 
 ## Checking it works
 
@@ -98,14 +106,14 @@ Platform (console) — `internal/ratelimit/auth.go`, keyed by `clientip.ClientIP
 
 | Action | Limit |
 |---|---|
-| Console signup | 10 / hour / IP (`SignupLimit`), plus 5 / day / inbox |
+| Console signup | 10 accounts / hour / IP (`SignupLimit`; refused attempts give the slot back), plus 5 / day / inbox |
 | Signup proof-of-work challenge | 30 / minute / IP (`SignupChallengeLimit`) |
 | Console password reset | 10 / hour / IP (`PlatformForgotPasswordIPLimit`) |
 | Console verification resend | 10 / hour / IP (`PlatformResendVerifyIPLimit`) |
 
 Projects' apps (SDK auth) — keyed by `ClientIPForProject`, i.e. the
-project's `rate_limits.trust_proxy` (default **on** since 2026-11-28;
-`trusted_proxy_hops` default 1):
+project's `rate_limits.trust_proxy` (default **off**; `trusted_proxy_hops`
+default 1):
 
 - the per-project knobs (`signup_signin_per_5min_per_ip` etc., console →
   Auth → Rate limits);
@@ -114,8 +122,10 @@ project's `rate_limits.trust_proxy` (default **on** since 2026-11-28;
   generous on purpose: an app's own server may call these endpoints for many
   of its users from one address.
 
-A project that turns `trust_proxy` off keys these on the connection's
-address — nginx's — so all of its users share one counter.
+With `trust_proxy` off these key on the connection's address — nginx's — so
+all of a project's users share one counter. Turning the default on is
+planned once the gateway trusts `X-Forwarded-For` only on requests that came
+through the ingress.
 
 ## Privacy
 

@@ -60,8 +60,12 @@ func HandlePlatformSignUp(svc *PlatformAuthService, rateFn ...AuthRateLimiter) h
 			}
 		}
 
-		// Rate limit signups by IP (ratelimit.SignupLimit).
-		if check != nil && check(w, r, "platform_signup", clientIP(r)) {
+		// Rate limit signups by IP (ratelimit.SignupLimit). Like the
+		// mailbox limit below, the slot is given back when no account was
+		// created, so typos and refusals behind a shared address (an
+		// office, a workshop) don't use up the hour.
+		ip := clientIP(r)
+		if check != nil && check(w, r, "platform_signup", ip) {
 			return
 		}
 
@@ -73,6 +77,7 @@ func HandlePlatformSignUp(svc *PlatformAuthService, rateFn ...AuthRateLimiter) h
 		// password or a retry doesn't use it up.
 		mailbox := mailaddr.Base(req.Email)
 		if check != nil && check(w, r, "platform_signup_mailbox", mailbox) {
+			check(w, r, "platform_signup_release", ip) // writes nothing
 			return
 		}
 
@@ -80,6 +85,7 @@ func HandlePlatformSignUp(svc *PlatformAuthService, rateFn ...AuthRateLimiter) h
 		if err != nil {
 			if check != nil {
 				check(w, r, "platform_signup_mailbox_release", mailbox) // writes nothing
+				check(w, r, "platform_signup_release", ip)              // writes nothing
 			}
 			if _, ok := err.(*WaitlistError); ok {
 				slog.Info("signup blocked by allowlist", "email", req.Email)

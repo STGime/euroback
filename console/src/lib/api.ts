@@ -103,7 +103,7 @@ export const DEFAULT_RATE_LIMITS = {
 	token_verification_per_5min_per_ip: 30,
 	emails_per_hour: 2,
 	sms_per_hour: 30,
-	trust_proxy: true
+	trust_proxy: false
 } as const;
 
 /** Platform ceilings on rate-limit overrides. Enforced server-side

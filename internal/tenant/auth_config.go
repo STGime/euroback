@@ -284,13 +284,7 @@ type RateLimits struct {
 // self-DoS. EmailsPerHour exists for UI surfacing but has no code
 // path consuming it today; #235 unblocks email enforcement.
 func DefaultRateLimits() RateLimits {
-	// TrustProxy on: since 2026-11-28 the load balancer passes the real
-	// client address (PROXY protocol) and nginx writes it as the single
-	// X-Forwarded-For entry, so the limits below are per client. With it
-	// off they key on the nginx pod's address, i.e. all of a project's
-	// users share one counter. Projects that saved an explicit value keep
-	// it (none had, at the switch).
-	trueVal := true
+	falseVal := false
 	// TrustedProxyHops = 1 matches the current prod chain shape
 	// documented in the field comment: nginx-ingress with
 	// `use-forwarded-headers: false` writes exactly one XFF entry.
@@ -304,7 +298,7 @@ func DefaultRateLimits() RateLimits {
 		TokenVerificationPer5MinPerIP: 30,
 		EmailsPerHour:                 2,
 		SMSPerHour:                    30,
-		TrustProxy:                    &trueVal,
+		TrustProxy:                    &falseVal,
 		TrustedProxyHops:              &oneHop,
 	}
 }

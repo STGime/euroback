@@ -19,8 +19,10 @@ import (
 // carried the load balancer's address and these limits were
 // product-wide, which is why they used to be much higher.
 //
-// SignupLimit: console signups per client IP. 10 an hour leaves room for
-// a team signing up from one office address.
+// SignupLimit: console accounts created per client IP. The slot is given
+// back when a signup fails (as for the mailbox limit), so only created
+// accounts count; 10 an hour leaves room for a team signing up from one
+// office address.
 //
 // SignupMailboxLimit counts accounts created per mailbox (mailaddr.Base:
 // "+tag" and Gmail dots ignored), which doesn't depend on the client IP.

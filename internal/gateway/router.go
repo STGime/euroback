@@ -665,7 +665,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				// Limits that count only completed actions: "<action>"
 				// reserves a slot (like any other limit), and the handler
 				// calls "<action>_release" when the action failed.
-				if base, ok := strings.CutSuffix(action, "_release"); ok && base == "platform_signup_mailbox" {
+				if base, ok := strings.CutSuffix(action, "_release"); ok && (base == "platform_signup_mailbox" || base == "platform_signup") {
 					ratelimit.ReleaseAuthRate(limiter, r.Context(), base, identifier)
 					return false
 				}

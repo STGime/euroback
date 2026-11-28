@@ -107,7 +107,9 @@ data:
   # and nginx reads it, so $remote_addr — and the single X-Forwarded-For
   # entry above — is the real client. **Both sides must match**: removing
   # this line while the annotation is set (or the other way round) makes
-  # every new connection fail. Applying this file must keep it.
+  # every new connection fail. If this file is ever applied, it must keep
+  # this line. (Applying the whole file also switches to TLS 1.3 only and
+  # HSTS preload — a separate decision; patch single keys instead.)
   # Runbook: docs/runbooks/rate-limits-ip-source.md.
   use-proxy-protocol: "true"
 
