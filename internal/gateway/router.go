@@ -651,11 +651,10 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 					"signin_fail":                  {ratelimit.SigninFailLimit, ratelimit.SigninFailWindow},
 					"signin_fail_record":           {ratelimit.SigninFailLimit, ratelimit.SigninFailWindow},
 					// Per-source-IP send ceilings (F3), in addition to the
-					// per-email limits above. Keyed on the client IP (see
-					// below) — collapses to the LB IP until the ingress XFF
-					// fix, so generous for now.
-					"platform_forgot_ip":              {ratelimit.ForgotPasswordIPLimit, ratelimit.ForgotPasswordIPWindow},
-					"platform_resend_verification_ip": {ratelimit.ResendVerifyIPLimit, ratelimit.ResendVerifyIPWindow},
+					// per-email limits above. Keyed on the real client IP
+					// (see below; docs/runbooks/rate-limits-ip-source.md).
+					"platform_forgot_ip":              {ratelimit.PlatformForgotPasswordIPLimit, ratelimit.PlatformForgotPasswordIPWindow},
+					"platform_resend_verification_ip": {ratelimit.PlatformResendVerifyIPLimit, ratelimit.PlatformResendVerifyIPWindow},
 				}
 				// For *_ip actions, key on the client IP rather than the
 				// email the handler passed (auth can't import ratelimit —
@@ -666,7 +665,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				// Limits that count only completed actions: "<action>"
 				// reserves a slot (like any other limit), and the handler
 				// calls "<action>_release" when the action failed.
-				if base, ok := strings.CutSuffix(action, "_release"); ok && base == "platform_signup_mailbox" {
+				if base, ok := strings.CutSuffix(action, "_release"); ok && (base == "platform_signup_mailbox" || base == "platform_signup") {
 					ratelimit.ReleaseAuthRate(limiter, r.Context(), base, identifier)
 					return false
 				}

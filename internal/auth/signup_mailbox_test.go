@@ -59,9 +59,14 @@ func TestSignUpHandler_ReleasesMailboxSlotOnFailure(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d, want 400", rec.Code)
 	}
-	want := []string{"platform_signup_mailbox some.one@example.com", "platform_signup_mailbox_release some.one@example.com"}
-	if len(actions) != 2 || actions[0] != want[0] || actions[1] != want[1] {
-		t.Fatalf("actions = %q, want %q", actions, want)
+	ip := actions[len(actions)-1][len("platform_signup_release "):]
+	want := []string{
+		"platform_signup_mailbox some.one@example.com",
+		"platform_signup_mailbox_release some.one@example.com",
+		"platform_signup_release " + ip,
+	}
+	if len(actions) != 3 || actions[0] != want[0] || actions[1] != want[1] || actions[2] != want[2] || ip == "" {
+		t.Fatalf("actions = %q, want %q (the IP slot is given back too)", actions, want)
 	}
 }
 

@@ -515,10 +515,9 @@ func (s *PlatformAuthService) DeletePasskey(ctx context.Context, userID, userEma
 //
 // Stateless: the challenge travels to the client as an HMAC-signed
 // token (see signLoginChallenge) instead of a DB row, so this
-// unauthenticated endpoint writes nothing and needs no rate limit — a
-// per-IP limit would be product-wide behind the LB (see
-// internal/ratelimit/auth.go) and let one client lock everyone out of
-// passkey sign-in. Single use is enforced at finish, where a verified
+// unauthenticated endpoint writes nothing and needs no rate limit
+// (it was written while per-IP limits were product-wide; with real
+// client addresses one could now be added). Single use is enforced at finish, where a verified
 // assertion records the challenge id (MarkChallengeUsed).
 func (s *PlatformAuthService) BeginPasskeyLogin(ctx context.Context) (*PasskeyChallenge, error) {
 	if !s.passkeysEnabled() {
