@@ -72,7 +72,9 @@ Rollout, without downtime:
    ingress` (sampled, with the peer and path) for requests that carry
    forwarding headers without the secret, and still uses them.
 3. When the log shows no legitimate internal caller, set
-   `INGRESS_PROXY_ENFORCE=true` and deploy.
+   `INGRESS_PROXY_ENFORCE=true` and deploy. (Done: steps 1–2 on
+   2026-11-28, one hour without any untrusted request; enforcement in
+   `deploy/k8s/gateway.yaml`.)
 
 Rotating the value, without a gap:
 
