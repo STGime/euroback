@@ -16,11 +16,18 @@ client ──TCP──▶ Scaleway load balancer ──PROXY v2 + TCP──▶ i
 - The gateway takes the client address from that entry with
   `internal/clientip` (`FromRequest(r, trustProxy=true, hops=1)`): the
   rightmost entry, the one nginx wrote. Anything a client puts in the header
-  itself is discarded — **for requests that came through nginx**. Requests
-  that reach the gateway another way (from inside the cluster) carry
-  whatever header the caller set; until the gateway only trusts the header
-  on requests from the ingress, keep that in mind before trusting it in
-  more places (see "Projects' apps" below).
+  itself is discarded — **for requests that came through nginx**.
+- The gateway's first middleware, `clientip.IngressRealIP`, decides which
+  forwarding headers to believe:
+  - `True-Client-IP` is always dropped (our ingress never sets it).
+  - nginx adds `X-Eurobase-Ingress: <INGRESS_PROXY_SECRET>` to every request
+    it forwards. With the right value the request came through the ingress:
+    `RemoteAddr` becomes nginx's `X-Real-IP` and `X-Forwarded-For` stays.
+  - Without it (a request sent to the gateway from inside the cluster) and
+    with `INGRESS_PROXY_ENFORCE=true`, `X-Forwarded-For`, `X-Real-IP` and
+    `Forwarded` are removed: the TCP peer is the client.
+  - The header is removed before anything else sees it, so it never reaches
+    handlers, logs or edge functions.
 
 ## The two settings (both live only in the cluster)
 
@@ -44,7 +51,62 @@ is `Proxy`: traffic from inside the cluster to our public addresses
 through the load balancer and gets the header too. With `VIP`, kube-proxy
 would short-cut it to nginx without the header and it would fail.
 
-## Turning it on (as done on 2026-11-28)
+## The ingress header (`X-Eurobase-Ingress`)
+
+Settings:
+
+| Where | Setting |
+|---|---|
+| Secret `eurobase/eurobase-secrets` | `INGRESS_PROXY_SECRET` (≥ 32 bytes, random; the gateway refuses to start with a shorter one) |
+| ConfigMap `ingress-nginx/ingress-custom-headers` | `X-Eurobase-Ingress: <same value>` |
+| ConfigMap `ingress-nginx/ingress-nginx-controller` | `proxy-set-headers: "ingress-nginx/ingress-custom-headers"` |
+| Gateway env (`deploy/k8s/gateway.yaml`) | `INGRESS_PROXY_ENFORCE: "true"` once the log is clean |
+
+Rollout, without downtime:
+
+1. Deploy the gateway code (no secret yet): it only drops `True-Client-IP`.
+2. Generate one value (never print it) and put it in both places: the
+   ingress ConfigMap first (nginx starts sending the header; the gateway
+   ignores and removes it), then `eurobase-secrets` and restart the gateway.
+   It now logs `request with forwarding headers did not come through the
+   ingress` (sampled, with the peer and path) for requests that carry
+   forwarding headers without the secret, and still uses them.
+3. When the log shows no legitimate internal caller, set
+   `INGRESS_PROXY_ENFORCE=true` and deploy.
+
+Rotating the value, without a gap:
+
+1. Put the current value in `INGRESS_PROXY_SECRET_PREVIOUS` and the new one
+   in `INGRESS_PROXY_SECRET`; restart the gateway (it accepts both).
+2. Put the new value in the ingress ConfigMap.
+3. Remove `INGRESS_PROXY_SECRET_PREVIOUS`; restart the gateway.
+
+**Where the value is visible:** the ConfigMap and nginx's rendered config.
+nginx sends the header to every backend behind it (console, MCP server,
+gateway); none of them may log or forward incoming headers, and no Ingress
+may point at a third-party or ExternalName backend. The gateway removes it
+before anything else, and never forwards `x-eurobase-*` headers to edge
+functions. Keep the controller's log verbosity below `--v=2` (higher levels
+log config diffs, which would ship the value to the log store).
+
+**Who can talk to nginx directly:** nginx believes the first PROXY header
+on a connection. Only the load balancer may send one:
+
+- set `proxy-real-ip-cidr` in the controller ConfigMap to the load
+  balancer's source address (the address nginx saw before PROXY protocol,
+  `172.16.0.5` on the private network), so a PROXY header from anyone else
+  doesn't become the client address;
+- the Service's NodePorts must not be reachable from the internet (checked
+  closed from outside on 2026-11-28; Kapsule's security group);
+- edge functions can't reach private addresses
+  (`deploy/k8s/functions-networkpolicy.yaml`), so they can't reach nginx
+  except through the load balancer.
+
+Checking: from a pod inside the cluster, a request to
+`http://gateway.eurobase.svc:8080/...` with `X-Forwarded-For: 203.0.113.9`
+must not show `203.0.113.9` in the rate-limit keys (see the checks below).
+
+## Turning on PROXY protocol (as done on 2026-11-28)
 
 Apply both right after each other; expect a few seconds of failed
 connections while the load balancer and nginx switch (it was 3–6 s):
