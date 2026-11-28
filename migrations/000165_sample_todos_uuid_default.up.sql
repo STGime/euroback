@@ -407,6 +407,15 @@ BEGIN
          WHERE p.schema_name IS NOT NULL
            AND pg_get_expr(d.adbin, d.adrelid) IN ('uuid_generate_v4()', 'public.uuid_generate_v4()')
     LOOP
-        EXECUTE format('ALTER TABLE %I.todos ALTER COLUMN id SET DEFAULT gen_random_uuid()', rec.schema_name);
+        -- One table we can't change (an owner eurobase_migrator can't act
+        -- for, or busy past lock_timeout) mustn't block the deploy: it is
+        -- skipped with a warning and stays as it was (inserts that leave
+        -- out id keep failing there until it is fixed by hand), like the
+        -- per-object loops in 000136 / 000141.
+        BEGIN
+            EXECUTE format('ALTER TABLE %I.todos ALTER COLUMN id SET DEFAULT gen_random_uuid()', rec.schema_name);
+        EXCEPTION WHEN OTHERS THEN
+            RAISE WARNING '000165: %.todos left unchanged: % (%)', rec.schema_name, SQLERRM, SQLSTATE;
+        END;
     END LOOP;
 END$$;
