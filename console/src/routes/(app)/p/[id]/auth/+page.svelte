@@ -1954,10 +1954,10 @@
 							When <strong>on</strong>, the limiter picks the <code class="text-[11px] bg-gray-100 px-1 rounded">X-Forwarded-For</code> entry at index <code class="text-[11px] bg-gray-100 px-1 rounded">len(entries) − trusted_proxy_hops</code> (the real client IP written by the last trusted hop). Anything to the left of that index is caller-controlled and discarded — safe against header forgery.
 						</p>
 						<p class="mt-0.5 text-xs text-gray-500">
-							When <strong>off</strong> (default), the limiter uses the connection's address.
+							On is the default: Eurobase's load balancer passes the real client address, so each of your users gets their own limit.
 						</p>
-						<p class="mt-0.5 text-xs text-amber-700">
-							Leave it off unless Eurobase support asks you to turn it on.
+						<p class="mt-0.5 text-xs text-gray-500">
+							When <strong>off</strong>, the limiter uses the connection's address, which is Eurobase's own ingress: all of your project's users then share one limit. Leave it on unless Eurobase support asks you to turn it off.
 						</p>
 					</div>
 					<div class="shrink-0 pt-1">

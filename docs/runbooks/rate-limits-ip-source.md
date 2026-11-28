@@ -1,100 +1,124 @@
-# Runbook: verifying the XFF chain before flipping `trust_proxy` defaults
+# Runbook: client IP addresses (PROXY protocol) and per-IP rate limits
 
-## What this is for
+## How the client address reaches the gateway
 
-Every per-project rate limit (signup/signin, token refresh, token verify, SMS) keys off "the client IP." How the gateway derives that IP is controlled by two knobs on `projects.auth_config.rate_limits`:
-
-- `trust_proxy` (bool, default `false`) — when `true`, extract the client IP from `X-Forwarded-For`; when `false`, use the TCP peer.
-- `trusted_proxy_hops` (int, default `1`) — how many hops between the internet and the gateway are trusted. Only consulted when `trust_proxy=true`. `ratelimit.ClientIPForProject` picks the XFF entry at index `len(entries) - trusted_proxy_hops` and treats anything to the left as caller-controlled + discards it.
-
-Default is `false` because we haven't formalized what our LB + nginx-ingress chain actually writes to XFF in prod. This runbook is the check — run it once, capture the answer, and either flip the platform default (`DefaultRateLimits()` in `internal/tenant/auth_config.go`) to `true` with a matching `TrustedProxyHops`, or add specific ingress config as a hard precondition.
-
-## Why the default stays `false` today
-
-Not a safety concern — `ratelimit.ClientIPForProject` was hardened in PR #420 (`#238`) so that even under a hostile XFF (e.g. `use-forwarded-headers: true` on nginx that appends client-sent entries), the rightmost-hop extraction refuses caller-controlled values. The remaining question is a **correctness** one: does flipping the default actually produce meaningful per-user keys, or does the counter collapse to a per-cluster pseudo-key because SNAT hides real client IPs behind a small pool of LB/node addresses?
-
-If it collapses, `trust_proxy=true` isn't more secure than `false` — it's just wrong. Under our current single-nginx-ingress chain and Scaleway LB defaults there's no observed operational win from flipping. This runbook is what changes that from "we assume" to "we verified."
-
-## The check
-
-Run from **inside** the cluster and from **outside**, so we see both sides of the LB + ingress.
-
-### From inside the cluster
-
-```sh
-# Any pod with curl. If you have kubectl exec into any gateway pod:
-POD=$(kubectl get pods -l app=eurobase-gateway -o name | head -1)
-kubectl exec "$POD" -- curl -sS "https://api.eurobase.app/health" \
-    -H 'X-Forwarded-For: 1.2.3.4, 5.6.7.8' \
-    -H 'X-Test-Marker: rate-limits-ip-check' \
-    -o /dev/null
+```
+client ──TCP──▶ Scaleway load balancer ──PROXY v2 + TCP──▶ ingress-nginx ──HTTP──▶ gateway
 ```
 
-Then check what the gateway recorded:
+- The Scaleway load balancer is a TCP proxy: without help, nginx sees the
+  load balancer's own address (172.16.x.x) as the client.
+- Since **2026-11-28** the load balancer sends a **PROXY protocol v2** header
+  in front of every connection, and nginx reads it. nginx's `$remote_addr`
+  is then the real client.
+- nginx (`use-forwarded-headers: "false"`) ignores any `X-Forwarded-For` the
+  client sent and writes its own, with exactly one entry: the real client.
+- The gateway takes the client address from that entry with
+  `internal/clientip` (`FromRequest(r, trustProxy=true, hops=1)`): the
+  rightmost entry, the one nginx wrote. Anything a client puts in the header
+  itself is discarded.
+
+## The two settings (both live only in the cluster)
+
+| Where | Setting |
+|---|---|
+| Service `ingress-nginx/ingress-nginx-controller` | annotation `service.beta.kubernetes.io/scw-loadbalancer-proxy-protocol-v2: "*"` (all ports) |
+| ConfigMap `ingress-nginx/ingress-nginx-controller` | `use-proxy-protocol: "true"` |
+
+**Both sides must match.** If nginx expects the header and the load balancer
+doesn't send it (or the other way round), every new connection fails. CI
+doesn't manage these resources; `deploy/k8s/nginx-ingress-config.yaml`
+carries `use-proxy-protocol: "true"` so applying that file keeps it.
+**Reinstalling or upgrading ingress-nginx (Helm values, a new Service) must
+keep both settings.**
+
+With the annotation on every port, the Service's `status.loadBalancer.ingress[].ipMode`
+is `Proxy`: traffic from inside the cluster to our public addresses
+(cert-manager's HTTP-01 self-check, pods calling `*.eurobase.app`) goes out
+through the load balancer and gets the header too. With `VIP`, kube-proxy
+would short-cut it to nginx without the header and it would fail.
+
+## Turning it on (as done on 2026-11-28)
+
+Apply both right after each other; expect a few seconds of failed
+connections while the load balancer and nginx switch (it was 3–6 s):
 
 ```sh
-# Grep the gateway logs for this request. audit trail records client IP
-# via ratelimit.ClientIPForProject with the *platform default* (trust=true,
-# hops=1) — that value is what would be used if we flipped the tenant-level
-# knob too.
-kubectl logs -l app=eurobase-gateway --tail=200 | grep 'rate-limits-ip-check'
+kubectl -n ingress-nginx annotate svc ingress-nginx-controller \
+  service.beta.kubernetes.io/scw-loadbalancer-proxy-protocol-v2='*'
+kubectl -n ingress-nginx patch cm ingress-nginx-controller --type merge \
+  -p '{"data":{"use-proxy-protocol":"true"}}'
 ```
 
-Also read `data_access_log` (the access-recorder audit output — see `internal/audit/access.go`) for the recorded IP field.
+## Rolling back
 
-**Expected outputs (record actual):**
-
-| Origin | Expected `X-Forwarded-For` at gateway | Expected `RemoteAddr` at gateway | What `ClientIPForProject(r, true, 1)` returns |
-|---|---|---|---|
-| Inside cluster (pod → svc → gateway) | client-sent XFF only (no LB append) | pod IP | leftmost-XFF `1.2.3.4` |
-| Outside cluster (laptop → LB → nginx → gateway) | LB / ingress appended real client IP | nginx pod IP | rightmost-1 hop |
-
-If the outside-cluster row's rightmost-1 hop **matches the laptop's public IP**, then `trust_proxy=true` + `trusted_proxy_hops=1` is safe to flip to default.
-
-If it comes back as an LB / node IP, either `use-forwarded-headers` is not set on nginx (so nginx is writing the LB peer instead of the real client), or the LB is SNAT'ing without appending. **Do not flip the default until this is fixed.**
-
-### From outside the cluster
+Same short interruption, in this order:
 
 ```sh
-# From a laptop with a known public IP.
-# Public IP for reference:
-curl -sS ifconfig.me; echo
-
-# Then:
-curl -sS "https://api.eurobase.app/health" \
-    -H 'X-Test-Marker: rate-limits-ip-check-external' \
-    -o /dev/null
-
-# Grep the gateway log for that marker (from anywhere):
-kubectl logs -l app=eurobase-gateway --tail=500 | grep 'rate-limits-ip-check-external'
+kubectl -n ingress-nginx patch cm ingress-nginx-controller --type json \
+  -p '[{"op":"remove","path":"/data/use-proxy-protocol"}]'
+kubectl -n ingress-nginx annotate svc ingress-nginx-controller \
+  service.beta.kubernetes.io/scw-loadbalancer-proxy-protocol-v2-
 ```
 
-Compare the recorded `client_ip` in the log line to the `ifconfig.me` output.
+After a rollback every per-IP limit below becomes product-wide again (all
+requests carry the load balancer's address) and must be raised, or
+legitimate users block each other.
 
-## What to change based on the answer
+## Checking it works
 
-### If the recorded IP matches the real client IP
+```sh
+# 1. ipMode must be Proxy
+kubectl -n ingress-nginx get svc ingress-nginx-controller \
+  -o jsonpath='{.status.loadBalancer.ingress[0].ipMode}'
 
-1. Flip `DefaultRateLimits().TrustProxy` to `true` in `internal/tenant/auth_config.go`. Keep `TrustedProxyHops = 1` (default) — matches the current single-nginx chain.
-2. Update the console copy on the auth Rate Limits tab to match the new default.
-3. Document the current ingress + LB config (Scaleway LB annotations, nginx-ingress ConfigMap) as a hard precondition here, so a future infra change can't silently break the guarantee.
+# 2. nginx sees real client addresses (not 172.16.x.x)
+kubectl -n ingress-nginx logs deploy/ingress-nginx-controller --since=1m \
+  | awk '{print $1}' | sort | uniq -c | sort -rn | head
 
-### If the recorded IP is an LB / node IP
+# 3. The gateway keys on your own address, and a forged header is ignored
+curl -s -o /dev/null -H 'X-Forwarded-For: 203.0.113.77' \
+  https://api.eurobase.app/platform/auth/signup/challenge
+kubectl -n eurobase exec redis-0 -- \
+  redis-cli --scan --pattern 'ratelimit:auth:platform_signup_challenge:*'
+# → shows your public address (curl -s https://api.ipify.org), never 203.0.113.77
 
-Fix the chain first. Two known-good shapes for nginx-ingress:
+# 4. From inside the cluster through the public hostname
+kubectl -n eurobase run hairpin --rm -i --restart=Never \
+  --image=curlimages/curl:8.10.1 --quiet -- \
+  -s -o /dev/null -w '%{http_code}\n' https://api.eurobase.app/health   # 200
 
-- **Preferred**: `compute-full-forwarded-for: true` + `use-forwarded-headers: true` + `proxy-real-ip-cidr: <Scaleway LB CIDR>` in the nginx-ingress ConfigMap. The controller then writes one authoritative XFF entry with the real client IP.
-- **Alternative**: `externalTrafficPolicy: Local` on the ingress Service so the LB preserves the source IP + nginx doesn't SNAT. Requires the LB to be configured for PROXY protocol so it doesn't hairpin the connection.
+# 5. Certificates still renew
+kubectl get certificate -A
+```
 
-Re-run the check after either change lands. Only then flip the default.
+## Limits that depend on it
 
-### If neither can be arranged today
+Platform (console) — `internal/ratelimit/auth.go`, keyed by `clientip.ClientIP`:
 
-Leave `trust_proxy = false`. Document that decision here so the "why isn't the default flipped yet?" question has a real answer next time it comes up.
+| Action | Limit |
+|---|---|
+| Console signup | 10 / hour / IP (`SignupLimit`), plus 5 / day / inbox |
+| Signup proof-of-work challenge | 30 / minute / IP (`SignupChallengeLimit`) |
+| Console password reset | 10 / hour / IP (`PlatformForgotPasswordIPLimit`) |
+| Console verification resend | 10 / hour / IP (`PlatformResendVerifyIPLimit`) |
 
-## Related
+Projects' apps (SDK auth) — keyed by `ClientIPForProject`, i.e. the
+project's `rate_limits.trust_proxy` (default **on** since 2026-11-28;
+`trusted_proxy_hops` default 1):
 
-- `internal/ratelimit/auth.go` — the extractor. See its doc-comment for the two failure modes (collapse vs. forgery) this runbook is trying to reason about.
-- `internal/tenant/auth_config.go` — `DefaultRateLimits()`, `TrustProxy`, `TrustedProxyHops` fields on `RateLimits`.
-- PR #420 — trusted-hop-count hardening (`#238`) that made this a correctness question rather than a security one.
-- Console UI: Auth → Rate Limits → IP Address Forwarding.
+- the per-project knobs (`signup_signin_per_5min_per_ip` etc., console →
+  Auth → Rate limits);
+- the send ceilings `ForgotPasswordIPLimit` (60/h), `MagicLinkIPLimit`
+  (300/h), `ResendVerifyIPLimit` (60/h), `PhoneOTPIPLimit` (30/h). They stay
+  generous on purpose: an app's own server may call these endpoints for many
+  of its users from one address.
+
+A project that turns `trust_proxy` off keys these on the connection's
+address — nginx's — so all of its users share one counter.
+
+## Privacy
+
+With real addresses, the ingress and gateway logs and the signup consent
+records (`legal_acceptances.ip`) hold users' IP addresses. The privacy
+policy should say so.

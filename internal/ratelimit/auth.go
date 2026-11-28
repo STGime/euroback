@@ -11,24 +11,16 @@ import (
 
 // Auth endpoint rate limit configuration.
 //
-// **SignupLimit is intentionally generous.** The keyed identifier is
-// the client IP resolved by internal/clientip, but under the current
-// nginx-ingress config the Scaleway LB does not preserve the real
-// client — every external request lands on the gateway with the same
-// internal LB IP as X-Forwarded-For. Both the leftmost (legacy) and
-// rightmost-1 (post-#586) extractors collapse to that shared value,
-// so this limit is effectively product-wide, not per-user, and a
-// tight per-user number like 5/hour would deny every legitimate
-// signup after the first five across the whole product.
+// The per-IP limits key on the client address resolved by
+// internal/clientip. Since 2026-11-28 the Scaleway load balancer passes
+// the real client address to nginx with PROXY protocol, and nginx writes
+// it into X-Forwarded-For, so these are real per-client limits (see
+// docs/runbooks/rate-limits-ip-source.md). Before that every request
+// carried the load balancer's address and these limits were
+// product-wide, which is why they used to be much higher.
 //
-// 60/hour is a compromise: high enough that organic public-beta
-// traffic doesn't collide with itself, low enough that a burst of
-// automated abuse still trips at a visible threshold ops can look at
-// in logs. Restore to per-user semantics is a separate follow-up
-// (nginx-ingress `use-forwarded-headers: true` + `proxy-real-ip-cidr:
-// <Scaleway-LB-CIDR>` — see docs/runbooks/rate-limits-ip-source.md);
-// when that lands, drop this back to a real per-user number
-// (5–10/hour).
+// SignupLimit: console signups per client IP. 10 an hour leaves room for
+// a team signing up from one office address.
 //
 // SignupMailboxLimit counts accounts created per mailbox (mailaddr.Base:
 // "+tag" and Gmail dots ignored), which doesn't depend on the client IP.
@@ -36,14 +28,14 @@ import (
 // (ReleaseAuthRate), so typos and retries cost nothing while concurrent
 // requests still count; 5 a day is far above what one person needs.
 const (
-	SignupLimit         = 60
+	SignupLimit         = 10
 	SignupWindow        = 1 * time.Hour
 	SignupMailboxLimit  = 5
 	SignupMailboxWindow = 24 * time.Hour
-	// SignupChallengeLimit caps signup challenges handed out (each costs
-	// a key derivation). Keyed by client IP, so product-wide while the
-	// load balancer hides client addresses: generous for that reason.
-	SignupChallengeLimit  = 300
+	// SignupChallengeLimit caps signup challenges handed out per client
+	// IP (each costs a key derivation). A signup page asks for one on
+	// load and again after 10 minutes or a refusal.
+	SignupChallengeLimit  = 30
 	SignupChallengeWindow = 1 * time.Minute
 	SigninFailLimit       = 5
 	SigninFailWindow      = 15 * time.Minute
@@ -57,39 +49,38 @@ const (
 	PhoneOTPWindow        = 15 * time.Minute
 )
 
-// Per-source-IP ceilings on the email/SMS-SENDING endpoints, enforced IN
-// ADDITION to the per-email/phone limits above. Without them, spreading a
-// request across many addresses evades the per-email cap and drives
-// unbounded password-reset / magic-link / verification emails (and paid
-// SMS) — the F3 finding.
+// Per-source-IP ceilings on the email/SMS-SENDING endpoints of projects
+// apps (SDK auth), enforced IN ADDITION to the per-email/phone limits
+// above. Without them, spreading a request across many addresses evades
+// the per-email cap and drives unbounded password-reset / magic-link /
+// verification emails (and paid SMS) — the F3 finding.
 //
-// IMPORTANT — these are generous on purpose. `ClientIP`/`ClientIPForProject`
-// collapse to the shared internal LB IP under the current nginx-ingress +
-// Scaleway LB config (see docs/runbooks/rate-limits-ip-source.md), so today
-// this is effectively a product-wide (per-project) SEND CEILING, not a
-// per-user limit — a tight number would deny legitimate traffic across the
-// whole product. Once the ingress XFF fix (`use-forwarded-headers` +
-// `proxy-real-ip-cidr: <Scaleway-LB-CIDR>`) makes the real client IP
-// available, this same code becomes a true per-IP limit and these can drop
-// to per-user numbers. SMS is tighter because every send costs money.
+// They key on ClientIPForProject, i.e. the project's trust_proxy setting
+// (on by default since the load balancer passes real client addresses).
+// They stay generous on purpose: an app's own server may call these
+// endpoints for many of its users from one address, and a lower number
+// would break that. They are abuse ceilings, not per-user throttles. SMS
+// is tighter because every send costs money. Magic link is a primary
+// login path, hence the highest ceiling.
 const (
 	ForgotPasswordIPLimit  = 60
 	ForgotPasswordIPWindow = 1 * time.Hour
-	// Magic link is a PRIMARY LOGIN path (every passwordless sign-in is one
-	// send), not a rare recovery flow like the others. While the IP
-	// collapses to the LB (pre-ingress-fix) this ceiling is product-wide,
-	// so a low value would both throttle legitimate logins AND let one
-	// actor exhaust the shared counter and lock out magic-link login for a
-	// whole project for the window. It is therefore set high — an abuse
-	// ceiling against a runaway mail-bomb, not a login throttle. The
-	// ingress XFF fix makes it per-user, at which point drop it to a tight
-	// per-user number (e.g. 3/15min) like the recovery flows.
-	MagicLinkIPLimit     = 300
-	MagicLinkIPWindow    = 1 * time.Hour
-	ResendVerifyIPLimit  = 60
-	ResendVerifyIPWindow = 1 * time.Hour
-	PhoneOTPIPLimit      = 30
-	PhoneOTPIPWindow     = 1 * time.Hour
+	MagicLinkIPLimit       = 300
+	MagicLinkIPWindow      = 1 * time.Hour
+	ResendVerifyIPLimit    = 60
+	ResendVerifyIPWindow   = 1 * time.Hour
+	PhoneOTPIPLimit        = 30
+	PhoneOTPIPWindow       = 1 * time.Hour
+)
+
+// Per-client-IP ceilings for the console's own (platform) password reset
+// and verification resend. Only people use these, from a browser, so
+// they can be much lower than the SDK ceilings above.
+const (
+	PlatformForgotPasswordIPLimit  = 10
+	PlatformForgotPasswordIPWindow = 1 * time.Hour
+	PlatformResendVerifyIPLimit    = 10
+	PlatformResendVerifyIPWindow   = 1 * time.Hour
 )
 
 // CheckAuthRate checks the rate limit for an auth action and writes a 429

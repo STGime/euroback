@@ -100,6 +100,17 @@ data:
   # the primary guarantee is this line staying `false`.
   use-forwarded-headers: "false"
 
+  # ── Real client addresses (PROXY protocol) ──────────────────────────
+  # LIVE since 2026-11-28. The Scaleway load balancer sends a PROXY v2
+  # header on every port (annotation on the ingress Service:
+  #   service.beta.kubernetes.io/scw-loadbalancer-proxy-protocol-v2: "*")
+  # and nginx reads it, so $remote_addr — and the single X-Forwarded-For
+  # entry above — is the real client. **Both sides must match**: removing
+  # this line while the annotation is set (or the other way round) makes
+  # every new connection fail. Applying this file must keep it.
+  # Runbook: docs/runbooks/rate-limits-ip-source.md.
+  use-proxy-protocol: "true"
+
   # Access log without query strings or referrers: API keys and tokens can
   # be passed as ?apikey= / ?token= (browsers can't set headers on a
   # WebSocket or an <img>), and a referrer can carry an app's own URL

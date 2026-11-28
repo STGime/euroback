@@ -15,8 +15,7 @@ import (
 //     hammer themselves with "rate_limits.emails_per_hour = 0" — that
 //     would be a footgun on the console). Setting "0" via API means
 //     "back to default", not "block everything".
-//   * trust_proxy is deliberate-set-only: false stays false, never
-//     promoted to a default
+//   * trust_proxy defaults to true; an explicit false stays false
 // rateLimitsEqual compares two RateLimits values field-by-field. Direct
 // `==` doesn't work since `TrustProxy *bool` is now a pointer; two
 // equal-valued pointers from separate DefaultRateLimits() calls have
@@ -99,24 +98,24 @@ func TestEffectiveRateLimits_TrustProxyDefaultsAndOverrides(t *testing.T) {
 	// TrustProxy is *bool so we can distinguish "absent" from
 	// "explicit false". Four behaviours the per-project gates rely on:
 	//
-	//   1. Nil RateLimits → default false (safe-by-default Supabase
-	//      parity; the verification-pending follow-up tracks flipping
-	//      this once the Scaleway LB ↔ nginx XFF chain is confirmed).
+	//   1. Nil RateLimits → default true (since the load balancer passes
+	//      real client addresses with PROXY protocol, 2026-11-28; see
+	//      docs/runbooks/rate-limits-ip-source.md).
 	//   2. Empty RateLimits, no trust_proxy field → same default.
-	//   3. Explicit false in storage → false (no surprise).
-	//   4. Explicit true in storage → true (project opted in after
-	//      confirming the ingress trusts XFF).
+	//   3. Explicit false in storage → false (a project that turned it
+	//      off keeps it off).
+	//   4. Explicit true in storage → true.
 	falsePtr := false
 	truePtr := true
 
 	cNil := &AuthConfig{}
-	if got := cNil.EffectiveRateLimits().TrustProxy; got == nil || *got {
-		t.Errorf("TrustProxy must default to false on nil RateLimits, got %v", got)
+	if got := cNil.EffectiveRateLimits().TrustProxy; got == nil || !*got {
+		t.Errorf("TrustProxy must default to true on nil RateLimits, got %v", got)
 	}
 
 	cAbsentField := &AuthConfig{RateLimits: &RateLimits{}}
-	if got := cAbsentField.EffectiveRateLimits().TrustProxy; got == nil || *got {
-		t.Errorf("TrustProxy must default to false when the field is absent, got %v", got)
+	if got := cAbsentField.EffectiveRateLimits().TrustProxy; got == nil || !*got {
+		t.Errorf("TrustProxy must default to true when the field is absent, got %v", got)
 	}
 
 	cExplicitFalse := &AuthConfig{RateLimits: &RateLimits{TrustProxy: &falsePtr}}
@@ -158,8 +157,8 @@ func TestDefaultRateLimits_Numbers(t *testing.T) {
 			t.Errorf("default %s: got %d, want %d", k, got[k], want)
 		}
 	}
-	if d.TrustProxy == nil || *d.TrustProxy {
-		t.Errorf("default TrustProxy must be false (Supabase parity, safe-by-default), got %v", d.TrustProxy)
+	if d.TrustProxy == nil || !*d.TrustProxy {
+		t.Errorf("default TrustProxy must be true (the load balancer passes real client addresses), got %v", d.TrustProxy)
 	}
 	// #238: default TrustedProxyHops must be 1 (matches current prod
 	// chain: nginx-ingress with use-forwarded-headers=false writes a

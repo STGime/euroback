@@ -54,7 +54,7 @@
 						<strong>SMS per hour</strong> &mdash; cap on outbound auth SMS (phone OTP) per rolling hour. <span class="text-gray-500">Default: 30/hour; an override can be at most 10.</span>
 					</li>
 					<li>
-						<strong>IP Address Forwarding (Trust Proxy)</strong> &mdash; when on, the rate limiter takes the client IP from <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">X-Forwarded-For</code> instead of the connection. <strong>Leave it off</strong> unless Eurobase support asks you to turn it on. <span class="text-gray-500">Default: off.</span>
+						<strong>IP Address Forwarding (Trust Proxy)</strong> &mdash; when on, the rate limiter takes the client IP from <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">X-Forwarded-For</code> instead of the connection. Eurobase's load balancer passes the real client address, so with it on each of your users gets their own limit; with it off, all of your project's users share one limit. <strong>Leave it on</strong> unless Eurobase support asks you to turn it off. <span class="text-gray-500">Default: on.</span>
 					</li>
 				</ul>
 
