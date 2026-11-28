@@ -256,6 +256,17 @@ func main() {
 	// PLATFORM_TRUSTED_PROXY_HOPS — so a spoofed leftmost entry can't
 	// bypass a limit or poison an audit IP. One config, one resolver.
 	clientip.ConfigureFromEnv()
+	// Which requests came through the ingress: nginx sends
+	// INGRESS_PROXY_SECRET in clientip.IngressHeader; with
+	// INGRESS_PROXY_ENFORCE=true, requests without it (sent from inside the
+	// cluster) lose their forwarding headers. See
+	// docs/runbooks/rate-limits-ip-source.md.
+	if n := clientip.ConfigureIngressFromEnv(); n > 0 && n < 32 {
+		log.Fatalf("INGRESS_PROXY_SECRET must be at least 32 bytes (got %d)", n)
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("INGRESS_PROXY_ENFORCE")), "true") && !clientip.IngressEnforced() {
+		log.Fatalf("INGRESS_PROXY_ENFORCE=true needs INGRESS_PROXY_SECRET")
+	}
 
 	// Real-time signup notifications to Discord — optional. When
 	// DISCORD_SIGNUPS_WEBHOOK is unset, the notifier is a silent

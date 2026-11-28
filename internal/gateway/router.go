@@ -19,6 +19,7 @@ import (
 	"github.com/eurobase/euroback/internal/auth"
 	"github.com/eurobase/euroback/internal/billing"
 	"github.com/eurobase/euroback/internal/breach"
+	"github.com/eurobase/euroback/internal/clientip"
 	"github.com/eurobase/euroback/internal/compliance"
 	"github.com/eurobase/euroback/internal/cron"
 	"github.com/eurobase/euroback/internal/dbprovider"
@@ -93,8 +94,10 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 	r := chi.NewRouter()
 
 	// Global middleware.
+	// First: decides which client-address headers to believe (only
+	// those written by our ingress) before anything reads them.
+	r.Use(clientip.IngressRealIP)
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
 	r.Use(SecurityHeadersMiddleware)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.Timeout(30 * time.Second))
