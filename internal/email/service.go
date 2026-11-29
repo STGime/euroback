@@ -35,6 +35,12 @@ type EmailService struct {
 	pool       *pgxpool.Pool
 	consoleURL string
 
+	// replyTo is the Reply-To of platform mail (console accounts,
+	// notices, bulk mail; WithReplyTo). Project mail to a project's own
+	// app users (sendProjectScoped) never gets it: their replies must
+	// not reach Eurobase.
+	replyTo string
+
 	// senderSvc, when set, is consulted on every project-scoped send.
 	// If the project has a verified BYO-SMTP sender, the send routes
 	// through that custom SMTP and skips the platform TEM + the
@@ -239,6 +245,19 @@ func (s *EmailService) sendProjectScoped(ctx context.Context, projectID, to, sub
 	return Delivery{Via: ViaPlatform, MessageID: id}, err
 }
 
+// WithReplyTo sets the Reply-To of platform mail (see replyTo). Empty:
+// none.
+func (s *EmailService) WithReplyTo(addr string) *EmailService {
+	s.replyTo = addr
+	return s
+}
+
+// platformClient sends Eurobase's own mail: the platform sender with the
+// platform Reply-To.
+func (s *EmailService) platformClient() *EmailClient {
+	return s.client.WithReplyTo(s.replyTo)
+}
+
 // Configured returns whether TEM credentials are set.
 func (s *EmailService) Configured() bool {
 	return s.client.Configured()
@@ -253,14 +272,14 @@ func (s *EmailService) Configured() bool {
 // success ("8/10 sent · 2 failed") to the console. The error is
 // non-nil only when nothing went out at all.
 func (s *EmailService) SendBulkBCC(ctx context.Context, recipients []string, subject, htmlBody string) (BulkResult, error) {
-	return s.client.SendBulk(ctx, recipients, subject, htmlBody)
+	return s.platformClient().SendBulk(ctx, recipients, subject, htmlBody)
 }
 
 // SendRaw sends a pre-composed HTML email through the underlying TEM client.
 // Used by internal background jobs (e.g. usage alerts) that build their own
 // subject + body and don't need token generation or template loading.
 func (s *EmailService) SendRaw(ctx context.Context, to, subject, htmlBody string) error {
-	return s.client.Send(ctx, to, subject, htmlBody)
+	return s.platformClient().Send(ctx, to, subject, htmlBody)
 }
 
 // SendVerificationEmail sends an email verification link to the end-user.
@@ -468,7 +487,7 @@ func (s *EmailService) SendPlatformPasswordResetEmail(ctx context.Context, userI
 	// Platform-level email (console user, no tenant). Never routes
 	// through a project's BYO-SMTP — that sender belongs to a tenant
 	// and platform mail should always come from us.
-	return s.client.Send(ctx, userEmail, subject, body)
+	return s.platformClient().Send(ctx, userEmail, subject, body)
 }
 
 // SendPlatformPasskeysClearedEmail notifies a console user that a
@@ -484,7 +503,7 @@ func (s *EmailService) SendPlatformPasskeysClearedEmail(ctx context.Context, use
 	if err != nil {
 		return fmt.Errorf("render passkeys-cleared email: %w", err)
 	}
-	return s.client.Send(ctx, userEmail, subject, body)
+	return s.platformClient().Send(ctx, userEmail, subject, body)
 }
 
 // SendPlatformVerificationEmail sends an email-verification link for a
@@ -521,7 +540,7 @@ func (s *EmailService) SendPlatformVerificationEmail(ctx context.Context, userID
 		return fmt.Errorf("render platform verification email: %w", err)
 	}
 
-	return s.client.Send(ctx, userEmail, subject, body)
+	return s.platformClient().Send(ctx, userEmail, subject, body)
 }
 
 // skipPlatformMail: a console account email to an address that recently
@@ -567,7 +586,7 @@ func (s *EmailService) SendPlatformOrgInvitationEmail(ctx context.Context, invit
 	if err != nil {
 		return fmt.Errorf("render platform org invitation email: %w", err)
 	}
-	return s.client.Send(ctx, invitedEmail, subject, body)
+	return s.platformClient().Send(ctx, invitedEmail, subject, body)
 }
 
 // VerifyToken validates a tenant email token and marks it as used.

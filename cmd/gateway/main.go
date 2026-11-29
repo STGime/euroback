@@ -420,6 +420,9 @@ func main() {
 	// when EMAIL_FROM_ADDRESS_BULK is set (a separately registered
 	// sending domain), keeping them apart from sign-in mail.
 	emailService.WithBulkSender(os.Getenv("EMAIL_FROM_ADDRESS_BULK"), os.Getenv("EMAIL_FROM_NAME_BULK"))
+	// Replies to Eurobase's own mail (console accounts, notices, bulk
+	// mail) go to EMAIL_REPLY_TO; project mail to app users never.
+	emailService.WithReplyTo(email.ReplyToFromEnv())
 
 	// Auth email log (000135): the gateway role may only insert; the
 	// console reads it and the cleanup deletes on the developer pool.
