@@ -86,6 +86,15 @@ spec:
             #   kubectl -n eurobase set env deployment/gateway ALLOW_PUBLIC_SIGNUP=false
             - name: SIGNUP_CHALLENGE
               value: "required"
+            # Requests that didn't come through the ingress (no valid
+            # X-Eurobase-Ingress header, INGRESS_PROXY_SECRET in
+            # eurobase-secrets) lose X-Forwarded-For / X-Real-IP / Forwarded:
+            # from inside the cluster nobody can choose the client address
+            # that limits and audit entries see. Startup refuses this without
+            # the secret. To switch off: set "false" (logs only).
+            # docs/runbooks/rate-limits-ip-source.md
+            - name: INGRESS_PROXY_ENFORCE
+              value: "true"
             # Scaleway's default security group on the Kapsule nodes blocks
             # outbound SMTP on 25/465/587; 2525 is open. Explains connect
             # timeouts on a blocked port as the block, and the console

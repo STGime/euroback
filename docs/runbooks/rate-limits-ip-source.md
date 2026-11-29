@@ -72,9 +72,34 @@ Rollout, without downtime:
    ingress` (sampled, with the peer and path) for requests that carry
    forwarding headers without the secret, and still uses them.
 3. When the log shows no legitimate internal caller, set
-   `INGRESS_PROXY_ENFORCE=true` and deploy.
+   `INGRESS_PROXY_ENFORCE=true` and deploy. (Done: steps 1–2 on
+   2026-11-28, one hour without any untrusted request; enforcement in
+   `deploy/k8s/gateway.yaml`.)
+
+**If nginx stops sending the header while enforcing** (the ConfigMap
+`ingress-custom-headers` or the `proxy-set-headers` key lost, a value
+mismatch), every request counts as not coming through the ingress: all
+clients share nginx's address for rate limits (widespread 429s), audit
+entries get nginx's address, and OAuth redirect URLs fall back to `http`
+(sign-in with Google/GitHub/... fails for every project). The gateway logs
+`request with forwarding headers did not come through the ingress`
+continuously. **First aid:**
+
+```sh
+kubectl -n eurobase set env deployment/gateway INGRESS_PROXY_ENFORCE=false
+```
+
+then restore the nginx setting (both keys) and set it back to `true`
+(or deploy, which applies `deploy/k8s/gateway.yaml`).
+
+**Rebuilding the cluster:** `INGRESS_PROXY_SECRET` must exist in
+`eurobase-secrets` (the gateway refuses to start with enforcement on
+and no secret) and the same value in `ingress-nginx/ingress-custom-headers`.
 
 Rotating the value, without a gap:
+
+**Order matters:** never change the nginx value before the gateway
+accepts the new one.
 
 1. Put the current value in `INGRESS_PROXY_SECRET_PREVIOUS` and the new one
    in `INGRESS_PROXY_SECRET`; restart the gateway (it accepts both).

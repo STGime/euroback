@@ -113,6 +113,15 @@ data:
   # Runbook: docs/runbooks/rate-limits-ip-source.md.
   use-proxy-protocol: "true"
 
+  # ── Ingress header (X-Eurobase-Ingress) ─────────────────────────────
+  # LIVE since 2026-11-28. nginx adds the header from the ConfigMap
+  # ingress-nginx/ingress-custom-headers (holds the secret value; created
+  # by hand, not in the repo) to every request it forwards. The gateway
+  # enforces it (INGRESS_PROXY_ENFORCE=true): without this line every
+  # request counts as "not through the ingress" — all clients share one
+  # rate limit and OAuth redirect URLs fall back to http. Keep it.
+  proxy-set-headers: "ingress-nginx/ingress-custom-headers"
+
   # Access log without query strings or referrers: API keys and tokens can
   # be passed as ?apikey= / ?token= (browsers can't set headers on a
   # WebSocket or an <img>), and a referrer can carry an app's own URL
