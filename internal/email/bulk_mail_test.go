@@ -116,7 +116,9 @@ func TestSendBulkMail_DefaultsToServiceSender(t *testing.T) {
 	}
 }
 
-// Transactional sends carry no extra headers (additional_headers omitted).
+// A client without Reply-To sends no extra headers (additional_headers
+// omitted) — project mail to app users; platform mail adds Reply-To
+// (reply_to_test.go).
 func TestSendWithID_NoAdditionalHeaders(t *testing.T) {
 	var raw map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

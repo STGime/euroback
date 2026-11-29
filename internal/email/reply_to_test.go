@@ -130,3 +130,16 @@ func TestReplyToFromEnv(t *testing.T) {
 		}
 	}
 }
+
+// The template test send (a developer previewing their project's mail)
+// uses the plain client, like the project mail it previews.
+func TestTemplateTestSend_NoReplyTo(t *testing.T) {
+	c, got := captureTEM(t)
+	s := NewEmailService(c, nil, "https://console.example").WithReplyTo("contact@example.com")
+	if err := s.client.Send(context.Background(), "dev@mail.de", "[TEST] s", "<p>x</p>"); err != nil {
+		t.Fatal(err)
+	}
+	if g := replyTo(got()[0]); len(g) != 0 {
+		t.Errorf("template test send has Reply-To %q", g)
+	}
+}
