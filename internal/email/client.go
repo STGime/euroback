@@ -77,12 +77,15 @@ func (c *EmailClient) Configured() bool {
 
 // temRequest is the JSON body for the Scaleway TEM send API.
 type temRequest struct {
-	From      temAddress   `json:"from"`
-	To        []temAddress `json:"to"`
-	Bcc       []temAddress `json:"bcc,omitempty"`
-	Subject   string       `json:"subject"`
-	HTML      string       `json:"html"`
-	ProjectID string       `json:"project_id"`
+	From    temAddress   `json:"from"`
+	To      []temAddress `json:"to"`
+	Bcc     []temAddress `json:"bcc,omitempty"`
+	Subject string       `json:"subject"`
+	// Text is the plain-text alternative (HTMLToText); omitted when
+	// the HTML has no text.
+	Text      string `json:"text,omitempty"`
+	HTML      string `json:"html"`
+	ProjectID string `json:"project_id"`
 	// AdditionalHeaders are extra message headers (TEM's
 	// additional_headers), e.g. List-Unsubscribe on bulk mail.
 	AdditionalHeaders []Header `json:"additional_headers,omitempty"`
@@ -150,6 +153,7 @@ func (c *EmailClient) SendWithHeaders(ctx context.Context, to, subject, htmlBody
 		From:      temAddress{Email: c.fromEmail, Name: c.fromName},
 		To:        []temAddress{{Email: to}},
 		Subject:   subject,
+		Text:      HTMLToText(htmlBody),
 		HTML:      htmlBody,
 		ProjectID: c.projectID,
 
@@ -341,6 +345,7 @@ func (c *EmailClient) sendBulkChunk(ctx context.Context, bccRecipients []string,
 		To:        []temAddress{{Email: c.fromEmail, Name: c.fromName}},
 		Bcc:       bcc,
 		Subject:   subject,
+		Text:      HTMLToText(htmlBody),
 		HTML:      htmlBody,
 		ProjectID: c.projectID,
 	}
