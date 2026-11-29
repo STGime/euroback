@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,17 @@ func TestHTMLToText(t *testing.T) {
 		{"table cells", `<table><tr><td>A</td><td>B</td></tr><tr><td>C</td></tr></table>`, "A B\nC"},
 		{"at most one blank line", `<p>a</p><p></p><p></p><div></div><p>b</p>`, "a\n\nb"},
 		{"hr", `<p>a</p><hr><p>b</p>`, "a\n\n---\n\nb"},
+		{"pre keeps lines and indentation", "<p>Code:</p><pre>await x()\n// comment\n  const k = 1</pre><p>after</p>",
+			"Code:\n\nawait x()\n// comment\n  const k = 1\n\nafter"},
+		{"nbsp between elements", `<b>Hi</b>&nbsp;there and <i>a</i>&nbsp;<i>b</i>`, "Hi there and a b"},
+		{"preheader mso/max-height", `<div style="mso-hide:all;max-height:0;overflow:hidden">PRE</div><p>Body</p>`, "Body"},
+		{"preheader font-size 0", `<span style="font-size:0px; overflow : hidden">PRE</span>Body`, "Body"},
+		{"visibility hidden", `<span style="visibility:hidden">PRE</span>Body`, "Body"},
+		{"opacity 0", `<span style="opacity:0 !important">PRE</span>Body`, "Body"},
+		{"hidden attribute", `<span hidden>PRE</span>Body`, "Body"},
+		{"overflow hidden alone is visible", `<div style="overflow:hidden;max-height:200px">Shown</div>`, "Shown"},
+		{"uppercase padded scheme", `<a href="  HTTPS://a.example/x ">Go</a>`, "Go (HTTPS://a.example/x)"},
+		{"relative and custom scheme keep label", `<a href="/x">One</a> <a href="myapp://y">Two</a>`, "One Two"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -44,32 +56,75 @@ func TestHTMLToText(t *testing.T) {
 	}
 }
 
-// Every platform template converts to text that keeps its action link
-// and has no leftover markup.
-func TestHTMLToText_PlatformTemplates(t *testing.T) {
+// Every built-in mail (auth templates in every language, platform
+// notices, the onboarding series) converts to text that keeps its action
+// link as "Label (url)" and has no leftover tags.
+func TestHTMLToText_BuiltInMails(t *testing.T) {
+	const action = "https://console.example/act?token=t0k3n&lang=x"
 	data := TemplateData{
-		UserEmail: "user@example.com", ProjectName: "Demo", ActionURL: "https://console.example/act?token=t0k3n",
+		UserEmail: "user@example.com", ProjectName: "Demo", ActionURL: action,
 		ExpiresIn: "24 hours", OrgName: "Org", InviterEmail: "admin@example.com",
 	}
-	for name := range DefaultTemplates() {
-		t.Run(name, func(t *testing.T) {
-			_, body, err := RenderTemplate(name, "", "", data)
+	bodies := map[string]string{}
+	for lang, tpls := range localeTemplates {
+		for name, tpl := range tpls {
+			_, body, err := RenderTemplate(name, tpl.Subject, tpl.BodyHTML, data)
 			if err != nil {
-				t.Fatalf("render: %v", err)
+				t.Fatalf("%s/%s: %v", lang, name, err)
 			}
+			bodies[lang+"/"+name] = body
+		}
+	}
+	for name := range platformTemplates {
+		_, body, err := RenderPlatformTemplate(name, data)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		bodies["platform/"+name] = body
+	}
+	for name, body := range bodies {
+		t.Run(name, func(t *testing.T) {
 			text := HTMLToText(body)
-			if text == "" {
-				t.Fatal("empty text")
-			}
-			if strings.Contains(body, data.ActionURL) && !strings.Contains(text, data.ActionURL) {
+			if strings.Contains(body, "token=t0k3n") && !strings.Contains(text, " ("+action+")") {
 				t.Errorf("action link missing from text:\n%s", text)
 			}
-			if strings.ContainsAny(text, "<>") {
+			if tag.MatchString(text) {
 				t.Errorf("markup left in text:\n%s", text)
 			}
 		})
 	}
+	// The auth templates must all carry the link (guards the condition
+	// above against an escaping change).
+	for lang, tpls := range localeTemplates {
+		for _, name := range []string{"verification", "password_reset", "magic_link"} {
+			if _, ok := tpls[name]; !ok {
+				continue
+			}
+			if !strings.Contains(HTMLToText(bodies[lang+"/"+name]), " ("+action+")") {
+				t.Errorf("%s/%s: no action link", lang, name)
+			}
+		}
+	}
+
+	od := OnboardingData{UserEmail: "u@example.com", DisplayName: "Ann", ProjectName: "Demo", ProjectSlug: "demo",
+		UnsubscribeURL: "https://console.example/unsub?t=1&u=2", DocsURL: "https://console.example/docs", ConsoleURL: "https://console.example"}
+	for step := 0; step < len(onboardingTemplates); step++ {
+		_, body, err := RenderOnboardingStep(step, od)
+		if err != nil {
+			t.Fatalf("onboarding %d: %v", step, err)
+		}
+		text := HTMLToText(body)
+		if text == "" || tag.MatchString(text) {
+			t.Errorf("onboarding %d: bad text:\n%s", step, text)
+		}
+		if strings.Contains(body, "unsub?t=1") && !strings.Contains(text, od.UnsubscribeURL) {
+			t.Errorf("onboarding %d: unsubscribe link missing:\n%s", step, text)
+		}
+	}
 }
+
+// tag matches an HTML tag (not "=>" or "a < b" in code samples).
+var tag = regexp.MustCompile(`</?[a-zA-Z][a-zA-Z0-9]*[\s/>]`)
 
 // Both TEM payloads carry the text part next to the HTML.
 func TestSend_IncludesTextPart(t *testing.T) {

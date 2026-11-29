@@ -2,6 +2,8 @@ package email
 
 import (
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -11,7 +13,8 @@ import (
 // with it. Mail with only an HTML part scores worse with spam filters,
 // and some readers (screen readers, text-only clients) prefer the text.
 //
-// Rules: head, style, script and title are dropped; block elements start
+// Rules: head, style, script, title and hidden elements (a preheader) are
+// dropped; <pre> keeps its line breaks; block elements start
 // a new line; list items get "- "; a link keeps its text followed by its
 // address in parentheses ("Verify Email (https://…)"), or just the
 // address when the text is empty or the same. Whitespace inside text is
@@ -28,7 +31,8 @@ func HTMLToText(htmlBody string) string {
 }
 
 type textWriter struct {
-	b strings.Builder
+	b   strings.Builder
+	pre int // depth of <pre> elements: text kept verbatim
 }
 
 var skipped = map[atom.Atom]bool{
@@ -51,19 +55,45 @@ var paragraphs = map[atom.Atom]bool{
 	atom.Blockquote: true, atom.Hr: true,
 }
 
+// hidden reports elements a mail client doesn't show: the hidden
+// attribute, or the inline styles mail templates use to hide a preheader
+// (display:none, visibility:hidden, mso-hide:all, opacity:0, or a zero
+// height / width / font size with overflow:hidden).
 func hidden(n *html.Node) bool {
 	for _, a := range n.Attr {
 		if a.Key == "hidden" {
 			return true
 		}
-		if a.Key == "style" {
-			s := strings.ReplaceAll(strings.ToLower(a.Val), " ", "")
-			if strings.Contains(s, "display:none") {
+	}
+	decl := map[string]string{}
+	for _, d := range strings.Split(attr(n, "style"), ";") {
+		k, v, ok := strings.Cut(d, ":")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.ToLower(v)), "!important"))
+		decl[strings.TrimSpace(strings.ToLower(k))] = v
+	}
+	if decl["display"] == "none" || decl["visibility"] == "hidden" || decl["mso-hide"] == "all" || isZero(decl["opacity"]) {
+		return true
+	}
+	if decl["overflow"] == "hidden" {
+		for _, k := range []string{"max-height", "height", "max-width", "width", "font-size"} {
+			if isZero(decl[k]) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// isZero reports a CSS length or number of zero ("0", "0px", "0.0em").
+func isZero(v string) bool {
+	v = strings.TrimRight(strings.TrimSpace(v), "abcdefghijklmnopqrstuvwxyz%")
+	if v == "" {
+		return false
+	}
+	return strings.Trim(v, "0.") == ""
 }
 
 func attr(n *html.Node, key string) string {
@@ -101,6 +131,10 @@ func (w *textWriter) walk(n *html.Node) {
 		}
 		if n.DataAtom == atom.Li {
 			w.raw("- ")
+		}
+		if n.DataAtom == atom.Pre {
+			w.pre++
+			defer func() { w.pre-- }()
 		}
 		if n.DataAtom == atom.Hr {
 			w.raw("---")
@@ -147,8 +181,13 @@ func (w *textWriter) link(n *html.Node) {
 	}
 }
 
-// text appends s with its whitespace collapsed to single spaces.
+// text appends s with its whitespace collapsed to single spaces (inside
+// <pre>: as it is).
 func (w *textWriter) text(s string) {
+	if w.pre > 0 {
+		w.raw(strings.ReplaceAll(s, "\r\n", "\n"))
+		return
+	}
 	fields := strings.Fields(s)
 	if len(fields) == 0 {
 		if s != "" {
@@ -165,8 +204,17 @@ func (w *textWriter) text(s string) {
 	}
 }
 
-func startsWithSpace(s string) bool { return s != "" && strings.TrimLeft(s, " \t\r\n\f") != s }
-func endsWithSpace(s string) bool   { return s != "" && strings.TrimRight(s, " \t\r\n\f") != s }
+// Same notion of space as strings.Fields (includes U+00A0, so
+// "<b>Hi</b>&nbsp;there" keeps its space).
+func startsWithSpace(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return s != "" && unicode.IsSpace(r)
+}
+
+func endsWithSpace(s string) bool {
+	r, _ := utf8.DecodeLastRuneInString(s)
+	return s != "" && unicode.IsSpace(r)
+}
 
 func (w *textWriter) raw(s string) { w.b.WriteString(s) }
 
@@ -213,8 +261,10 @@ func (w *textWriter) String() string {
 	out := make([]string, 0, len(lines))
 	blank := false
 	for _, l := range lines {
-		l = strings.TrimSpace(l)
-		if l == "" {
+		// Only <pre> text starts a line with spaces (text() never
+		// does); keep its indentation.
+		l = strings.TrimRight(l, " \t\r")
+		if strings.TrimSpace(l) == "" {
 			if !blank && len(out) > 0 {
 				out = append(out, "")
 			}
@@ -224,5 +274,5 @@ func (w *textWriter) String() string {
 		blank = false
 		out = append(out, l)
 	}
-	return strings.TrimSpace(strings.Join(out, "\n"))
+	return strings.Trim(strings.Join(out, "\n"), "\n")
 }
