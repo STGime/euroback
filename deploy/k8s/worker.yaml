@@ -48,6 +48,10 @@ spec:
             - secretRef:
                 name: eurobase-secrets
           env:
+            # Reply-To of Eurobase's own mail (console accounts, notices,
+            # bulk mail); never set on a project's mail to its app users.
+            - name: EMAIL_REPLY_TO
+              value: "contact@eurobase.app"
             # Step 6e: the worker keeps every tenant's `<schema>_ddl` role
             # loginable (password from DDL_PASSWORD_SECRET), with the same
             # privileges `_func` has — including DML on the platform-managed

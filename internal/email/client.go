@@ -9,8 +9,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/mail"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -49,6 +51,10 @@ type EmailClient struct {
 	projectID  string
 	fromEmail  string
 	fromName   string
+	// replyTo, when set, adds a Reply-To header to every message
+	// (WithReplyTo). Only platform mail uses it — never a project's
+	// mail to its own app users.
+	replyTo string
 }
 
 // NewEmailClient creates a new TEM email client.
@@ -129,6 +135,45 @@ func (c *EmailClient) WithFrom(fromEmail, fromName string) *EmailClient {
 	return &cp
 }
 
+// WithReplyTo returns a copy of the client that adds "Reply-To: addr" to
+// every message (unless the message sets its own). Empty addr: none.
+func (c *EmailClient) WithReplyTo(addr string) *EmailClient {
+	cp := *c
+	cp.replyTo = addr
+	return &cp
+}
+
+// ReplyToFromEnv reads EMAIL_REPLY_TO, the Reply-To of platform mail. A
+// value that isn't one plain address is logged and ignored.
+func ReplyToFromEnv() string {
+	v := strings.TrimSpace(os.Getenv("EMAIL_REPLY_TO"))
+	if v == "" {
+		return ""
+	}
+	a, err := mail.ParseAddress(v)
+	if err != nil || a.Address != v {
+		slog.Error("EMAIL_REPLY_TO is not a plain email address; platform mail goes out without Reply-To", "value", v)
+		return ""
+	}
+	return a.Address
+}
+
+// withReplyTo adds the client's Reply-To to headers unless they already
+// carry one.
+func (c *EmailClient) withReplyTo(headers []Header) []Header {
+	if c.replyTo == "" {
+		return headers
+	}
+	for _, h := range headers {
+		if strings.EqualFold(h.Key, "Reply-To") {
+			return headers
+		}
+	}
+	out := make([]Header, 0, len(headers)+1)
+	out = append(out, headers...)
+	return append(out, Header{Key: "Reply-To", Value: c.replyTo})
+}
+
 // FromEmail is the sender address the client uses.
 func (c *EmailClient) FromEmail() string { return c.fromEmail }
 
@@ -157,7 +202,7 @@ func (c *EmailClient) SendWithHeaders(ctx context.Context, to, subject, htmlBody
 		HTML:      htmlBody,
 		ProjectID: c.projectID,
 
-		AdditionalHeaders: headers,
+		AdditionalHeaders: c.withReplyTo(headers),
 	}
 
 	body, err := json.Marshal(payload)
@@ -348,6 +393,8 @@ func (c *EmailClient) sendBulkChunk(ctx context.Context, bccRecipients []string,
 		Text:      HTMLToText(htmlBody),
 		HTML:      htmlBody,
 		ProjectID: c.projectID,
+
+		AdditionalHeaders: c.withReplyTo(nil),
 	}
 
 	body, err := json.Marshal(payload)

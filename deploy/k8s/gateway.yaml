@@ -73,6 +73,10 @@ spec:
               value: "200MiB"
             - name: PORT
               value: "8080"
+            # Reply-To of Eurobase's own mail (console accounts, notices,
+            # bulk mail); never set on a project's mail to its app users.
+            - name: EMAIL_REPLY_TO
+              value: "contact@eurobase.app"
             - name: METRICS_PORT
               value: "9100"
             # Refuse platform signups whose email domain can't receive mail (no MX

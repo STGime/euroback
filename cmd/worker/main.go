@@ -157,8 +157,7 @@ func main() {
 
 	// Drip sender falls back to `hello@eurobase.app` if no explicit
 	// env override (the persona split `hello@` drip vs `noreply@`
-	// transactional). Replies to either aren't read: mail templates
-	// point people at contact@eurobase.app instead of "reply".
+	// transactional). Replies go to EMAIL_REPLY_TO (WithReplyTo below).
 	emailClient := email.NewEmailClient(
 		os.Getenv("SCW_TEM_SECRET_KEY"),
 		os.Getenv("SCW_TEM_REGION"),
@@ -171,6 +170,7 @@ func main() {
 	// EMAIL_FROM_ADDRESS_BULK is set (see email.WithBulkSender); other
 	// worker mail keeps the address above.
 	emailService.WithBulkSender(os.Getenv("EMAIL_FROM_ADDRESS_BULK"), firstNonEmpty(os.Getenv("EMAIL_FROM_NAME_BULK"), os.Getenv("EMAIL_FROM_NAME_DRIP")))
+	emailService.WithReplyTo(email.ReplyToFromEnv())
 	if !emailClient.Configured() {
 		slog.Warn("email client not configured — drip sends will log-only")
 	}

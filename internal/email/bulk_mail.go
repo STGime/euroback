@@ -61,9 +61,9 @@ func (s *EmailService) WithBulkSender(fromEmail, fromName string) *EmailService 
 
 func (s *EmailService) bulkClient() *EmailClient {
 	if s.bulk != nil {
-		return s.bulk
+		return s.bulk.WithReplyTo(s.replyTo)
 	}
-	return s.client
+	return s.platformClient()
 }
 
 // SendBulkMail sends one bulk message (onboarding series, product
@@ -100,7 +100,7 @@ func (s *EmailService) SendBroadcast(ctx context.Context, msgs []BroadcastMessag
 // is called once per message with the provider's message id or the
 // error, so the caller can record who got it.
 func (s *EmailService) SendServiceNotice(ctx context.Context, msgs []BroadcastMessage, subject string, onResult func(to, messageID string, err error)) (BulkResult, error) {
-	return sendEach(ctx, s.client, msgs, subject, serviceNoticeConcurrency, 1, func(BroadcastMessage) []Header { return nil }, onResult)
+	return sendEach(ctx, s.platformClient(), msgs, subject, serviceNoticeConcurrency, 1, func(BroadcastMessage) []Header { return nil }, onResult)
 }
 
 func sendEach(ctx context.Context, client *EmailClient, msgs []BroadcastMessage, subject string, concurrency, retries int, headers func(BroadcastMessage) []Header, onResult func(to, messageID string, err error)) (BulkResult, error) {
