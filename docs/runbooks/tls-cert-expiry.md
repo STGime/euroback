@@ -74,20 +74,16 @@ Typical reasons we've seen:
 
 ```sh
 dig +short NS eurobase.app
-# harlee.ns.cloudflare.com / ian.ns.cloudflare.com → Cloudflare
+# ns0.dom.scw.cloud / ns1.dom.scw.cloud → Scaleway DNS (since 2026-11-30)
 ```
 
-Match the cert-manager `ClusterIssuer` to that provider. `ingress.yaml`'s
-`letsencrypt-prod-dns-cloudflare` uses cert-manager's native Cloudflare
-solver and an API token Secret named `cloudflare-api-token` in the
-`cert-manager` namespace.
-
-> **Sovereignty note (CLAUDE.md):** Cloudflare is on the "no US cloud
-> services" list. The Cloudflare DNS solver is a deliberate temporary
-> exception until the apex `eurobase.app` zone migrates to Scaleway DNS.
-> Once that happens, the Scaleway webhook (already installed under
-> `cert-manager-webhook-scaleway` Helm release) becomes the active
-> issuer and the Cloudflare one is removed.
+Match the cert-manager `ClusterIssuer` to that provider. The
+`eurobase-wildcard` Certificate uses `letsencrypt-prod-dns`: the Scaleway
+DNS-01 webhook (`cert-manager-webhook-scaleway` Helm release) with the
+`scaleway-credentials` Secret in the `cert-manager` namespace (a key with
+DNS write access to the eurobase.app zone).
+`letsencrypt-prod-dns-cloudflare` (Cloudflare solver, `cloudflare-api-token`
+Secret) is left declared only until the old Cloudflare zone is removed.
 
 ### 4. Force a fresh issuance
 
@@ -127,13 +123,11 @@ issuance. An internal-state alert would not have fired; a host-truth
 alert would have, 14 days before expiry. The CronJob runs hourly; the
 script is the same logic for local + CI reproduction.
 
-## Standing exception: the legacy Scaleway issuer
+## Issuers
 
-`ingress.yaml` still defines `ClusterIssuer letsencrypt-prod-dns`
-pointing at the Scaleway webhook — kept as a no-op placeholder so the
-migration to Scaleway DNS (when it lands) is a one-line `issuerRef`
-swap on the `Certificate`, not a manifest rewrite. Until then it has
-no live `Certificate` consumers; `eurobase-wildcard` references
-`letsencrypt-prod-dns-cloudflare`. The verification step in section 2
-above always names the issuer explicitly so the wrong one cannot be
-picked up by accident.
+`eurobase-wildcard` uses `letsencrypt-prod-dns` (Scaleway DNS-01 webhook)
+since the eurobase.app zone moved to Scaleway DNS (2026-11-30).
+`letsencrypt-prod-dns-cloudflare` stays declared, unused, until the old
+Cloudflare zone is removed. The verification step in section 2 above
+always names the issuer explicitly so the wrong one cannot be picked up
+by accident.

@@ -73,22 +73,14 @@ flips to **false** rather than stay aspirationally `true`. This is the
 single change that converts "the report says we're encrypted in transit"
 from a polite fiction in dev/staging to a runtime-grounded fact.
 
-## Sovereignty exception — DNS (Cloudflare)
+## DNS (Scaleway)
 
-CLAUDE.md states the sovereignty rule: "No US cloud services permitted
-(AWS, GCP, Azure, Cloudflare, Stripe, Vercel)". DNS for `eurobase.app`
-is **currently delegated to Cloudflare**, a US provider, as a temporary
-operational measure: the apex zone has not yet been migrated to
-Scaleway DNS. The cert-manager DNS-01 issuer in `deploy/k8s/ingress.yaml`
-uses the Cloudflare resolver path for the same reason. The migration is
-tracked in **#223**; the runbook for the swap is
-`docs/runbooks/tls-cert-expiry.md`.
-
-This exception is disclosed here so that the DPA report's sovereignty
-posture can be reviewed in full. DNS metadata (zone queries, TXT writes
-for ACME) flows through Cloudflare today; **no application data,
-customer personal data, or backups** flow through Cloudflare. The
-exception will close when #223 lands.
+DNS for `eurobase.app` is hosted on **Scaleway DNS** (nameservers
+`ns0.dom.scw.cloud` / `ns1.dom.scw.cloud`) since 2026-11-30. The
+cert-manager DNS-01 issuer for `*.eurobase.app` (`letsencrypt-prod-dns`
+in `deploy/k8s/ingress.yaml`) writes its ACME TXT records there. Until
+then the zone was delegated to Cloudflare as a temporary exception to
+the sovereignty rule (#223); that exception is closed.
 
 ## Enforcement chain
 
