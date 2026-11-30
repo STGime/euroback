@@ -200,14 +200,13 @@ Two independent cert stories must both be healthy before the NS flip — one for
 ### 3c. Cert-manager issuer swap
 
 - [ ] Edit `deploy/k8s/ingress.yaml`: `Certificate.spec.issuerRef.name: letsencrypt-prod-dns-cloudflare` → `letsencrypt-prod-dns`.
-- [ ] Apply and force a fresh issuance to prove the Scaleway solver works before the current cert expires:
+- [ ] Merge only after every major resolver returns the Scaleway nameservers (the old delegation can stay cached for its TTL); the ACME TXT record is written to Scaleway only.
+- [ ] CI applies the manifest. cert-manager reissues on its own: the Secret's `cert-manager.io/issuer-name` annotation no longer matches the `issuerRef`. **Do not** delete the Secret or set `issue-temporary-certificate` — that would serve a temporary self-signed certificate until issuance succeeds. Watch it:
   ```sh
-  kubectl -n eurobase apply -f deploy/k8s/ingress.yaml
-  kubectl -n eurobase annotate certificate eurobase-wildcard \
-    cert-manager.io/issue-temporary-certificate=true --overwrite
-  kubectl -n eurobase delete secret eurobase-wildcard-tls  # forces renewal
+  kubectl -n eurobase get certificaterequests,orders,challenges
+  kubectl -n eurobase get secret eurobase-wildcard-tls \
+    -o jsonpath='{.metadata.annotations.cert-manager\.io/issuer-name}'   # → letsencrypt-prod-dns
   ```
-  Or simply annotate + wait 24h for cert-manager to run its own renewal check.
 - [ ] Verify via the existing monitor:
   ```sh
   scripts/ops/cert-status.sh

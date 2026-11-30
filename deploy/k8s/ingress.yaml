@@ -138,9 +138,8 @@ spec:
 # (https://github.com/scaleway/cert-manager-webhook-scaleway, deployed
 # via the `cert-manager-webhook-scaleway` Helm release in the
 # cert-manager namespace) AND a secret `scaleway-credentials` with
-# SCW_ACCESS_KEY / SCW_SECRET_KEY scoped to DNS-write on the eurobase.app
-# zone. Both already exist in production after the 2026-06-24 incident,
-# so this issuer is dormant-but-ready.
+# SCW_ACCESS_KEY / SCW_SECRET_KEY: a Scaleway API key with DNS write
+# access to the eurobase.app zone.
 ##############################################################################
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer

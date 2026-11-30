@@ -123,13 +123,11 @@ issuance. An internal-state alert would not have fired; a host-truth
 alert would have, 14 days before expiry. The CronJob runs hourly; the
 script is the same logic for local + CI reproduction.
 
-## Standing exception: the legacy Scaleway issuer
+## Issuers
 
-`ingress.yaml` still defines `ClusterIssuer letsencrypt-prod-dns`
-pointing at the Scaleway webhook — kept as a no-op placeholder so the
-migration to Scaleway DNS (when it lands) is a one-line `issuerRef`
-swap on the `Certificate`, not a manifest rewrite. Until then it has
-no live `Certificate` consumers; `eurobase-wildcard` references
-`letsencrypt-prod-dns-cloudflare`. The verification step in section 2
-above always names the issuer explicitly so the wrong one cannot be
-picked up by accident.
+`eurobase-wildcard` uses `letsencrypt-prod-dns` (Scaleway DNS-01 webhook)
+since the eurobase.app zone moved to Scaleway DNS (2026-11-30).
+`letsencrypt-prod-dns-cloudflare` stays declared, unused, until the old
+Cloudflare zone is removed. The verification step in section 2 above
+always names the issuer explicitly so the wrong one cannot be picked up
+by accident.
