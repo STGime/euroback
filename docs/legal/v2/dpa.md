@@ -178,7 +178,7 @@ The current list, with country, role, security certifications, and a link to eac
 | Sub-processor | Country | Role | Certs |
 |---|---|---|---|
 | Scaleway SAS | France | Hosting, managed PostgreSQL, object storage, transactional email, Kubernetes | ISO 27001, HDS, SecNumCloud (where applicable) |
-| mailbox.org (Heinlein Hosting GmbH) | Germany | Eurobase's own mailboxes (support and contact correspondence) | ISO 27001, BSI C5 Type 1 |
+| mailbox.org (Heinlein Hosting GmbH) | Germany | Eurobase's own mailboxes, including support correspondence | ISO 27001, BSI C5 Type 1 |
 | GatewayAPI (OnlineCity ApS) | Denmark | SMS for phone authentication (when Customer enables it) | ISO 27001 |
 | Mollie B.V. | Netherlands | Payment processing (when paid plans are active) | PCI DSS Level 1 |
 | Google LLC | United States | Google OAuth (when Customer enables it for its own end-users) | EU-US DPF, ISO 27001, SOC 2 |

@@ -15,7 +15,7 @@ VALUES (
     'EU',
     'Business email',
     'Hosts Eurobase''s own mailboxes (support, contact, security and legal correspondence)',
-    ARRAY['email', 'name', 'message_content'],
+    ARRAY['email_addresses', 'display_name', 'email_content', 'attachments'],
     'Customers and anyone who writes to Eurobase',
     'none',
     ARRAY['ISO 27001', 'BSI C5 Type 1'],
