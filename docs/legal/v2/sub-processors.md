@@ -24,7 +24,7 @@ REVIEWER NOTES — read before publication (v2)
 
 # Sub-Processors
 
-**Version 2.1 — effective 2 October 2026**
+**Version 2.2 — effective 30 November 2026**
 
 This page lists every third party that processes personal data on behalf of Eurobase customers. We keep it short and EU-first by design.
 
@@ -43,6 +43,14 @@ These are required for the platform to function for any customer.
 - **Certifications:** ISO 27001, ISO 27017, ISO 27018, HDS, SecNumCloud (where applicable).
 - **DPA:** https://www.scaleway.com/en/data-protection-agreement/
 - **Privacy:** https://www.scaleway.com/en/privacy-policy/
+
+### mailbox.org (Heinlein Hosting GmbH) — Germany 🇩🇪
+
+- **Role:** Eurobase's own mailboxes (support, contact, security and legal correspondence).
+- **Data shared:** whatever you or others send to an @eurobase.app address: sender name and address, message content, attachments. Support requests can contain customer data if you include it.
+- **Data location:** Germany.
+- **Certifications:** ISO 27001, BSI C5 Type 1.
+- **Privacy:** https://mailbox.org/en/data-protection
 
 ## Conditional sub-processors
 
@@ -95,6 +103,7 @@ These only process data when you enable the corresponding feature on your Projec
 
 ## Changelog
 
+- **v2.2 (30 November 2026)** — Added mailbox.org (Heinlein Hosting GmbH, Germany) for Eurobase's own mailboxes, replacing a US-based mail-forwarding service.
 - **v2.1 (2 October 2026)** — Doc-set version bumped in step with terms.md v2.1 (Free-tier non-commercial clause added in Terms §5). No sub-processor change.
 - **v2.0 (22 July 2026)** — Estonia re-incorporation; entity switched to Eurobase OÜ.
 - **v1.0** — Initial publication under the pre-2026 entity: Scaleway, GatewayAPI, Mollie, Google, GitHub.
