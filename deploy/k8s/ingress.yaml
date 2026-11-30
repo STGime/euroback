@@ -88,7 +88,9 @@ spec:
 ##############################################################################
 # cert-manager ClusterIssuer for Let's Encrypt (DNS-01 — Cloudflare)
 #
-# Active issuer for *.eurobase.app while the apex zone is on Cloudflare
+# **No longer used** (the eurobase.app zone moved to Scaleway DNS on
+# 2026-11-30); kept until the Cloudflare zone is removed, as a way back.
+# Was the issuer for *.eurobase.app while the zone was on Cloudflare
 # DNS. Uses cert-manager's native Cloudflare DNS-01 solver — no extra
 # webhook chart required.
 #
@@ -126,12 +128,10 @@ spec:
             - eurobase.app
 ---
 ##############################################################################
-# cert-manager ClusterIssuer for Let's Encrypt (DNS-01 — Scaleway, placeholder)
+# cert-manager ClusterIssuer for Let's Encrypt (DNS-01 — Scaleway)
 #
-# **Not currently in use.** Kept declared so that migrating the apex
-# eurobase.app DNS zone from Cloudflare to Scaleway becomes a one-line
-# `issuerRef` swap on the `eurobase-wildcard` Certificate below, not a
-# manifest rewrite. See docs/runbooks/tls-cert-expiry.md for the
+# Issues the `eurobase-wildcard` Certificate below: the eurobase.app zone
+# is on Scaleway DNS. See docs/runbooks/tls-cert-expiry.md for the
 # precedent that motivates the explicit-not-default issuer model.
 #
 # Requires the Scaleway DNS cert-manager webhook
@@ -168,9 +168,9 @@ spec:
 ##############################################################################
 # Wildcard certificate for *.eurobase.app (DNS-01 validated)
 #
-# `issuerRef.name` MUST be one of `letsencrypt-prod-dns-cloudflare` (the
-# active Cloudflare-DNS issuer) or `letsencrypt-prod-dns` (the dormant
-# Scaleway-DNS issuer that becomes active once the apex zone migrates).
+# `issuerRef.name` MUST be `letsencrypt-prod-dns` (Scaleway DNS, where the
+# eurobase.app zone lives since 2026-11-30). `letsencrypt-prod-dns-cloudflare`
+# is kept declared only as a way back until the Cloudflare zone is removed.
 # Naming the issuer explicitly here rather than relying on a "default"
 # is the lesson from 2026-06-24: a `Certificate` pointed at a
 # non-matching solver fails for 30 days before customer impact.
@@ -183,7 +183,7 @@ metadata:
 spec:
   secretName: eurobase-wildcard-tls
   issuerRef:
-    name: letsencrypt-prod-dns-cloudflare
+    name: letsencrypt-prod-dns
     kind: ClusterIssuer
   dnsNames:
     - "*.eurobase.app"
