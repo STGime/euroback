@@ -71,7 +71,7 @@ The Eurobase console does not set HTTP cookies. We use a small number of `localS
 
 ## 4. Who sees your data (recipients & sub-processors)
 
-We rely on a short list of EU-based service providers to run the platform: Scaleway (hosting, database, email, object storage — France), GatewayAPI (SMS — Denmark), and (when we activate paid plans) Mollie (payments — Netherlands). We may also share data with professional advisers (legal, accounting) under confidentiality, and with public authorities where required by law.
+We rely on a short list of EU-based service providers to run the platform: Scaleway (hosting, database, email, object storage — France), mailbox.org / Heinlein Hosting GmbH (Eurobase's own mailboxes, including support correspondence — Germany), GatewayAPI (SMS — Denmark), and (when we activate paid plans) Mollie (payments — Netherlands). We may also share data with professional advisers (legal, accounting) under confidentiality, and with public authorities where required by law.
 
 If you choose to enable Google or GitHub social sign-in for *your* application, those providers receive end-user identifiers — they do not receive your platform-account data unless you separately sign in to the Eurobase console with them.
 

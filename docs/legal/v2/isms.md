@@ -155,6 +155,7 @@ The current shortlist (in scope of §6.1, at effective date):
 
 - **Scaleway SAS** (France) — managed Postgres, S3-compatible object storage, Kubernetes, Container Registry, Transactional Email, load balancing.
 - **GatewayAPI ApS** (Denmark) — SMS delivery for phone-based OTP auth.
+- **mailbox.org (Heinlein Hosting GmbH)** (Germany) — Eurobase's own mailboxes, including support correspondence.
 - **Mollie B.V.** (Netherlands) — payment processing (activation deferred to public-beta open + billing enablement).
 
 None of the above are US-headquartered or US-owned. Full list in the sub-processor register.

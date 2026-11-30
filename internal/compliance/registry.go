@@ -247,8 +247,9 @@ func (s *ComplianceService) getProjectConfig(ctx context.Context, projectID stri
 
 // resolveActiveFeatures determines which Eurobase features the project is using.
 func (s *ComplianceService) resolveActiveFeatures(ctx context.Context, pc *projectConfig) []string {
-	// Always-on features.
-	features := []string{"database", "compute", "cache"}
+	// Always-on features. "support": Eurobase's own mailboxes (support
+	// and contact correspondence, which can carry customer data).
+	features := []string{"database", "compute", "cache", "support"}
 
 	// Storage: every project gets an S3 bucket, so it's always active.
 	if pc.S3Bucket != "" {
