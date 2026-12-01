@@ -1,0 +1,40 @@
+# No direct mail delivery (SMTP port 25) from any pod in the cluster.
+#
+# Nothing of ours delivers mail server-to-server: platform mail goes to
+# Transactional Email over HTTPS, a project's custom SMTP uses a
+# submission port (465 / 587 / 2525) with a login, and edge functions
+# are already denied 25 by functions-deny-smtp. Port 25 from the
+# cluster's IPs would put spam or abuse on the platform's IP reputation.
+# Scaleway's default node security group blocks 25 / 465 / 587 today;
+# this keeps 25 closed for every pod once SMTP is enabled there so that
+# 465 / 587 work for custom SMTP.
+#
+# enableDefaultDeny is false in both directions: this policy only adds a
+# deny. Without it, a deny-only policy puts every selected pod into
+# default-deny for egress and the whole cluster loses its network.
+# enableDefaultDeny: false only takes effect while the agent's
+# `enable-non-default-deny-policies` is true (Cilium's default since
+# 1.17; the Kapsule-managed cilium-config has it on). Check it after
+# a Cilium / Kapsule upgrade.
+# Host-network pods aren't endpoints and aren't covered (Cilium, CSI,
+# konnectivity); the node security group is what stops them.
+#
+# Rolling back: kubectl apply doesn't prune, so reverting this file
+# leaves the policy in place — `kubectl delete ccnp cluster-deny-smtp`.
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: cluster-deny-smtp
+spec:
+  description: "No outbound SMTP (TCP 25) from any pod"
+  endpointSelector: {}
+  enableDefaultDeny:
+    egress: false
+    ingress: false
+  egressDeny:
+    - toEntities:
+        - all
+      toPorts:
+        - ports:
+            - port: "25"
+              protocol: TCP

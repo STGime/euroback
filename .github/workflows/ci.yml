@@ -461,6 +461,9 @@ jobs:
           apply_pinned deploy/k8s/worker.yaml worker worker
           apply_pinned deploy/k8s/gateway.yaml gateway gateway
           apply_pinned deploy/k8s/console.yaml console console
+          # No outbound SMTP port 25 from any pod (cluster-wide deny only;
+          # enableDefaultDeny off, so nothing else changes).
+          kubectl apply -f deploy/k8s/cluster-deny-smtp.yaml
           # NetworkPolicy must apply BEFORE the pod rollout so the new
           # net-allowed worker permissions never have a window of
           # reaching cluster-internal IPs.
