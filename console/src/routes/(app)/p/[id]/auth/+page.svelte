@@ -157,6 +157,7 @@
 	let smtpExisting = $state<ProjectEmailSender | null>(null);
 	let smtpHost = $state('');
 	let smtpPort = $state('587');
+	const SMTP_PORTS = ['587', '465', '2525'];
 	let smtpUsername = $state('');
 	let smtpFromEmail = $state('');
 	let smtpFromName = $state('');
@@ -2131,8 +2132,17 @@
 							</div>
 							<div>
 								<label for="smtp-port" class="block text-xs font-medium text-gray-700 mb-1">Port</label>
-								<input id="smtp-port" type="number" bind:value={smtpPort} placeholder={String(smtpOpenPort ?? 587)} title="587, 465 or 2525"
-									class="w-full rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-eurobase-600 focus:outline-none focus:ring-1 focus:ring-eurobase-600" />
+								<!-- Only the submission ports the gateway accepts (internal/email/smtp.go allowedSMTPPorts). -->
+								<select id="smtp-port" bind:value={smtpPort}
+									onchange={() => (smtpEncryption = smtpPort === '465' ? 'tls' : 'starttls')}
+									class="w-full rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-eurobase-600 focus:outline-none focus:ring-1 focus:ring-eurobase-600">
+									{#if !SMTP_PORTS.includes(smtpPort)}
+										<option value={smtpPort}>{smtpPort} (not accepted, choose another)</option>
+									{/if}
+									<option value="587">587 (STARTTLS)</option>
+									<option value="465">465 (TLS)</option>
+									<option value="2525">2525 (STARTTLS)</option>
+								</select>
 								{#if smtpPortBlocked}
 									<p class="mt-1 text-xs text-amber-700">
 										Port {smtpPort} is blocked by our hosting provider right now.{#if smtpOpenPort} Use {smtpOpenPort} with STARTTLS if your provider offers it.{/if}
