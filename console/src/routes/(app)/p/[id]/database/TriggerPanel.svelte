@@ -162,6 +162,11 @@
 								{#if tr.when_clause}
 									<span class="text-[10px] font-mono text-gray-500" title="WHEN clause">WHEN {tr.when_clause}</span>
 								{/if}
+								{#if tr.enabled === 'disabled'}
+									<span class="rounded px-1 py-0.5 text-[9px] font-semibold bg-red-100 text-red-700" title="This trigger doesn't fire (ALTER TABLE … DISABLE TRIGGER)">DISABLED</span>
+								{:else if tr.enabled === 'replica'}
+									<span class="rounded px-1 py-0.5 text-[9px] font-semibold bg-amber-100 text-amber-800" title="Fires only in replication sessions, so not for your app's writes (ALTER TABLE … ENABLE REPLICA TRIGGER)">REPLICA ONLY</span>
+								{/if}
 							</div>
 							<button
 								type="button"
