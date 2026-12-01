@@ -2,14 +2,13 @@
 # Read-only check of the functions pods' egress rules
 # (deploy/k8s/functions-networkpolicy.yaml), on one Running functions pod:
 #   - SMTP port 25 must be BLOCKED (functions-deny-smtp),
-#   - submission port 2525 must be OPEN (a function may send through the
-#     customer's own provider),
+#   - submission ports 587 / 465 / 2525 must be OPEN (a function may send
+#     through the customer's own provider),
 #   - HTTPS must be OPEN (functions-egress allows the public internet),
 #   - Cilium must enforce the port-25 deny on that pod's endpoint, with
 #     ingress still not enforced (the policy mustn't block invocations).
-# While Scaleway's default security group also blocks 25 / 465 / 587 on
-# the nodes, a timeout on 25 proves nothing about our policy — hence the
-# endpoint check. Opens TCP connections and closes them; sends nothing.
+# SMTP is enabled on the node security group, so a timeout on 25 points
+# at the Cilium deny; the endpoint check below confirms it. Opens TCP connections and closes them; sends nothing.
 #
 # Usage: ./scripts/ops/functions-egress-probe.sh
 set -euo pipefail
@@ -44,9 +43,11 @@ fail=0
 r=$(probe "$SMTP_HOST" 25)
 echo "SMTP  $SMTP_HOST:25    → $r (want BLOCKED (timeout))"
 [[ $r == "BLOCKED (timeout)" ]] || fail=1
-r=$(probe "$SMTP_HOST" 2525)
-echo "SMTP  $SMTP_HOST:2525  → $r (want OPEN)"
-[[ $r == OPEN ]] || fail=1
+for port in 587 465 2525; do
+  r=$(probe "$SMTP_HOST" "$port")
+  echo "SMTP  $SMTP_HOST:$port  → $r (want OPEN)"
+  [[ $r == OPEN ]] || fail=1
+done
 r=$(probe "$HTTPS_HOST" 443)
 echo "HTTPS $HTTPS_HOST:443 → $r (want OPEN)"
 [[ $r == OPEN ]] || fail=1

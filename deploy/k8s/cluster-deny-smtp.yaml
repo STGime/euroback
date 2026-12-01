@@ -5,9 +5,8 @@
 # submission port (465 / 587 / 2525) with a login, and edge functions
 # are already denied 25 by functions-deny-smtp. Port 25 from the
 # cluster's IPs would put spam or abuse on the platform's IP reputation.
-# Scaleway's default node security group blocks 25 / 465 / 587 today;
-# this keeps 25 closed for every pod once SMTP is enabled there so that
-# 465 / 587 work for custom SMTP.
+# SMTP is enabled on the node security group so that custom SMTP can
+# use 465 / 587; this policy is what keeps 25 closed for every pod.
 #
 # enableDefaultDeny is false in both directions: this policy only adds a
 # deny. Without it, a deny-only policy puts every selected pod into

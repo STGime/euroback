@@ -85,10 +85,9 @@ spec:
 # Scaleway account, for every customer. Sending through the customer's
 # own provider stays allowed: submission ports (465 / 587 / 2525) need
 # the customer's login, and the provider delivers from its own servers.
-# (Scaleway's default security group blocks 25/465/587 on the nodes for
-# now; this keeps mail closed for functions once that's lifted for the
-# gateway's custom SMTP.) Functions that send mail use an email API over
-# HTTPS.
+# (SMTP is enabled on the node security group; cluster-deny-smtp also
+# denies 25 for every pod.) Functions that send mail use an email API
+# over HTTPS or a submission port.
 #
 # A Cilium deny rule: deny wins over every allow (the NetworkPolicy
 # above), in one place that a later allow can't undo (a NetworkPolicy
