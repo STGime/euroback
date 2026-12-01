@@ -157,6 +157,7 @@
 	let smtpExisting = $state<ProjectEmailSender | null>(null);
 	let smtpHost = $state('');
 	let smtpPort = $state('587');
+	const SMTP_PORTS = ['587', '465', '2525'];
 	let smtpUsername = $state('');
 	let smtpFromEmail = $state('');
 	let smtpFromName = $state('');
@@ -312,7 +313,8 @@
 		smtpTestTo = s?.from_email ?? '';
 	}
 
-	async function handleSaveSmtp() {
+	// Returns whether the save succeeded (used by "Save and send test").
+	async function handleSaveSmtp(): Promise<boolean> {
 		smtpSaving = true;
 		smtpSaveError = '';
 		smtpSaveMessage = '';
@@ -320,7 +322,7 @@
 			const portNum = parseInt(smtpPort, 10);
 			if (Number.isNaN(portNum)) {
 				smtpSaveError = 'Port must be a number';
-				return;
+				return false;
 			}
 			const updated = await api.upsertProjectEmailSender(projectCtx.id, {
 				host: smtpHost.trim(),
@@ -333,8 +335,10 @@
 			});
 			hydrateSmtp(updated);
 			smtpSaveMessage = 'SMTP saved. Run a test send to verify before the project will use it.';
+			return true;
 		} catch (err) {
 			smtpSaveError = err instanceof Error ? err.message : 'Failed to save SMTP config';
+			return false;
 		} finally {
 			smtpSaving = false;
 		}
@@ -354,6 +358,20 @@
 		} finally {
 			smtpSaving = false;
 		}
+	}
+
+	// Save, then send a test to the From address (hydrateSmtp sets it as
+	// the test recipient). The sender is used only after a test passes.
+	async function handleSaveAndTestSmtp() {
+		smtpTestError = '';
+		smtpTestMessage = '';
+		if (!(await handleSaveSmtp())) return;
+		smtpSaveMessage = '';
+		if (!smtpTestTo) {
+			smtpTestError = 'Enter a recipient for the test email.';
+			return;
+		}
+		await handleTestSmtp();
 	}
 
 	async function handleTestSmtp() {
@@ -2131,8 +2149,17 @@
 							</div>
 							<div>
 								<label for="smtp-port" class="block text-xs font-medium text-gray-700 mb-1">Port</label>
-								<input id="smtp-port" type="number" bind:value={smtpPort} placeholder={String(smtpOpenPort ?? 587)} title="587, 465 or 2525"
-									class="w-full rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-eurobase-600 focus:outline-none focus:ring-1 focus:ring-eurobase-600" />
+								<!-- Only the submission ports the gateway accepts (internal/email/smtp.go allowedSMTPPorts). -->
+								<select id="smtp-port" bind:value={smtpPort}
+									onchange={() => (smtpEncryption = smtpPort === '465' ? 'tls' : 'starttls')}
+									class="w-full rounded-md border border-gray-300 px-3 py-1.5 text-sm focus:border-eurobase-600 focus:outline-none focus:ring-1 focus:ring-eurobase-600">
+									{#if !SMTP_PORTS.includes(smtpPort)}
+										<option value={smtpPort}>{smtpPort} (not accepted, choose another)</option>
+									{/if}
+									<option value="587">587 (STARTTLS)</option>
+									<option value="465">465 (TLS)</option>
+									<option value="2525">2525 (STARTTLS)</option>
+								</select>
 								{#if smtpPortBlocked}
 									<p class="mt-1 text-xs text-amber-700">
 										Port {smtpPort} is blocked by our hosting provider right now.{#if smtpOpenPort} Use {smtpOpenPort} with STARTTLS if your provider offers it.{/if}
@@ -2193,11 +2220,19 @@
 					{:else}
 						<div></div>
 					{/if}
-					<button type="button" onclick={handleSaveSmtp} disabled={smtpSaving}
-						class="rounded-md bg-eurobase-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-eurobase-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
-						{smtpSaving ? 'Saving…' : 'Save'}
-					</button>
+					<div class="flex items-center gap-2">
+						<button type="button" onclick={handleSaveSmtp} disabled={smtpSaving || smtpTesting}
+							class="rounded-md border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
+							{smtpSaving ? 'Saving…' : 'Save'}
+						</button>
+						<button type="button" onclick={handleSaveAndTestSmtp} disabled={smtpSaving || smtpTesting || !smtpFromEmail.trim()}
+							title="Saves the settings and sends a test email to the From address"
+							class="rounded-md bg-eurobase-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-eurobase-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors">
+							{smtpSaving ? 'Saving…' : smtpTesting ? 'Sending test…' : 'Save and send test'}
+						</button>
+					</div>
 				</div>
+				<p class="-mt-1 text-xs text-gray-500 text-right">Auth emails go through your provider only after a test email has been delivered. Until then the Eurobase sender is used.</p>
 
 				<!-- Test send -->
 				{#if smtpExisting}
