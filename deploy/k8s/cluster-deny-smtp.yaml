@@ -12,7 +12,12 @@
 # enableDefaultDeny is false in both directions: this policy only adds a
 # deny. Without it, a deny-only policy puts every selected pod into
 # default-deny for egress and the whole cluster loses its network.
-# Host-network pods aren't endpoints and aren't covered.
+# enableDefaultDeny: false only takes effect while the agent's
+# `enable-non-default-deny-policies` is true (Cilium's default since
+# 1.17; the Kapsule-managed cilium-config has it on). Check it after
+# a Cilium / Kapsule upgrade.
+# Host-network pods aren't endpoints and aren't covered (Cilium, CSI,
+# konnectivity); the node security group is what stops them.
 #
 # Rolling back: kubectl apply doesn't prune, so reverting this file
 # leaves the policy in place — `kubectl delete ccnp cluster-deny-smtp`.
