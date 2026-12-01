@@ -799,6 +799,12 @@ type DBTrigger struct {
 	Events         []string `json:"events"` // subset of INSERT/UPDATE/DELETE/TRUNCATE
 	Level          string   `json:"level"`  // ROW | STATEMENT
 	WhenClause     *string  `json:"when_clause,omitempty"`
+	// Enabled is pg_trigger.tgenabled in ALTER TABLE terms: "enabled"
+	// (fires for normal writes), "disabled" (never fires), "replica"
+	// (fires only with session_replication_role = replica) or "always".
+	// The platform never changes session_replication_role, so a trigger
+	// fires for the project's writes when this is "enabled" or "always".
+	Enabled string `json:"enabled"`
 }
 
 // allowedTriggerTimings is the closed set of trigger timings the platform
@@ -866,7 +872,11 @@ func schemaTriggers(ctx context.Context, pool *pgxpool.Pool, schemaName string, 
 		        -- relations: error 22023), so it's taken from the definition.
 		        CASE WHEN t.tgqual IS NOT NULL
 		             THEN substring(pg_get_triggerdef(t.oid) from 'WHEN \((.*)\) EXECUTE ')
-		        END AS when_clause
+		        END AS when_clause,
+		        CASE t.tgenabled WHEN 'O' THEN 'enabled'
+		                         WHEN 'D' THEN 'disabled'
+		                         WHEN 'R' THEN 'replica'
+		                         WHEN 'A' THEN 'always' END AS enabled
 		   FROM pg_trigger t
 		   JOIN pg_class      c    ON c.oid = t.tgrelid
 		   JOIN pg_namespace  ns_c ON ns_c.oid = c.relnamespace
@@ -887,7 +897,7 @@ func schemaTriggers(ctx context.Context, pool *pgxpool.Pool, schemaName string, 
 		var tbl string
 		var tr DBTrigger
 		if err := rows.Scan(&tbl, &tr.Name, &tr.FunctionSchema, &tr.FunctionName,
-			&tr.Timing, &tr.Level, &tr.Events, &tr.WhenClause); err != nil {
+			&tr.Timing, &tr.Level, &tr.Events, &tr.WhenClause, &tr.Enabled); err != nil {
 			return nil, fmt.Errorf("scan trigger: %w", err)
 		}
 		tr.Table = tbl

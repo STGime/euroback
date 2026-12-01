@@ -65,6 +65,36 @@ func TestSchemaBatchMatchesPerTable_DB(t *testing.T) {
 	q(`CREATE TABLE %[1]s.sb_events (id int, at date, author int REFERENCES %[1]s.sb_authors(id), PRIMARY KEY (id, at)) PARTITION BY RANGE (at)`)
 	q(`CREATE TABLE %[1]s.sb_events_2026 PARTITION OF %[1]s.sb_events FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')`)
 
+	// One trigger in each enabled state (pg_trigger.tgenabled).
+	q(`CREATE TRIGGER sb_authors_off BEFORE UPDATE ON %[1]s.sb_authors FOR EACH ROW EXECUTE FUNCTION %[1]s.sb_touch()`)
+	q(`CREATE TRIGGER sb_authors_rep BEFORE UPDATE ON %[1]s.sb_authors FOR EACH ROW EXECUTE FUNCTION %[1]s.sb_touch()`)
+	q(`CREATE TRIGGER sb_authors_all BEFORE UPDATE ON %[1]s.sb_authors FOR EACH ROW EXECUTE FUNCTION %[1]s.sb_touch()`)
+	q(`ALTER TABLE %[1]s.sb_authors DISABLE TRIGGER sb_authors_off`)
+	q(`ALTER TABLE %[1]s.sb_authors ENABLE REPLICA TRIGGER sb_authors_rep`)
+	q(`ALTER TABLE %[1]s.sb_authors ENABLE ALWAYS TRIGGER sb_authors_all`)
+	states, err := GetTableTriggers(ctx, pool, schema, "sb_authors")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotStates := map[string]string{}
+	for _, tr := range states {
+		gotStates[tr.Name] = tr.Enabled
+	}
+	for name, want := range map[string]string{"sb_authors_off": "disabled", "sb_authors_rep": "replica", "sb_authors_all": "always"} {
+		if gotStates[name] != want {
+			t.Errorf("trigger %s enabled = %q, want %q", name, gotStates[name], want)
+		}
+	}
+	if books, err := GetTableTriggers(ctx, pool, schema, "sb_books"); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, tr := range books {
+			if tr.Enabled != "enabled" {
+				t.Errorf("trigger %s enabled = %q, want \"enabled\"", tr.Name, tr.Enabled)
+			}
+		}
+	}
+
 	tables, err := GetSchemaTables(ctx, pool, schema)
 	if err != nil {
 		t.Fatal(err)

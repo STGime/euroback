@@ -571,6 +571,8 @@ export interface DBTrigger {
 	events: ('INSERT' | 'UPDATE' | 'DELETE' | 'TRUNCATE')[];
 	level: 'ROW' | 'STATEMENT';
 	when_clause?: string | null;
+	/** Postgres trigger state: fires for normal writes when 'enabled' or 'always'. */
+	enabled?: 'enabled' | 'disabled' | 'replica' | 'always';
 }
 
 export interface ColumnInfo {
