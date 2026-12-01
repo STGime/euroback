@@ -99,12 +99,6 @@ spec:
             # docs/runbooks/rate-limits-ip-source.md
             - name: INGRESS_PROXY_ENFORCE
               value: "true"
-            # Scaleway's default security group on the Kapsule nodes blocks
-            # outbound SMTP on 25/465/587; 2525 is open. Explains connect
-            # timeouts on a blocked port as the block, and the console
-            # suggests 2525. Remove once Scaleway has lifted the block.
-            - name: CUSTOM_SMTP_EGRESS_BLOCKED
-              value: "true"
             - name: BUILD_VERSION
               valueFrom:
                 fieldRef:
