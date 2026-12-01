@@ -464,6 +464,9 @@ jobs:
           # NetworkPolicy must apply BEFORE the pod rollout so the new
           # net-allowed worker permissions never have a window of
           # reaching cluster-internal IPs.
+          # No outbound SMTP port 25 from any pod (cluster-wide deny only;
+          # enableDefaultDeny off, so nothing else changes).
+          kubectl apply -f deploy/k8s/cluster-deny-smtp.yaml
           kubectl apply -f deploy/k8s/functions-networkpolicy.yaml
           apply_pinned deploy/k8s/functions.yaml functions deno-runner
           apply_pinned deploy/k8s/mcp-server.yaml mcp-server mcp-server
