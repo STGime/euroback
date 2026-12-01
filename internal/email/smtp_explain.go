@@ -55,7 +55,9 @@ func (e *SMTPError) Unwrap() error { return e.Err }
 // security group blocks 25, 465 and 587; 2525 is open). Set from
 // CUSTOM_SMTP_EGRESS_BLOCKED; while set, a connect timeout on a blocked
 // port is explained as the block, not as a wrong host, and the console
-// suggests port 2525.
+// suggests port 2525. Off in production since SMTP was enabled on the
+// node security group (port 25 stays closed by cluster-deny-smtp); kept
+// as a switch in case a provider block comes back.
 var smtpEgressBlocked atomic.Bool
 
 // SetSMTPEgressBlocked records whether outbound SMTP is blocked.
