@@ -27,6 +27,34 @@ import { createLogCapture, encodeLogLinesHeader } from "./logs.ts";
 import { onWorkerError } from "./worker_errors.ts";
 import { buildResponseBody } from "./response.ts";
 
+// Extension check (000169): see query.WithExtensionCheck in the gateway.
+const EXTENSION_CHANGE_REFUSAL =
+  "extensions are managed by the platform: they belong to the whole database, not to your project, " +
+  "so project code can't create, change or remove them. Contact support to enable one";
+const fingerprintAccess = new Map<string, { ok: boolean; until: number }>();
+
+/** Whether the session's role may call public.extension_fingerprint(); never fails the transaction. */
+// deno-lint-ignore no-explicit-any
+async function canReadExtensionFingerprint(tx: any, role: string): Promise<boolean> {
+  const cached = fingerprintAccess.get(role);
+  if (cached && Date.now() < cached.until) return cached.ok;
+  const rows = await tx.unsafe(
+    "SELECT pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('public.extension_fingerprint()'), 'EXECUTE') AS ok",
+  );
+  const ok = rows[0]?.ok === true;
+  if (!ok && rows[0]?.ok === false) {
+    console.warn(`[tenant-db] extension check skipped: ${role} can't execute public.extension_fingerprint()`);
+  }
+  fingerprintAccess.set(role, { ok, until: Date.now() + (ok ? 5 * 60_000 : 60_000) });
+  return ok;
+}
+
+// deno-lint-ignore no-explicit-any
+async function extensionFingerprint(tx: any): Promise<string> {
+  const rows = await tx.unsafe("SELECT public.extension_fingerprint() AS fp");
+  return String(rows[0].fp);
+}
+
 // Closes GHSA-7428-mvpp-rhr7 layer 1: the runner's own login
 // (`eurobase_function_runner`) has no grants on any tenant schema and,
 // since stage B phase 1b, no membership in any tenant role. Customer SQL
@@ -444,7 +472,16 @@ async function executeFunction(
           for (const stmt of rlsContextStatements(userId, asService)) {
             await tx.unsafe(stmt.sql, stmt.params);
           }
-          return await tx.unsafe(query, params);
+          // Shared cluster: the statement (and any function or trigger it
+          // runs) may not change the database's extensions. A dedicated
+          // (Team) database is the customer's own: no check there.
+          const checkExtensions = !target && await canReadExtensionFingerprint(tx, funcRole);
+          const before = checkExtensions ? await extensionFingerprint(tx) : null;
+          const result = await tx.unsafe(query, params);
+          if (before !== null && (await extensionFingerprint(tx)) !== before) {
+            throw new Error(EXTENSION_CHANGE_REFUSAL); // rolls the transaction back
+          }
+          return result;
         });
       } catch (err) {
         // Errors raised once the transaction started (customer SQL, even

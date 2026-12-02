@@ -207,6 +207,18 @@ func applyRLSContextTx(ctx context.Context, tx pgx.Tx) error {
 // SET LOCAL ROLE eurobase_migrator on the dedicated pool would fail
 // with 42704 role-does-not-exist.
 func (e *QueryEngine) WithTenantTx(ctx context.Context, schemaName string, fn func(tx pgx.Tx) error) error {
+	// Project code runs in here (RLS policy functions, triggers, RPC
+	// bodies): on the shared cluster it may not change the database's
+	// extensions (WithExtensionCheck). A dedicated (Team) database is the
+	// customer's own, so the check is skipped there.
+	checked := func(key string) func(tx pgx.Tx) error {
+		if TenantPoolFromContext(ctx) != nil || HasDedicatedDBFromContext(ctx) {
+			return fn
+		}
+		return func(tx pgx.Tx) error {
+			return WithExtensionCheck(ctx, tx, key, func() error { return fn(tx) })
+		}
+	}
 	// SDK data-API customer code (RLS policies, triggers, defaults, and the
 	// row read/write itself) runs on the project's own `<schema>_func` login
 	// when one is configured — the step-5 remediation. Console/platform
@@ -215,8 +227,9 @@ func (e *QueryEngine) WithTenantTx(ctx context.Context, schemaName string, fn fu
 	// (schema, public), RLS identity and no statement_timeout match the pool
 	// path below exactly.
 	if e.login != nil && !DeveloperRoleFromContext(ctx) {
+		run := checked("func:" + schemaName)
 		return e.login.Run(ctx, schemaName, false, e.sdkSetup(schemaName, true, ""), func(ctx context.Context, tx pgx.Tx) error {
-			return fn(tx)
+			return run(tx)
 		})
 	}
 	// Console/platform traffic on the shared cluster: run as the tenant's
@@ -224,8 +237,9 @@ func (e *QueryEngine) WithTenantTx(ctx context.Context, schemaName string, fn fu
 	// eurobase_migrator, when PLATFORM_DDL_LOGIN is on. Same setup as the
 	// pool path (search_path schema+public, service RLS context).
 	if e.useDDLLogin(ctx) {
+		run := checked("ddl:" + schemaName)
 		return e.ddlLogin.Run(ctx, schemaName, false, e.sdkSetup(schemaName, true, ""), func(ctx context.Context, tx pgx.Tx) error {
-			return fn(tx)
+			return run(tx)
 		})
 	}
 	pool, routed := e.pickPool(ctx)
@@ -255,7 +269,13 @@ func (e *QueryEngine) WithTenantTx(ctx context.Context, schemaName string, fn fu
 		return err
 	}
 
-	if err := fn(tx); err != nil {
+	poolKey := "pool:gateway"
+	if routed {
+		poolKey = "pool:dedicated"
+	} else if DeveloperRoleFromContext(ctx) {
+		poolKey = "pool:developer"
+	}
+	if err := checked(poolKey)(tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

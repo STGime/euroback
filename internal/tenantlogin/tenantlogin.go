@@ -201,6 +201,9 @@ func ensureOn(ctx context.Context, pool *pgxpool.Pool, database string, secret [
 			if err := revokeCredentialAccessInPass(ctx, tx, schema, FuncRole(schema)); err != nil {
 				return err
 			}
+			if err := grantExtensionFingerprint(ctx, tx, FuncRole(schema)); err != nil {
+				return err
+			}
 			return ensureFuncPublicUsage(ctx, tx, FuncRole(schema))
 		}
 	}
@@ -466,6 +469,25 @@ func ensureFuncPublicUsage(ctx context.Context, tx pgx.Tx, role string) error {
 		slog.Error("function login: role has no USAGE on schema public and eurobase_migrator could not grant it (needs USAGE … WITH GRANT OPTION)", "role", role)
 	} else {
 		slog.Warn("function login: restored USAGE on schema public", "role", role)
+	}
+	return nil
+}
+
+// grantExtensionFingerprint lets a shared-cluster tenant role read
+// public.extension_fingerprint() (000169), which the gateway, cron and the
+// functions runner use to refuse project code that changes the database's
+// extensions. Without the grant the check is skipped, so new tenants get it
+// here. No-op where the function doesn't exist (before 000169).
+func grantExtensionFingerprint(ctx context.Context, tx pgx.Tx, role string) error {
+	var exists bool
+	if err := tx.QueryRow(ctx, "SELECT pg_catalog.to_regprocedure('public.extension_fingerprint()') IS NOT NULL").Scan(&exists); err != nil {
+		return fmt.Errorf("check extension_fingerprint: %w", err)
+	}
+	if !exists {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, "GRANT EXECUTE ON FUNCTION public.extension_fingerprint() TO "+pgx.Identifier{role}.Sanitize()); err != nil {
+		return fmt.Errorf("grant %s extension_fingerprint: %w", role, err)
 	}
 	return nil
 }

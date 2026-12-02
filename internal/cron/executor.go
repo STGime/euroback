@@ -15,6 +15,7 @@ import (
 
 	"github.com/eurobase/euroback/internal/dbprovider"
 	"github.com/eurobase/euroback/internal/functions"
+	"github.com/eurobase/euroback/internal/query"
 	"github.com/eurobase/euroback/internal/tenantconn"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -432,7 +433,12 @@ func (e *Executor) runInTenantTx(ctx context.Context, projectID, schemaName, run
 		}
 		return nil
 	}
-	err := res.RunInTx(ctx, projectID, schemaName, 45*time.Second, pgx.TxOptions{}, setup, fn)
+	// The job's SQL or function may not change the database's extensions
+	// (skipped on a dedicated database, which has no fingerprint function).
+	checked := func(ctx context.Context, tx pgx.Tx) error {
+		return query.WithExtensionCheck(ctx, tx, "func:"+schemaName, func() error { return fn(ctx, tx) })
+	}
+	err := res.RunInTx(ctx, projectID, schemaName, 45*time.Second, pgx.TxOptions{}, setup, checked)
 	// Map the shared package's sentinels to cron's (surfaced, or not, to
 	// cron_job_runs by the handler).
 	switch {

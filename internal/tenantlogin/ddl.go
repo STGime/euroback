@@ -81,6 +81,9 @@ func EnsureDDLLogin(ctx context.Context, adminPool *pgxpool.Pool, database strin
 
 func grantDDLAccess(ctx context.Context, tx pgx.Tx, schema, role string) error {
 	r := pgx.Identifier{role}.Sanitize()
+	if err := grantExtensionFingerprint(ctx, tx, role); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, "GRANT USAGE ON SCHEMA public TO "+r); err != nil {
 		return fmt.Errorf("grant %s public usage: %w", role, err)
 	}
