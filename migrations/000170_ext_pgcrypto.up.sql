@@ -30,7 +30,8 @@ BEGIN
     END IF;
 END$check$;
 
-CREATE SCHEMA IF NOT EXISTS ext_pgcrypto;
+-- Plain CREATE (no IF NOT EXISTS): never adopt a schema someone else made.
+CREATE SCHEMA ext_pgcrypto;
 ALTER SCHEMA ext_pgcrypto OWNER TO eurobase_migrator;
 REVOKE ALL ON SCHEMA ext_pgcrypto FROM PUBLIC;
 GRANT USAGE ON SCHEMA ext_pgcrypto TO PUBLIC;
@@ -232,5 +233,25 @@ BEGIN
                               AND w.proowner = 'eurobase_migrator'::regrole));
     IF v_missing IS NOT NULL THEN
         RAISE EXCEPTION 'ext_pgcrypto: no wrapper, or eurobase_migrator can''t execute: %', v_missing;
+    END IF;
+    -- Nothing else in the schema: only the wrappers, each pinned and
+    -- executable by every role.
+    SELECT string_agg(w.oid::regprocedure::text, ', ') INTO v_missing
+      FROM pg_proc w
+     WHERE w.pronamespace = 'ext_pgcrypto'::regnamespace
+       AND (NOT w.prosecdef OR w.proowner <> 'eurobase_migrator'::regrole
+            OR w.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+            OR NOT has_function_privilege('public', w.oid, 'EXECUTE')
+            OR NOT EXISTS (SELECT 1 FROM pg_proc p
+                             JOIN pg_depend d ON d.objid = p.oid AND d.classid = 'pg_proc'::regclass AND d.deptype = 'e'
+                             JOIN pg_extension e ON e.oid = d.refobjid AND e.extname = 'pgcrypto'
+                            WHERE p.proname = w.proname AND p.proargtypes = w.proargtypes
+                              AND p.prorettype = w.prorettype));
+    IF v_missing IS NOT NULL THEN
+        RAISE EXCEPTION 'ext_pgcrypto: unexpected function(s): %', v_missing;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = 'ext_pgcrypto'::regnamespace)
+       OR EXISTS (SELECT 1 FROM pg_type WHERE typnamespace = 'ext_pgcrypto'::regnamespace) THEN
+        RAISE EXCEPTION 'ext_pgcrypto: holds objects other than the wrappers';
     END IF;
 END$verify$;

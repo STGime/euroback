@@ -2,11 +2,13 @@ package query
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -27,7 +29,9 @@ func TestPgcryptoWrappers_DB(t *testing.T) {
 	t.Cleanup(pool.Close)
 	var exists bool
 	if err := pool.QueryRow(ctx, `SELECT to_regnamespace('ext_pgcrypto') IS NOT NULL`).Scan(&exists); err != nil || !exists {
-		t.Skipf("schema ext_pgcrypto not installed (migration 000170): %v", err)
+		// The test databases are built with every migration applied: a
+		// missing schema means 000170 broke, not "not applicable".
+		t.Fatalf("schema ext_pgcrypto not installed (migration 000170): %v", err)
 	}
 
 	// Every wrapper runs as eurobase_migrator with a pinned search_path, and
@@ -86,9 +90,28 @@ func TestPgcryptoWrappers_DB(t *testing.T) {
 			// As on the shared cluster: the extension's own functions are
 			// not executable by project roles, only by the migrator.
 			// Rolled back with the transaction.
-			for _, fn := range []string{"public.digest(text,text)", "public.gen_random_bytes(integer)",
-				"public.crypt(text,text)", "public.gen_salt(text,integer)", "public.hmac(text,text,text)",
-				"public.pgp_sym_encrypt(text,text)", "public.pgp_sym_decrypt(bytea,text)"} {
+			var originals []string
+			rows, err := tx.Query(ctx, `
+				SELECT p.oid::regprocedure::text
+				  FROM pg_proc p
+				  JOIN pg_depend d ON d.objid = p.oid AND d.classid = 'pg_proc'::regclass AND d.deptype = 'e'
+				  JOIN pg_extension e ON e.oid = d.refobjid AND e.extname = 'pgcrypto'
+				 WHERE p.proname <> 'gen_random_uuid'`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var s string
+				if err := rows.Scan(&s); err != nil {
+					t.Fatal(err)
+				}
+				originals = append(originals, s)
+			}
+			rows.Close()
+			if len(originals) < 30 {
+				t.Fatalf("expected pgcrypto's functions, got %d", len(originals))
+			}
+			for _, fn := range originals {
 				for _, q := range []string{"REVOKE EXECUTE ON FUNCTION " + fn + " FROM PUBLIC",
 					"GRANT EXECUTE ON FUNCTION " + fn + " TO eurobase_migrator"} {
 					if _, err := tx.Exec(ctx, q); err != nil {
@@ -128,8 +151,13 @@ func TestPgcryptoWrappers_DB(t *testing.T) {
 				t.Fatal("unqualified digest() doesn't resolve to the ext_pgcrypto wrapper")
 			}
 			// The schema is for calling, not for creating objects.
-			if _, err := tx.Exec(ctx, "SAVEPOINT s; CREATE FUNCTION ext_pgcrypto.planted() RETURNS int LANGUAGE sql AS 'SELECT 1'"); err == nil {
-				t.Fatal("a project role could create an object in ext_pgcrypto")
+			if _, err := tx.Exec(ctx, "SAVEPOINT s"); err != nil {
+				t.Fatal(err)
+			}
+			_, err = tx.Exec(ctx, "CREATE FUNCTION ext_pgcrypto.planted() RETURNS int LANGUAGE sql AS 'SELECT 1'")
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+				t.Fatalf("creating an object in ext_pgcrypto as a project role: want 42501, got %v", err)
 			}
 		})
 	}
