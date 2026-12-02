@@ -525,7 +525,6 @@ func gradeExtensions(exts []string, code *sbCode) []item {
 	}
 	// Not available, no workaround inside the database.
 	blockers := map[string]string{
-		"vector":      "pgvector is not available on Eurobase today; contact support before migrating a project that depends on it",
 		"http":        "Eurobase has no HTTP from SQL; call external services from an edge function",
 		"plv8":        "the V8 procedural language is not available; rewrite these functions in plpgsql or as edge functions",
 		"timescaledb": "TimescaleDB is not available; contact support before migrating",
@@ -539,7 +538,8 @@ func gradeExtensions(exts []string, code *sbCode) []item {
 		"pg_tle":        "trusted-language extensions are not available; move that logic to app code",
 		"pgmq":          "no Postgres message queue on Eurobase; use an application queue or a cron-driven edge function",
 		"pg_repack":     "not needed on Eurobase (managed maintenance); check any scripts that call it",
-		"postgis":       "PostGIS is not available by default; contact support if you rely on it",
+		"postgis":       "PostGIS isn't installed; on Pro we enable it for your project on request (contact support before migrating); on Team you install it yourself",
+		"vector":        "pgvector isn't installed; on Pro we enable it for your project on request (contact support before migrating); on Team you install it yourself",
 	}
 	var out []item
 	for _, ext := range exts {

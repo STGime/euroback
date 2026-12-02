@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -346,7 +347,95 @@ func TestOwnerRightsObjectsAuthorization_DB(t *testing.T) {
 	// The platform (superuser here; eurobase_migrator members in prod) may
 	// list any schema.
 	var m int
-	if err := pool.QueryRow(ctx, `SELECT count(*)::int FROM public.owner_rights_objects($1)`, a).Scan(&m); err != nil || m != 1 {
+	if err := pool.QueryRow(ctx, `SELECT count(*)::int FROM public.owner_rights_objects($1) WHERE kind <> 'extensions'`, a).Scan(&m); err != nil || m != 1 {
 		t.Fatalf("platform: got %d, %v", m, err)
+	}
+}
+
+// Extensions are database-wide: on the shared cluster a request that
+// creates, changes or removes one is refused and rolled back, also when
+// the change comes from a DO block. (Runs where migration 000168 put the
+// extension fingerprint into public.owner_rights_objects.)
+func TestOwnerRightsGuard_DB_Extensions(t *testing.T) {
+	adminURL := os.Getenv("CONVERGE_TEST_ADMIN_URL")
+	if adminURL == "" {
+		t.Skip("CONVERGE_TEST_ADMIN_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*)::int FROM public.owner_rights_objects('x') WHERE kind = 'extensions'`).Scan(&n); err != nil || n != 1 {
+		t.Skipf("extension fingerprint not installed (migration 000168): %d, %v", n, err)
+	}
+
+	schema := fmt.Sprintf("tenant_extguard_%d", os.Getpid())
+	ident := pgx.Identifier{schema}.Sanitize()
+	mustExec := func(q string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	mustExec("DROP SCHEMA IF EXISTS " + ident + " CASCADE")
+	mustExec("CREATE SCHEMA " + ident)
+	// Already there before the request.
+	mustExec("CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA " + ident)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+ident+" CASCADE")
+	})
+
+	run := func(sql string) error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck
+		if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+ident); err != nil {
+			t.Fatal(err)
+		}
+		return withOwnerRightsGuard(ctx, tx, schema, func() error {
+			_, err := tx.Exec(ctx, sql)
+			return err
+		})
+	}
+
+	for _, sql := range []string{
+		"CREATE EXTENSION citext SCHEMA " + ident,
+		"DROP EXTENSION pg_trgm",
+		"ALTER EXTENSION pg_trgm SET SCHEMA public",
+		"DO $$ BEGIN EXECUTE 'CREATE EXTENSION hstore SCHEMA " + strings.ReplaceAll(ident, "'", "''") + "'; END $$",
+		"DO $$ BEGIN EXECUTE 'DROP EXTENSION pg_trgm'; END $$",
+		"COMMENT ON EXTENSION pg_trgm IS 'x'",
+		"CREATE TABLE member_t (id int); ALTER EXTENSION pg_trgm ADD TABLE member_t",
+	} {
+		err := run(sql)
+		var re *RefusedError
+		if !errors.As(err, &re) || !strings.Contains(err.Error(), "extensions are managed by the platform") {
+			t.Errorf("%s: want the extension refusal, got %v", sql, err)
+		}
+	}
+	for _, sql := range []string{
+		"CREATE TABLE t (id int)",
+		"SELECT similarity('a', 'b')",
+		// Re-running a setup script: nothing changes, so it's allowed.
+		"CREATE EXTENSION IF NOT EXISTS pg_trgm",
+	} {
+		if err := run(sql); err != nil {
+			t.Errorf("%s: want allowed, got %v", sql, err)
+		}
+	}
+	// The refused requests were rolled back: pg_trgm is still there, citext isn't.
+	var trgm, citext bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'),
+	                                     EXISTS (SELECT 1 FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+	                                              WHERE e.extname = 'citext' AND n.nspname = $1)`, schema).Scan(&trgm, &citext); err != nil {
+		t.Fatal(err)
+	}
+	if !trgm || citext {
+		t.Fatalf("after refusals: pg_trgm=%v citext=%v, want true/false", trgm, citext)
 	}
 }

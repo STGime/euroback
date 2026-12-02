@@ -80,3 +80,23 @@ Deno.test("privilegeStatementError refuses string-literal settings", () => {
   }
   assertEquals(privilegeStatementError("SELECT 'standard_conforming_strings' AS doc"), null);
 });
+
+Deno.test("privilegeStatementError refuses extension statements", () => {
+  for (const q of [
+    "CREATE EXTENSION vector",
+    'create extension if not exists "uuid-ossp"',
+    "DROP EXTENSION pgcrypto CASCADE",
+    "ALTER EXTENSION vector UPDATE",
+    "COMMENT ON EXTENSION vector IS 'x'",
+  ]) {
+    const err = privilegeStatementError(q);
+    assert(err !== null && err.includes("extensions are managed by the platform"), `expected extension refusal: ${q}`);
+  }
+  for (const q of [
+    "SELECT 'drop extension x'",
+    "UPDATE files SET extension = 'pdf'",
+    "CREATE TABLE extension (id int)",
+  ]) {
+    assert(privilegeStatementError(q) === null, `expected allowed: ${q}`);
+  }
+});
