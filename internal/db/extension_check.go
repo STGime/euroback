@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // ExtensionChangeRefusal is the message for a project transaction that
@@ -47,9 +48,20 @@ func WithExtensionCheck(ctx context.Context, tx pgx.Tx, cacheKey string, fn func
 	if err := fn(); err != nil {
 		return err
 	}
+	// A transaction without an xid wrote nothing: it can't have changed an
+	// extension and has no deferred trigger events. Most requests are reads.
+	var wrote bool
+	if err := tx.QueryRow(ctx, "SELECT pg_catalog.pg_current_xact_id_if_assigned() IS NOT NULL").Scan(&wrote); err != nil {
+		return fmt.Errorf("extension check: %w", err)
+	}
+	if !wrote {
+		return nil
+	}
 	// Deferred constraint triggers would otherwise run at COMMIT, after
 	// this check: fire them now (the outcome is the same, an error just
-	// surfaces here instead of at commit).
+	// surfaces here instead of at commit). A trigger that defers new work
+	// again from there still runs at COMMIT: a known residual; the
+	// database's own ownership rules remain the boundary.
 	if _, err := tx.Exec(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
 		return err
 	}
@@ -60,16 +72,8 @@ func WithExtensionCheck(ctx context.Context, tx pgx.Tx, cacheKey string, fn func
 	if after == before {
 		return nil
 	}
-	// The fingerprint is database-wide: a change committed elsewhere while
-	// fn ran (platform maintenance) also moves it. A transaction that has
-	// no xid wrote nothing, so it can't have made the change.
-	var wrote bool
-	if err := tx.QueryRow(ctx, "SELECT pg_catalog.pg_current_xact_id_if_assigned() IS NOT NULL").Scan(&wrote); err != nil {
-		return fmt.Errorf("extension check: %w", err)
-	}
-	if !wrote {
-		return nil
-	}
+	// The fingerprint is database-wide: a platform change committed while
+	// fn ran also moves it. Rare; the request is refused and can be retried.
 	return ErrExtensionsChanged
 }
 
@@ -108,7 +112,10 @@ func canReadExtensionFingerprint(ctx context.Context, tx pgx.Tx, cacheKey string
 	}
 	var ok *bool
 	if err := tx.QueryRow(ctx,
-		`SELECT pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('public.extension_fingerprint()'), 'EXECUTE')`,
+		// EXECUTE alone isn't enough: calling public.x also needs USAGE on
+		// the schema, or the call would fail instead of being skipped.
+		`SELECT pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('public.extension_fingerprint()'), 'EXECUTE')
+		        AND pg_catalog.has_schema_privilege('public', 'USAGE')`,
 	).Scan(&ok); err != nil {
 		return false, fmt.Errorf("extension check: %w", err)
 	}
@@ -123,4 +130,23 @@ func canReadExtensionFingerprint(ctx context.Context, tx pgx.Tx, cacheKey string
 	}
 	fingerprintAccessCache.Store(cacheKey, a)
 	return a.ok, nil
+}
+
+// RunAsServiceChecked is RunAsService with fn under WithExtensionCheck, for
+// service-role transactions that can run project code: foreign-key actions
+// on project tables (deleting or updating an app user, deleting a storage
+// object) fire the project's triggers, and reading project tables runs
+// their RLS policy functions. cacheKey is per project schema ("svc:<schema>").
+func RunAsServiceChecked(ctx context.Context, pool *pgxpool.Pool, cacheKey string, fn func(context.Context, pgx.Tx) error) error {
+	return RunAsService(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return WithExtensionCheck(ctx, tx, cacheKey, func() error { return fn(ctx, tx) })
+	})
+}
+
+// RunAsAuthServiceChecked is RunAsAuthService with fn under
+// WithExtensionCheck (see RunAsServiceChecked).
+func RunAsAuthServiceChecked(ctx context.Context, pool *pgxpool.Pool, cacheKey string, fn func(context.Context, pgx.Tx) error) error {
+	return RunAsAuthService(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return WithExtensionCheck(ctx, tx, cacheKey, func() error { return fn(ctx, tx) })
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/eurobase/euroback/internal/db"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -622,6 +623,12 @@ func handleQueryError(w http.ResponseWriter, err error) bool {
 		return true
 	}
 	if errors.Is(err, ErrPlatformManagedTable) || errors.Is(err, ErrInternalTable) {
+		jsonError(w, err.Error(), http.StatusForbidden)
+		return true
+	}
+	if errors.Is(err, db.ErrExtensionsChanged) {
+		// Project code (a trigger, a policy function, an RPC body) tried to
+		// change the database's extensions: refused, rolled back.
 		jsonError(w, err.Error(), http.StatusForbidden)
 		return true
 	}

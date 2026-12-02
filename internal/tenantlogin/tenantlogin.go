@@ -492,7 +492,20 @@ func grantExtensionFingerprint(ctx context.Context, tx pgx.Tx, role string) erro
 	if missing == nil || !*missing {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, "GRANT EXECUTE ON FUNCTION public.extension_fingerprint() TO "+pgx.Identifier{role}.Sanitize()); err != nil {
+	// In a savepoint, and a failure is only logged: two keepers granting on
+	// the same function at once can collide ("tuple concurrently updated"),
+	// and that must not roll back this role's login pass. A missing grant
+	// only means the extension check is skipped until the next pass.
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("grant %s extension_fingerprint: %w", role, err)
+	}
+	if _, err := sp.Exec(ctx, "GRANT EXECUTE ON FUNCTION public.extension_fingerprint() TO "+pgx.Identifier{role}.Sanitize()); err != nil {
+		_ = sp.Rollback(ctx)
+		slog.Warn("tenantlogin: grant on extension_fingerprint failed; retried next pass", "role", role, "error", err)
+		return nil
+	}
+	if err := sp.Commit(ctx); err != nil {
 		return fmt.Errorf("grant %s extension_fingerprint: %w", role, err)
 	}
 	return nil

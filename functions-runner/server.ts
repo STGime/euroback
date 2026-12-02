@@ -26,40 +26,7 @@ import { createSignedUrl, deleteObject, uploadObject } from "./storage.ts";
 import { createLogCapture, encodeLogLinesHeader } from "./logs.ts";
 import { onWorkerError } from "./worker_errors.ts";
 import { buildResponseBody } from "./response.ts";
-
-// Extension check (000169): see query.WithExtensionCheck in the gateway.
-const EXTENSION_CHANGE_REFUSAL =
-  "extensions are managed by the platform: they belong to the whole database, not to your project, " +
-  "so project code can't create, change or remove them. On Pro, contact support and we enable the one you need for your project";
-const fingerprintAccess = new Map<string, { ok: boolean; until: number }>();
-
-/** Whether the session's role may call public.extension_fingerprint(); never fails the transaction. */
-// deno-lint-ignore no-explicit-any
-async function canReadExtensionFingerprint(tx: any, role: string): Promise<boolean> {
-  const cached = fingerprintAccess.get(role);
-  if (cached && Date.now() < cached.until) return cached.ok;
-  const rows = await tx.unsafe(
-    "SELECT pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('public.extension_fingerprint()'), 'EXECUTE') AS ok",
-  );
-  const ok = rows[0]?.ok === true;
-  if (!ok && rows[0]?.ok === false) {
-    console.warn(`[tenant-db] extension check skipped: ${role} can't execute public.extension_fingerprint()`);
-  }
-  fingerprintAccess.set(role, { ok, until: Date.now() + (ok ? 5 * 60_000 : 60_000) });
-  return ok;
-}
-
-// deno-lint-ignore no-explicit-any
-async function extensionFingerprint(tx: any, role: string): Promise<string> {
-  try {
-    const rows = await tx.unsafe("SELECT public.extension_fingerprint() AS fp");
-    return String(rows[0].fp);
-  } catch (err) {
-    // Function or grant gone since it was cached: probe again next time.
-    fingerprintAccess.delete(role);
-    throw err;
-  }
-}
+import { withExtensionCheck } from "./extension_check.ts";
 
 // Closes GHSA-7428-mvpp-rhr7 layer 1: the runner's own login
 // (`eurobase_function_runner`) has no grants on any tenant schema and,
@@ -481,22 +448,8 @@ async function executeFunction(
           // Shared cluster: the statement (and any function or trigger it
           // runs) may not change the database's extensions. A dedicated
           // (Team) database is the customer's own: no check there.
-          const checkExtensions = !target && await canReadExtensionFingerprint(tx, funcRole);
-          const before = checkExtensions ? await extensionFingerprint(tx, funcRole) : null;
-          const result = await tx.unsafe(query, params);
-          if (before !== null) {
-            // Deferred constraint triggers would run at COMMIT, after the check.
-            await tx.unsafe("SET CONSTRAINTS ALL IMMEDIATE");
-            if ((await extensionFingerprint(tx, funcRole)) !== before) {
-              // Database-wide: a change committed elsewhere also moves it. A
-              // transaction without an xid wrote nothing, so it isn't the cause.
-              const [{ wrote }] = await tx.unsafe(
-                "SELECT pg_catalog.pg_current_xact_id_if_assigned() IS NOT NULL AS wrote",
-              );
-              if (wrote) throw new Error(EXTENSION_CHANGE_REFUSAL); // rolls the transaction back
-            }
-          }
-          return result;
+          if (target) return await tx.unsafe(query, params);
+          return await withExtensionCheck(tx, funcRole, () => tx.unsafe(query, params));
         });
       } catch (err) {
         // Errors raised once the transaction started (customer SQL, even

@@ -86,7 +86,8 @@ func IdentifySubjects(ctx context.Context, pool, catalog *pgxpool.Pool, projectI
 	}
 	result.TablesProbed = len(tables) + len(refs)
 
-	err = edb.RunAsService(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	// The filters can reach project tables (their RLS policy functions run).
+	err = edb.RunAsServiceChecked(ctx, pool, "svc:"+schemaName, func(ctx context.Context, tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, countQ, args...).Scan(&result.Count); err != nil {
 			return fmt.Errorf("count affected subjects: %w", err)
 		}

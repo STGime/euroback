@@ -373,7 +373,8 @@ func (h *InternalStorageHandler) delete(w http.ResponseWriter, r *http.Request) 
 	if schema != "" && metaPool != nil {
 		escSchema := strings.ReplaceAll(schema, `"`, `""`)
 		q := fmt.Sprintf(`DELETE FROM "%s".storage_objects WHERE key = $1`, escSchema)
-		if err := edb.RunAsService(r.Context(), metaPool, func(ctx context.Context, tx pgx.Tx) error {
+		// Foreign-key actions on project tables run the project's triggers.
+		if err := edb.RunAsServiceChecked(r.Context(), metaPool, "svc:"+schema, func(ctx context.Context, tx pgx.Tx) error {
 			tag, err := tx.Exec(ctx, q, key)
 			tracked = tag.RowsAffected() > 0
 			return err

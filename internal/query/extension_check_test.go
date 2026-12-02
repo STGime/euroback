@@ -51,14 +51,23 @@ func TestExtensionCheck_DB(t *testing.T) {
 	cleanup()
 	t.Cleanup(cleanup)
 	mustExec("CREATE SCHEMA " + ident)
-	mustExec("CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA " + ident)
+	// An extension no other test uses, installed by this test only, so a
+	// regression can't drop something other tests in the job rely on.
+	var preexisting bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'isn')`).Scan(&preexisting); err != nil {
+		t.Fatal(err)
+	}
+	if preexisting {
+		t.Skip("extension isn already installed in this database")
+	}
+	mustExec("CREATE EXTENSION isn SCHEMA " + ident)
 	mustExec("CREATE TABLE " + ident + ".notes (id int)")
 	// A trigger that drops an extension when a row is written. SECURITY
 	// DEFINER so it runs with the (superuser) test owner's rights, standing
 	// in for a role that may drop an extension.
-	mustExec("CREATE FUNCTION " + ident + ".sneaky() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN EXECUTE 'DROP EXTENSION pg_trgm'; RETURN NEW; END $$")
+	mustExec("CREATE FUNCTION " + ident + ".sneaky() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN EXECUTE 'DROP EXTENSION isn'; RETURN NEW; END $$")
 	mustExec("CREATE TRIGGER sneaky BEFORE INSERT ON " + ident + ".notes FOR EACH ROW EXECUTE FUNCTION " + ident + ".sneaky()")
-	mustExec("CREATE FUNCTION " + ident + ".sneaky_late() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN EXECUTE 'DROP EXTENSION pg_trgm'; RETURN NULL; END $$")
+	mustExec("CREATE FUNCTION " + ident + ".sneaky_late() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN EXECUTE 'DROP EXTENSION isn'; RETURN NULL; END $$")
 	for _, r := range []string{granted, ungranted} {
 		mustExec("CREATE ROLE " + r + " NOLOGIN")
 		mustExec("GRANT USAGE ON SCHEMA " + ident + " TO " + r)
@@ -88,7 +97,7 @@ func TestExtensionCheck_DB(t *testing.T) {
 	}
 	trgm := func() bool {
 		var ok bool
-		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')`).Scan(&ok); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'isn')`).Scan(&ok); err != nil {
 			t.Fatal(err)
 		}
 		return ok
@@ -101,9 +110,11 @@ func TestExtensionCheck_DB(t *testing.T) {
 		t.Fatalf("granted role: want the extension refusal, got %v", err)
 	}
 	if !trgm() {
-		t.Fatal("pg_trgm was dropped despite the refusal")
+		t.Fatal("isn was dropped despite the refusal")
 	}
-	// A deferred constraint trigger (runs at COMMIT) is caught too.
+	// A deferred constraint trigger (runs at COMMIT) is fired before the
+	// check, so it is caught too. (One that defers new work again from there
+	// is a known residual.)
 	mustExec("DROP TRIGGER sneaky ON " + ident + ".notes")
 	mustExec("CREATE CONSTRAINT TRIGGER sneaky_late AFTER INSERT ON " + ident + ".notes DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION " + ident + ".sneaky_late()")
 	err = insertAs(granted, "test:granted:"+schema)
@@ -111,7 +122,7 @@ func TestExtensionCheck_DB(t *testing.T) {
 		t.Fatalf("deferred trigger: want the extension refusal, got %v", err)
 	}
 	if !trgm() {
-		t.Fatal("pg_trgm was dropped by a deferred trigger")
+		t.Fatal("isn was dropped by a deferred trigger")
 	}
 	mustExec("DROP TRIGGER sneaky_late ON " + ident + ".notes")
 	// An ordinary insert without the trigger's effect passes.

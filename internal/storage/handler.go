@@ -213,6 +213,16 @@ func (h *StorageHandler) runAsService(ctx context.Context, fn func(context.Conte
 	return edb.RunAsService(ctx, p, fn)
 }
 
+// runAsServiceChecked is runAsService under the extension check (see
+// db.RunAsServiceChecked).
+func (h *StorageHandler) runAsServiceChecked(ctx context.Context, cacheKey string, fn func(context.Context, pgx.Tx) error) error {
+	p, err := h.tenantPool(ctx)
+	if err != nil {
+		return err
+	}
+	return edb.RunAsServiceChecked(ctx, p, cacheKey, fn)
+}
+
 // WithRetentionResolver attaches a retention resolver so upload paths
 // derive WORM retention from per-prefix policies. Chainable; safe to
 // omit for non-Legal-Team gateway builds.
@@ -1203,7 +1213,8 @@ func (h *StorageHandler) DeleteFile(w http.ResponseWriter, r *http.Request) {
 	if schema := h.schemaForRequest(r); schema != "" && h.pool != nil {
 		escSchema := strings.ReplaceAll(schema, `"`, `""`)
 		q := fmt.Sprintf(`DELETE FROM "%s".storage_objects WHERE key = $1`, escSchema)
-		if err := h.runAsService(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		// Foreign-key actions on project tables run the project's triggers.
+		if err := h.runAsServiceChecked(r.Context(), "svc:"+schema, func(ctx context.Context, tx pgx.Tx) error {
 			tag, err := tx.Exec(ctx, q, key)
 			tracked = tag.RowsAffected() > 0
 			return err
