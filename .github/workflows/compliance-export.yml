@@ -44,6 +44,9 @@ on:
       - internal/storage/handler.go
       - internal/storage/delete_events_test.go
       - internal/query/schema_objects*.go
+      - internal/query/extension_check*.go
+      - internal/db/extension_check.go
+      - internal/query/engine.go
       - cmd/worker/main.go
       - migrations/**
       - scripts/db/**

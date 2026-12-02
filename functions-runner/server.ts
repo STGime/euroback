@@ -26,7 +26,7 @@ import { createSignedUrl, deleteObject, uploadObject } from "./storage.ts";
 import { createLogCapture, encodeLogLinesHeader } from "./logs.ts";
 import { onWorkerError } from "./worker_errors.ts";
 import { buildResponseBody } from "./response.ts";
-import { withExtensionCheck } from "./extension_check.ts";
+import { type ExtensionCheck, finishExtensionCheck, startExtensionCheck } from "./extension_check.ts";
 
 // Closes GHSA-7428-mvpp-rhr7 layer 1: the runner's own login
 // (`eurobase_function_runner`) has no grants on any tenant schema and,
@@ -434,22 +434,27 @@ async function executeFunction(
         // deno-lint-ignore no-explicit-any
         return await lease.client.begin(async (tx: any) => {
           started = true;
-          await tx.unsafe(timeoutSQL);
-          await tx.unsafe(setPathSQL);
-          // Server tokenizes string literals the way sql_guard.ts does,
-          // whatever earlier customer code changed (transaction-local).
-          await tx.unsafe("SET LOCAL standard_conforming_strings = on");
+          // The statement timeout, search_path and (last) string-literal
+          // parsing: the server tokenizes string literals the way
+          // sql_guard.ts does, whatever earlier customer code changed
+          // (transaction-local). Constant SQL, sent in one round trip; on the
+          // shared cluster together with the extension check's first read.
+          const prelude = `${timeoutSQL}; ${setPathSQL}; SET LOCAL standard_conforming_strings = on`;
+          // Shared cluster: the statement (and any function or trigger it
+          // runs) may not change the database's extensions. A dedicated
+          // (Team) database is the customer's own: no check there.
+          let check: ExtensionCheck = null;
+          if (target) await tx.unsafe(prelude).simple();
+          else check = await startExtensionCheck(tx, funcRole, prelude);
           // Mirror the gateway's RLS context so auth_uid() /
           // is_service_role() behave the same in functions as in gateway
           // REST — see rlsContextStatements in role.ts. Closes #188.
           for (const stmt of rlsContextStatements(userId, asService)) {
             await tx.unsafe(stmt.sql, stmt.params);
           }
-          // Shared cluster: the statement (and any function or trigger it
-          // runs) may not change the database's extensions. A dedicated
-          // (Team) database is the customer's own: no check there.
-          if (target) return await tx.unsafe(query, params);
-          return await withExtensionCheck(tx, funcRole, () => tx.unsafe(query, params));
+          const rows = await tx.unsafe(query, params);
+          await finishExtensionCheck(tx, check);
+          return rows;
         });
       } catch (err) {
         // Errors raised once the transaction started (customer SQL, even

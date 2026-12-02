@@ -211,12 +211,26 @@ func (e *QueryEngine) WithTenantTx(ctx context.Context, schemaName string, fn fu
 	// bodies): on the shared cluster it may not change the database's
 	// extensions (WithExtensionCheck). A dedicated (Team) database is the
 	// customer's own, so the check is skipped there.
+	// The check's first read goes out with the transaction's search_path
+	// (one round trip, in setup); the second after fn.
 	dedicated := TenantPoolFromContext(ctx) != nil || HasDedicatedDBFromContext(ctx)
-	checked := func(ctx context.Context, key string, tx pgx.Tx) error {
+	var chk *db.ExtensionCheck
+	checkKey := func(key string) string {
 		if dedicated {
-			return fn(tx)
+			return ""
 		}
-		return WithExtensionCheck(ctx, tx, key, func() error { return fn(tx) })
+		return key
+	}
+	checked := func(ctx context.Context, tx pgx.Tx) error {
+		// Fail closed: on the shared cluster the setup must have started
+		// the check (a skipped check is a non-nil, inactive one).
+		if !dedicated && chk == nil {
+			return errors.New("extension check not started")
+		}
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return FinishExtensionCheck(ctx, tx, chk)
 	}
 	// SDK data-API customer code (RLS policies, triggers, defaults, and the
 	// row read/write itself) runs on the project's own `<schema>_func` login
@@ -226,18 +240,14 @@ func (e *QueryEngine) WithTenantTx(ctx context.Context, schemaName string, fn fu
 	// (schema, public), RLS identity and no statement_timeout match the pool
 	// path below exactly.
 	if e.login != nil && !DeveloperRoleFromContext(ctx) {
-		return e.login.Run(ctx, schemaName, false, e.sdkSetup(schemaName, true, ""), func(ctx context.Context, tx pgx.Tx) error {
-			return checked(ctx, "func:"+schemaName, tx)
-		})
+		return e.login.Run(ctx, schemaName, false, e.sdkSetupChecked(schemaName, true, "", checkKey("func:"+schemaName), &chk), checked)
 	}
 	// Console/platform traffic on the shared cluster: run as the tenant's
 	// own `_ddl` login (service identity) instead of SET LOCAL ROLE
 	// eurobase_migrator, when PLATFORM_DDL_LOGIN is on. Same setup as the
 	// pool path (search_path schema+public, service RLS context).
 	if e.useDDLLogin(ctx) {
-		return e.ddlLogin.Run(ctx, schemaName, false, e.sdkSetup(schemaName, true, ""), func(ctx context.Context, tx pgx.Tx) error {
-			return checked(ctx, "ddl:"+schemaName, tx)
-		})
+		return e.ddlLogin.Run(ctx, schemaName, false, e.sdkSetupChecked(schemaName, true, "", checkKey("ddl:"+schemaName), &chk), checked)
 	}
 	pool, routed := e.pickPool(ctx)
 	conn, err := pool.Acquire(ctx)
@@ -258,21 +268,21 @@ func (e *QueryEngine) WithTenantTx(ctx context.Context, schemaName string, fn fu
 		return err
 	}
 
-	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL search_path TO %s, public", quoteIdent(schemaName))); err != nil {
-		return fmt.Errorf("set search_path: %w", err)
-	}
-
-	if err := e.applyRLSContext(ctx, tx); err != nil {
-		return err
-	}
-
 	poolKey := "pool:gateway"
 	if routed {
 		poolKey = "pool:dedicated"
 	} else if DeveloperRoleFromContext(ctx) {
 		poolKey = "pool:developer"
 	}
-	if err := checked(ctx, poolKey, tx); err != nil {
+	if err := setSearchPath(ctx, tx, fmt.Sprintf("SET LOCAL search_path TO %s, public", quoteIdent(schemaName)), checkKey(poolKey), &chk); err != nil {
+		return err
+	}
+
+	if err := e.applyRLSContext(ctx, tx); err != nil {
+		return err
+	}
+
+	if err := checked(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -1157,13 +1167,38 @@ func (e *QueryEngine) ExecuteSQLWithOpts(ctx context.Context, schemaName, rawSQL
 // "10s" for /v1/db/sql, none for RPC (WithTenantTx set no statement_timeout,
 // so flipping the flag must not start capping RPCs that run longer).
 func (e *QueryEngine) sdkSetup(schemaName string, includePublic bool, stmtTimeout string) func(context.Context, pgx.Tx) error {
+	return e.sdkSetupChecked(schemaName, includePublic, stmtTimeout, "", nil)
+}
+
+// setSearchPath runs setPath (constant SQL: a quoted schema name only). With
+// a checkKey it also starts the extension check into *chk, in the same round
+// trip; without one *chk stays nil (no check: a dedicated database, or a
+// caller that doesn't check).
+func setSearchPath(ctx context.Context, tx pgx.Tx, setPath, checkKey string, chk **db.ExtensionCheck) error {
+	if checkKey == "" || chk == nil {
+		if _, err := tx.Exec(ctx, setPath); err != nil {
+			return fmt.Errorf("set search_path: %w", err)
+		}
+		return nil
+	}
+	c, err := StartExtensionCheck(ctx, tx, checkKey, setPath)
+	if err != nil {
+		return fmt.Errorf("tx setup: %w", err)
+	}
+	*chk = c
+	return nil
+}
+
+// sdkSetupChecked is sdkSetup that, with a checkKey, also starts the
+// extension check (stored in *chk; see WithTenantTx).
+func (e *QueryEngine) sdkSetupChecked(schemaName string, includePublic bool, stmtTimeout, checkKey string, chk **db.ExtensionCheck) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		searchPath := quoteIdent(schemaName)
 		if includePublic {
 			searchPath += ", public"
 		}
-		if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+searchPath); err != nil {
-			return fmt.Errorf("set search_path: %w", err)
+		if err := setSearchPath(ctx, tx, "SET LOCAL search_path TO "+searchPath, checkKey, chk); err != nil {
+			return err
 		}
 		if err := e.applyRLSContext(ctx, tx); err != nil {
 			return err
