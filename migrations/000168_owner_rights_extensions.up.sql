@@ -3,7 +3,8 @@
 -- Extensions belong to the whole database, so on the shared cluster a
 -- project creating, changing or removing one affects every project on it.
 -- public.owner_rights_objects (000158) gains one row of kind 'extensions':
--- a fingerprint of every extension in the database. The guard reads it
+-- a fingerprint of every extension in the database (incl. version,
+-- schema, members and comment). The guard reads it
 -- before and after the developer's SQL, in the same transaction, and
 -- refuses (rolls back) the request when it changed — DO blocks and dynamic
 -- SQL included. Same signature: existing EXECUTE grants (per-tenant _ddl
@@ -52,9 +53,19 @@ BEGIN
         -- One fingerprint of every extension in the database (not only
         -- this schema: extensions are database-wide). The guard refuses a
         -- request that changes it. A hash, so no names are revealed.
+        -- Covers create / drop (oid), ALTER … UPDATE (version), SET SCHEMA
+        -- (namespace), ALTER … ADD / DROP member (member count) and
+        -- COMMENT ON EXTENSION (comment).
         SELECT 'extensions',
                md5(coalesce(string_agg(e.oid::text || ':' || e.extname || ':' || e.extversion
-                                       || ':' || e.extnamespace::text, ',' ORDER BY e.oid), '')),
+                                       || ':' || e.extnamespace::text
+                                       || ':' || (SELECT count(*) FROM pg_depend d
+                                                   WHERE d.refclassid = 'pg_extension'::regclass
+                                                     AND d.refobjid = e.oid AND d.deptype = 'e')::text
+                                       || ':' || coalesce((SELECT ds.description FROM pg_description ds
+                                                            WHERE ds.objoid = e.oid AND ds.classoid = 'pg_extension'::regclass
+                                                              AND ds.objsubid = 0), ''),
+                                       ',' ORDER BY e.oid), '')),
                ''::text, '{}'::text[]
           FROM pg_extension e;
 END;

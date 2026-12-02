@@ -138,7 +138,7 @@ export function privilegeStatementError(sql: string): string | null {
     if ((["create", "alter", "drop"].includes(first) && kw(1) === "extension") ||
         (first === "comment" && kw(1) === "on" && kw(2) === "extension")) {
       return "extensions are managed by the platform: they belong to the whole database, not to your project, " +
-        "so they can't be created, changed or removed from function SQL. Contact support to enable one";
+        "so they can't be created, changed or removed from function SQL. On Pro and higher, contact support to enable one";
     }
 
     // Function-path extras: no anonymous blocks or new routines.

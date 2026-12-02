@@ -8,7 +8,7 @@ import "fmt"
 // project on it.
 const extensionsManagedMsg = "extensions are managed by the platform: they belong to the whole database, " +
 	"not to your project, so they can't be created, changed or removed from project SQL. " +
-	"Contact support to enable one"
+	"On Pro and higher, contact support to enable one"
 
 // ValidateNoExtensionStatements refuses CREATE / ALTER / DROP EXTENSION and
 // COMMENT ON EXTENSION. It is the lexical check for the unattended paths

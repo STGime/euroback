@@ -409,6 +409,8 @@ func TestOwnerRightsGuard_DB_Extensions(t *testing.T) {
 		"ALTER EXTENSION pg_trgm SET SCHEMA public",
 		"DO $$ BEGIN EXECUTE 'CREATE EXTENSION hstore SCHEMA " + strings.ReplaceAll(ident, "'", "''") + "'; END $$",
 		"DO $$ BEGIN EXECUTE 'DROP EXTENSION pg_trgm'; END $$",
+		"COMMENT ON EXTENSION pg_trgm IS 'x'",
+		"CREATE TABLE member_t (id int); ALTER EXTENSION pg_trgm ADD TABLE member_t",
 	} {
 		err := run(sql)
 		var re *RefusedError
