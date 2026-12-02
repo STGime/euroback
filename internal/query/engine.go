@@ -222,6 +222,11 @@ func (e *QueryEngine) WithTenantTx(ctx context.Context, schemaName string, fn fu
 		return key
 	}
 	checked := func(ctx context.Context, tx pgx.Tx) error {
+		// Fail closed: on the shared cluster the setup must have started
+		// the check (a skipped check is a non-nil, inactive one).
+		if !dedicated && chk == nil {
+			return errors.New("extension check not started")
+		}
 		if err := fn(tx); err != nil {
 			return err
 		}
@@ -1178,7 +1183,7 @@ func setSearchPath(ctx context.Context, tx pgx.Tx, setPath, checkKey string, chk
 	}
 	c, err := StartExtensionCheck(ctx, tx, checkKey, setPath)
 	if err != nil {
-		return fmt.Errorf("set search_path: %w", err)
+		return fmt.Errorf("tx setup: %w", err)
 	}
 	*chk = c
 	return nil

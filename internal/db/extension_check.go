@@ -128,8 +128,9 @@ func WithExtensionCheck(ctx context.Context, tx pgx.Tx, cacheKey string, fn func
 
 // simpleExec runs constant SQL (possibly several statements) over the simple
 // protocol, in one round trip, and returns the first column of the first row
-// of the last statement that returned rows (nil when there is none or it is
-// NULL). The first error stops the rest, as the server does.
+// of the last SELECT (nil when there is none, it returned no rows, or the
+// value is NULL). A SELECT is recognised by its command tag: pgconn fills
+// FieldDescriptions only while reading rows. The first error stops the rest, as the server does.
 func simpleExec(ctx context.Context, tx pgx.Tx, sql string) (*string, error) {
 	results, err := tx.Conn().PgConn().Exec(ctx, sql).ReadAll()
 	if err != nil {
@@ -140,7 +141,7 @@ func simpleExec(ctx context.Context, tx pgx.Tx, sql string) (*string, error) {
 		if r.Err != nil {
 			return nil, r.Err
 		}
-		if len(r.FieldDescriptions) == 0 {
+		if !r.CommandTag.Select() {
 			continue
 		}
 		out = nil

@@ -430,7 +430,7 @@ func (e *Executor) runInTenantTx(ctx context.Context, projectID, schemaName, run
 		prelude := fmt.Sprintf("SET LOCAL search_path TO %s; SET LOCAL statement_timeout = '30s'", quoteIdent(schemaName))
 		c, err := query.StartExtensionCheck(ctx, tx, "func:"+schemaName, prelude)
 		if err != nil {
-			return fmt.Errorf("set search_path: %w", err)
+			return fmt.Errorf("tx setup: %w", err)
 		}
 		chk = c
 		if runAs == RunAsService {
@@ -441,6 +441,9 @@ func (e *Executor) runInTenantTx(ctx context.Context, projectID, schemaName, run
 		return nil
 	}
 	checked := func(ctx context.Context, tx pgx.Tx) error {
+		if chk == nil {
+			return errors.New("extension check not started")
+		}
 		if err := fn(ctx, tx); err != nil {
 			return err
 		}
