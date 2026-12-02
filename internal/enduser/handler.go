@@ -248,8 +248,14 @@ func HandleSignOut(svc *AuthService) http.HandlerFunc {
 			return
 		}
 
+		// An unknown or already revoked token is still "ok" (the answer
+		// never says whether a token exists). A failed revoke is not: the
+		// token would stay valid while the app believes the user signed
+		// out, so the caller must learn it and can retry.
 		if err := svc.SignOut(r.Context(), pc.SchemaName, req.RefreshToken); err != nil {
 			slog.Error("signout failed", "error", err, "project_id", pc.ProjectID)
+			writeJSON(w, map[string]string{"error": "sign-out failed, try again"}, http.StatusInternalServerError)
+			return
 		}
 
 		writeJSON(w, map[string]string{"status": "ok"}, http.StatusOK)

@@ -2,6 +2,14 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.14.1 — 2026-12-02
+
+### Fixed
+
+- **`auth.signOut()` reports a revoke the server didn't confirm.** Before, it always returned `{ error: null }`, even when the request failed. Now a network error or a server error is returned as `error`. The local session is still cleared (and `SIGNED_OUT` still fires), but the refresh token may still be valid: retry with it. An unknown or already revoked token is not an error.
+
+Gateway: `POST /v1/auth/signout` answers `500` when the revoke fails; before, it answered `{"status":"ok"}`. Works with older gateways (they keep answering `ok`).
+
 ## 0.14.0 — 2026-11-26
 
 ### Added — auth emails in the user's language
