@@ -2,6 +2,15 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.14.1 — 2026-12-02
+
+### Fixed
+
+- **`auth.signOut()` reports a revoke the server didn't confirm.** Before, once it sent the request it always returned `{ error: null }`, even when the request failed. Now any answer other than 2xx, an unreadable answer or a network error (for example offline) is returned as `error`. The user is signed out locally either way (`SIGNED_OUT` still fires); `error` means the refresh token may still be valid. To retry in a browser or app, keep the session before signing out (`const s = eb.auth.getSession()`) and call `signOut(s)` again; on a server, pass the same token. An unknown or already revoked token is not an error.
+- **If your app throws on every `error`:** a sign-out while offline now returns one. Treat it as "revoke unconfirmed", not as "still signed in".
+
+Gateway: `POST /v1/auth/signout` answers `500` when the revoke fails; before, it answered `{"status":"ok"}`. Works with older gateways (they keep answering `ok`).
+
 ## 0.14.0 — 2026-11-26
 
 ### Added — auth emails in the user's language
