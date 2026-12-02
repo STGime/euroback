@@ -274,7 +274,7 @@ func (e *QueryEngine) WithTenantTx(ctx context.Context, schemaName string, fn fu
 	} else if DeveloperRoleFromContext(ctx) {
 		poolKey = "pool:developer"
 	}
-	if err := setSearchPath(ctx, tx, fmt.Sprintf("SET LOCAL search_path TO %s, public", quoteIdent(schemaName)), checkKey(poolKey), &chk); err != nil {
+	if err := setSearchPath(ctx, tx, "SET LOCAL search_path TO "+TenantSearchPath(schemaName, true), checkKey(poolKey), &chk); err != nil {
 		return err
 	}
 
@@ -1080,10 +1080,7 @@ func (e *QueryEngine) ExecuteSQLWithOpts(ctx context.Context, schemaName, rawSQL
 	// land on `public.subscriptions`. Platform path keeps `, public`
 	// because migrator queries legitimately reference RLS helpers and
 	// extension functions there.
-	searchPath := quoteIdent(schemaName)
-	if !opts.SDKPath {
-		searchPath += ", public"
-	}
+	searchPath := TenantSearchPath(schemaName, !opts.SDKPath)
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+searchPath); err != nil {
 		return nil, nil, fmt.Errorf("set search_path: %w", err)
 	}
@@ -1193,10 +1190,7 @@ func setSearchPath(ctx context.Context, tx pgx.Tx, setPath, checkKey string, chk
 // extension check (stored in *chk; see WithTenantTx).
 func (e *QueryEngine) sdkSetupChecked(schemaName string, includePublic bool, stmtTimeout, checkKey string, chk **db.ExtensionCheck) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		searchPath := quoteIdent(schemaName)
-		if includePublic {
-			searchPath += ", public"
-		}
+		searchPath := TenantSearchPath(schemaName, includePublic)
 		if err := setSearchPath(ctx, tx, "SET LOCAL search_path TO "+searchPath, checkKey, chk); err != nil {
 			return err
 		}
@@ -1363,7 +1357,7 @@ func (e *QueryEngine) ExecuteSQLTransaction(ctx context.Context, schemaName stri
 	if e.useDDLLogin(ctx) {
 		var results []StatementResult
 		setup := func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL search_path TO %s, public", quoteIdent(schemaName))); err != nil {
+			if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+TenantSearchPath(schemaName, true)); err != nil {
 				return fmt.Errorf("set search_path: %w", err)
 			}
 			if err := e.applyRLSContext(ctx, tx); err != nil {
@@ -1405,7 +1399,7 @@ func (e *QueryEngine) ExecuteSQLTransaction(ctx context.Context, schemaName stri
 	if err := applyDeveloperRole(ctx, tx, routed); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL search_path TO %s, public", quoteIdent(schemaName))); err != nil {
+	if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+TenantSearchPath(schemaName, true)); err != nil {
 		return nil, fmt.Errorf("set search_path: %w", err)
 	}
 	if err := e.applyRLSContext(ctx, tx); err != nil {

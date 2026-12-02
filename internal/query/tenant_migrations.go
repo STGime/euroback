@@ -453,7 +453,7 @@ func (e *MigrationExecutor) Apply(ctx context.Context, projectID, schemaName str
 	// Pin the execution context and run the body. current_user is already
 	// tenant_<id>_ddl (we connected as it), so no SET ROLE is needed —
 	// and a body's RESET ROLE lands right back here.
-	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL search_path TO %s", pgx.Identifier{schemaName}.Sanitize())); err != nil {
+	if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+TenantSearchPath(schemaName, false)); err != nil {
 		return false, fmt.Errorf("set search_path: %w", err)
 	}
 	// Same string-parsing setting as the other customer-SQL paths, so the
@@ -623,7 +623,7 @@ func (e *MigrationExecutor) ApplyDedicated(ctx context.Context, ded *pgxpool.Poo
 		return false, ErrMigrationChecksumMismatch
 	}
 	if marked == nil {
-		if _, err := dtx.Exec(ctx, fmt.Sprintf("SET LOCAL search_path TO %s", pgx.Identifier{schemaName}.Sanitize())); err != nil {
+		if _, err := dtx.Exec(ctx, "SET LOCAL search_path TO "+TenantSearchPath(schemaName, false)); err != nil {
 			return false, fmt.Errorf("set search_path: %w", err)
 		}
 		if _, err := dtx.Exec(ctx, "SET LOCAL standard_conforming_strings = on"); err != nil {

@@ -347,7 +347,9 @@ async function executeFunction(
   // The per-invocation Web Worker (created below) runs user JS with
   // `permissions: 'none'`. DB / vault calls come back to this parent
   // over postMessage and run here under the per-tenant role.
-  const setPathSQL = "SET LOCAL search_path TO " + quoteIdent(schemaName);
+  // Mirrors query.TenantSearchPath: the project schema, then the shared
+  // pgcrypto wrappers (000170). No public, as for SDK SQL and cron.
+  const setPathSQL = "SET LOCAL search_path TO " + quoteIdent(schemaName) + ", ext_pgcrypto";
   const db = await getDB();
 
   // Where this project's tenant data lives (#676), per call (RouteCache

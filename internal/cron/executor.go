@@ -427,7 +427,7 @@ func (e *Executor) runInTenantTx(ctx context.Context, projectID, schemaName, run
 	// database, which has no fingerprint function).
 	var chk *db.ExtensionCheck
 	setup := func(ctx context.Context, tx pgx.Tx) error {
-		prelude := fmt.Sprintf("SET LOCAL search_path TO %s; SET LOCAL statement_timeout = '30s'", quoteIdent(schemaName))
+		prelude := "SET LOCAL search_path TO " + query.TenantSearchPath(schemaName, false) + "; SET LOCAL statement_timeout = '30s'"
 		c, err := query.StartExtensionCheck(ctx, tx, "func:"+schemaName, prelude)
 		if err != nil {
 			return fmt.Errorf("tx setup: %w", err)
