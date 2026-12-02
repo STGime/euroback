@@ -30,7 +30,7 @@ import { buildResponseBody } from "./response.ts";
 // Extension check (000169): see query.WithExtensionCheck in the gateway.
 const EXTENSION_CHANGE_REFUSAL =
   "extensions are managed by the platform: they belong to the whole database, not to your project, " +
-  "so project code can't create, change or remove them. Contact support if you need one: added extensions are available to every project";
+  "so project code can't create, change or remove them. On Pro, contact support and we enable the one you need for your project";
 const fingerprintAccess = new Map<string, { ok: boolean; until: number }>();
 
 /** Whether the session's role may call public.extension_fingerprint(); never fails the transaction. */

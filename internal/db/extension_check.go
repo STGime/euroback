@@ -14,7 +14,7 @@ import (
 // ExtensionChangeRefusal is the message for a project transaction that
 // changed the database's extensions.
 const ExtensionChangeRefusal = "extensions are managed by the platform: they belong to the whole database, " +
-	"not to your project, so project code can't create, change or remove them. Contact support if you need one: added extensions are available to every project"
+	"not to your project, so project code can't create, change or remove them. On Pro, contact support and we enable the one you need for your project"
 
 // ErrExtensionsChanged is returned when fn changed the database's
 // extensions; the caller's transaction must be rolled back.
