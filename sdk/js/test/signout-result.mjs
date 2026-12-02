@@ -2,7 +2,8 @@
 //   1. 200 → { error: null }.
 //   2. 5xx or a network error → the error is returned; the local session
 //      is cleared anyway (SIGNED_OUT fires, getSession() is null).
-//   3. Server mode (persistSession: false) with an explicit token: same.
+//   3. A retry with the session kept before signing out sends its token.
+//   4. Server mode (persistSession: false) with an explicit token: same.
 //
 // Run via: npm run build && node test/signout-result.mjs
 
@@ -79,7 +80,19 @@ async function signedInClient(rt) {
   assert.equal(eb.auth.getSession(), null)
 }
 
-// 3. Server mode with an explicit token.
+// 3. Retry after a failed revoke: keep the session, sign out with it.
+{
+  const eb = await signedInClient('rt-retry')
+  const s = eb.auth.getSession()
+  route = () => json(500, { error: 'sign-out failed, try again' })
+  assert.equal((await eb.auth.signOut()).error, 'sign-out failed, try again')
+  assert.equal(eb.auth.getSession(), null)
+  route = (path) => (path === '/v1/auth/signout' ? json(200, { status: 'ok' }) : json(404, {}))
+  assert.deepEqual(await eb.auth.signOut(s), { error: null })
+  assert.deepEqual(calls.at(-1), { path: '/v1/auth/signout', body: { refresh_token: 'rt-retry' } })
+}
+
+// 4. Server mode with an explicit token.
 {
   const eb = createClient({ url: 'https://example.eurobase.app', apiKey: 'eb_pk_test', auth: { persistSession: false } })
   route = () => json(200, { status: 'ok' })

@@ -491,10 +491,12 @@ export class AuthClient {
    * (a string or the session). The access token stays valid until it
    * expires.
    *
-   * `error` is set when the server didn't confirm the revoke (network
-   * error, 5xx): the local session is cleared anyway, but the refresh
-   * token may still be valid, so retry with it. An unknown or already
-   * revoked token is not an error.
+   * `error` is set for any answer other than 2xx and for a network error
+   * (e.g. offline): the server hasn't confirmed the revoke. The user is
+   * signed out locally either way, but the refresh token may still be
+   * valid. To retry, keep the session first (`const s = getSession()`)
+   * and call `signOut(s)` again; on a server, pass the same token. An
+   * unknown or already revoked token is not an error.
    */
   async signOut(refreshTokenOrSession?: string | { refresh_token: string }): Promise<{ error: string | null }> {
     const explicit = refreshTokenOf(refreshTokenOrSession)

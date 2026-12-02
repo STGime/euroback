@@ -1,6 +1,7 @@
 package enduser
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/eurobase/euroback/internal/audit"
 	"github.com/eurobase/euroback/internal/auth"
@@ -233,6 +235,9 @@ func refreshErrorResponse(err error) (int, string) {
 	}
 }
 
+// signOutTimeout bounds the revoke once it no longer follows the request.
+const signOutTimeout = 10 * time.Second
+
 // HandleSignOut returns an HTTP handler for POST /v1/auth/signout.
 func HandleSignOut(svc *AuthService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -252,7 +257,11 @@ func HandleSignOut(svc *AuthService) http.HandlerFunc {
 		// never says whether a token exists). A failed revoke is not: the
 		// token would stay valid while the app believes the user signed
 		// out, so the caller must learn it and can retry.
-		if err := svc.SignOut(r.Context(), pc.SchemaName, req.RefreshToken); err != nil {
+		// The revoke outlives the request: a page that navigates away
+		// mid-sign-out must not cancel it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), signOutTimeout)
+		defer cancel()
+		if err := svc.SignOut(ctx, pc.SchemaName, req.RefreshToken); err != nil {
 			slog.Error("signout failed", "error", err, "project_id", pc.ProjectID)
 			writeJSON(w, map[string]string{"error": "sign-out failed, try again"}, http.StatusInternalServerError)
 			return
