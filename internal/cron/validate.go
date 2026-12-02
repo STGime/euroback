@@ -61,6 +61,9 @@ func validateCronSQLAction(action, schema string) error {
 	if err := query.ValidateNoPrivilegeStatements(trimmed); err != nil {
 		return err
 	}
+	if err := query.ValidateNoExtensionStatements(trimmed); err != nil {
+		return err
+	}
 	return query.ValidateNoRoutineOrSessionObjects(trimmed)
 }
 

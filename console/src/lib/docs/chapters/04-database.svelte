@@ -136,6 +136,29 @@ await eb.db
 				<p class="text-sm text-gray-700 leading-relaxed">
 					The <strong>Schema</strong> tab gives you a visual overview of all tables, their columns, types, and relationships. Use it to add indexes, manage foreign keys, and review your data model at a glance.
 				</p>
+
+				<h3 id="extensions" class="text-lg font-semibold text-gray-900 mt-6">Postgres extensions</h3>
+				<p class="text-sm text-gray-700 leading-relaxed">
+					On Free and Pro, projects share one database, and an extension belongs to the whole database. So extensions are managed by Eurobase: project SQL, migrations, scheduled jobs and edge functions can't create, update or remove them (<code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">CREATE</code> / <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">ALTER</code> / <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">DROP EXTENSION</code> are refused).
+				</p>
+				<p class="mt-2 text-sm text-gray-700 leading-relaxed">
+					<strong>Often no extension is needed:</strong> PostgreSQL has <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">gen_random_uuid()</code> for UUIDs and <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">sha256()</code> / <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">md5()</code> for hashing built in, available everywhere.
+				</p>
+				<p class="mt-2 text-sm text-gray-700 leading-relaxed">
+					<strong>Pro:</strong> <a href="/support" class="text-eurobase-600 hover:text-eurobase-700">tell us</a> which extension you need, and we enable it for your project. Commonly requested:
+				</p>
+				<ul class="mt-2 list-disc pl-5 text-sm text-gray-700 space-y-1">
+					<li><code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">vector</code> (pgvector): embeddings and similarity search</li>
+					<li><code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">pg_trgm</code>, <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">fuzzystrmatch</code>, <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">unaccent</code>: fuzzy and accent-insensitive text search</li>
+					<li><code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">citext</code> (case-insensitive text), <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">hstore</code>, <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">ltree</code> (tree paths)</li>
+					<li><code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">btree_gin</code> / <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">btree_gist</code>: more index types</li>
+				</ul>
+				<p class="mt-2 text-sm text-gray-700 leading-relaxed">
+					Extensions with network or file access, and server diagnostics, aren&rsquo;t offered on the shared database. Free projects can&rsquo;t add extensions.
+				</p>
+				<p class="mt-2 text-sm text-gray-700 leading-relaxed">
+					<strong>Team and Legal Team</strong> projects have their own database: install the extensions you need yourself over your direct connection (see <a href="/docs/connect-db" class="text-eurobase-600 hover:text-eurobase-700">chapter 25</a>). The SQL editor works too, except for extensions whose name starts with <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">pg_</code> (such as <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">pg_trgm</code>), which it refuses like any <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">pg_</code> name.
+				</p>
 			</div>
 
 			<div class="mt-6 text-right">

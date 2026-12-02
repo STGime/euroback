@@ -133,6 +133,14 @@ export function privilegeStatementError(sql: string): string | null {
       return deny(`${first.toUpperCase()} (transaction control)`);
     }
 
+    // Extensions are database-wide (shared by every project): never from
+    // function SQL. Mirrors query.ValidateNoExtensionStatements.
+    if ((["create", "alter", "drop"].includes(first) && kw(1) === "extension") ||
+        (first === "comment" && kw(1) === "on" && kw(2) === "extension")) {
+      return "extensions are managed by the platform: they belong to the whole database, not to your project, " +
+        "so they can't be created, changed or removed from function SQL. On Pro, contact support and we enable the one you need for your project; on Team, install it over your database's direct connection";
+    }
+
     // Function-path extras: no anonymous blocks or new routines.
     if (first === "do") return deny("DO");
     if (first === "create") {

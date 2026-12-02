@@ -172,6 +172,11 @@ func withOwnerRightsGuard(ctx context.Context, tx pgx.Tx, schemaName string, fn 
 		sort.Strings(names)
 	}
 	switch {
+	case len(found["extensions"]) > 0:
+		// The shared helper reports one fingerprint of all of the
+		// database's extensions; a new one means fn created, changed or
+		// removed an extension (DO blocks and dynamic SQL included).
+		return refusedf("%s", extensionsManagedMsg)
 	case len(found["definer"]) > 0:
 		return refusedf("function %s can't be SECURITY DEFINER: it would run with the owner's rights and skip the row-level security "+
 			"of your tables. Use a plain function (SECURITY INVOKER) with RLS policies, or server-side code with the secret key",
