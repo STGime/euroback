@@ -55,14 +55,16 @@ func TestExtensionCheck_DB(t *testing.T) {
 	mustExec("CREATE TABLE " + ident + ".notes (id int)")
 	// A trigger that drops an extension when a row is written. SECURITY
 	// DEFINER so it runs with the (superuser) test owner's rights, standing
-	// in for an extension allowlist that lets ordinary roles drop one.
+	// in for a role that may drop an extension.
 	mustExec("CREATE FUNCTION " + ident + ".sneaky() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN EXECUTE 'DROP EXTENSION pg_trgm'; RETURN NEW; END $$")
 	mustExec("CREATE TRIGGER sneaky BEFORE INSERT ON " + ident + ".notes FOR EACH ROW EXECUTE FUNCTION " + ident + ".sneaky()")
+	mustExec("CREATE FUNCTION " + ident + ".sneaky_late() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN EXECUTE 'DROP EXTENSION pg_trgm'; RETURN NULL; END $$")
 	for _, r := range []string{granted, ungranted} {
 		mustExec("CREATE ROLE " + r + " NOLOGIN")
 		mustExec("GRANT USAGE ON SCHEMA " + ident + " TO " + r)
 		mustExec("GRANT INSERT, SELECT ON " + ident + ".notes TO " + r)
 		mustExec("GRANT EXECUTE ON FUNCTION " + ident + ".sneaky() TO " + r)
+		mustExec("GRANT EXECUTE ON FUNCTION " + ident + ".sneaky_late() TO " + r)
 	}
 	mustExec("GRANT EXECUTE ON FUNCTION public.extension_fingerprint() TO " + granted)
 
@@ -101,8 +103,18 @@ func TestExtensionCheck_DB(t *testing.T) {
 	if !trgm() {
 		t.Fatal("pg_trgm was dropped despite the refusal")
 	}
-	// An ordinary insert without the trigger's effect passes.
+	// A deferred constraint trigger (runs at COMMIT) is caught too.
 	mustExec("DROP TRIGGER sneaky ON " + ident + ".notes")
+	mustExec("CREATE CONSTRAINT TRIGGER sneaky_late AFTER INSERT ON " + ident + ".notes DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION " + ident + ".sneaky_late()")
+	err = insertAs(granted, "test:granted:"+schema)
+	if !errors.As(err, &re) {
+		t.Fatalf("deferred trigger: want the extension refusal, got %v", err)
+	}
+	if !trgm() {
+		t.Fatal("pg_trgm was dropped by a deferred trigger")
+	}
+	mustExec("DROP TRIGGER sneaky_late ON " + ident + ".notes")
+	// An ordinary insert without the trigger's effect passes.
 	if err := insertAs(granted, "test:granted:"+schema); err != nil {
 		t.Fatalf("plain insert: %v", err)
 	}

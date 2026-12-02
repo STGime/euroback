@@ -30,7 +30,7 @@ import { buildResponseBody } from "./response.ts";
 // Extension check (000169): see query.WithExtensionCheck in the gateway.
 const EXTENSION_CHANGE_REFUSAL =
   "extensions are managed by the platform: they belong to the whole database, not to your project, " +
-  "so project code can't create, change or remove them. Contact support to enable one";
+  "so project code can't create, change or remove them. On Pro and higher, contact support to enable one";
 const fingerprintAccess = new Map<string, { ok: boolean; until: number }>();
 
 /** Whether the session's role may call public.extension_fingerprint(); never fails the transaction. */
@@ -50,9 +50,15 @@ async function canReadExtensionFingerprint(tx: any, role: string): Promise<boole
 }
 
 // deno-lint-ignore no-explicit-any
-async function extensionFingerprint(tx: any): Promise<string> {
-  const rows = await tx.unsafe("SELECT public.extension_fingerprint() AS fp");
-  return String(rows[0].fp);
+async function extensionFingerprint(tx: any, role: string): Promise<string> {
+  try {
+    const rows = await tx.unsafe("SELECT public.extension_fingerprint() AS fp");
+    return String(rows[0].fp);
+  } catch (err) {
+    // Function or grant gone since it was cached: probe again next time.
+    fingerprintAccess.delete(role);
+    throw err;
+  }
 }
 
 // Closes GHSA-7428-mvpp-rhr7 layer 1: the runner's own login
@@ -476,10 +482,19 @@ async function executeFunction(
           // runs) may not change the database's extensions. A dedicated
           // (Team) database is the customer's own: no check there.
           const checkExtensions = !target && await canReadExtensionFingerprint(tx, funcRole);
-          const before = checkExtensions ? await extensionFingerprint(tx) : null;
+          const before = checkExtensions ? await extensionFingerprint(tx, funcRole) : null;
           const result = await tx.unsafe(query, params);
-          if (before !== null && (await extensionFingerprint(tx)) !== before) {
-            throw new Error(EXTENSION_CHANGE_REFUSAL); // rolls the transaction back
+          if (before !== null) {
+            // Deferred constraint triggers would run at COMMIT, after the check.
+            await tx.unsafe("SET CONSTRAINTS ALL IMMEDIATE");
+            if ((await extensionFingerprint(tx, funcRole)) !== before) {
+              // Database-wide: a change committed elsewhere also moves it. A
+              // transaction without an xid wrote nothing, so it isn't the cause.
+              const [{ wrote }] = await tx.unsafe(
+                "SELECT pg_catalog.pg_current_xact_id_if_assigned() IS NOT NULL AS wrote",
+              );
+              if (wrote) throw new Error(EXTENSION_CHANGE_REFUSAL); // rolls the transaction back
+            }
           }
           return result;
         });

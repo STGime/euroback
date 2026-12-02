@@ -22,8 +22,17 @@ STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $f$
+    -- Same inputs as the owner-rights guard's fingerprint (000168), plus
+    -- the owner: create / drop, version, schema, members, comment.
     SELECT md5(coalesce(string_agg(e.oid::text || ':' || e.extname || ':' || e.extversion
-                                   || ':' || e.extnamespace::text, ',' ORDER BY e.oid), ''))
+                                   || ':' || e.extnamespace::text || ':' || e.extowner::text
+                                   || ':' || (SELECT count(*) FROM pg_depend d
+                                               WHERE d.refclassid = 'pg_extension'::regclass
+                                                 AND d.refobjid = e.oid AND d.deptype = 'e')::text
+                                   || ':' || coalesce((SELECT ds.description FROM pg_description ds
+                                                        WHERE ds.objoid = e.oid AND ds.classoid = 'pg_extension'::regclass
+                                                          AND ds.objsubid = 0), ''),
+                                   ',' ORDER BY e.oid), ''))
       FROM pg_extension e
 $f$;
 

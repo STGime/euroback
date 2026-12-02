@@ -479,11 +479,17 @@ func ensureFuncPublicUsage(ctx context.Context, tx pgx.Tx, role string) error {
 // extensions. Without the grant the check is skipped, so new tenants get it
 // here. No-op where the function doesn't exist (before 000169).
 func grantExtensionFingerprint(ctx context.Context, tx pgx.Tx, role string) error {
-	var exists bool
-	if err := tx.QueryRow(ctx, "SELECT pg_catalog.to_regprocedure('public.extension_fingerprint()') IS NOT NULL").Scan(&exists); err != nil {
-		return fmt.Errorf("check extension_fingerprint: %w", err)
+	// Only when missing: a GRANT rewrites the function's catalog row even
+	// when nothing changes, and two keepers granting at once collide
+	// ("tuple concurrently updated"). has_function_privilege(NULL oid) is
+	// NULL before 000169, which reads as "nothing to do".
+	var missing *bool
+	if err := tx.QueryRow(ctx,
+		"SELECT NOT pg_catalog.has_function_privilege($1, pg_catalog.to_regprocedure('public.extension_fingerprint()'), 'EXECUTE')",
+		role).Scan(&missing); err != nil {
+		return fmt.Errorf("check %s extension_fingerprint: %w", role, err)
 	}
-	if !exists {
+	if missing == nil || !*missing {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, "GRANT EXECUTE ON FUNCTION public.extension_fingerprint() TO "+pgx.Identifier{role}.Sanitize()); err != nil {

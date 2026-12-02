@@ -764,7 +764,12 @@ func handleDeleteUser(pool *pgxpool.Pool, resolver PoolResolver) http.HandlerFun
 		q := fmt.Sprintf(`DELETE FROM %s.users WHERE id = $1 RETURNING email, phone`, quoteIdent(schema))
 		var deleted User
 		err := edb.RunAsService(r.Context(), tenantPool(r.Context(), pool, resolver), func(ctx context.Context, tx pgx.Tx) error {
-			return tx.QueryRow(ctx, q, userID).Scan(&deleted.Email, &deleted.Phone)
+			// Foreign-key actions on project tables (ON DELETE CASCADE /
+			// SET NULL) run the project's triggers here: they may not
+			// change the database's extensions.
+			return edb.WithExtensionCheck(ctx, tx, "svc:"+schema, func() error {
+				return tx.QueryRow(ctx, q, userID).Scan(&deleted.Email, &deleted.Phone)
+			})
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, `{"error":"user not found"}`, http.StatusNotFound)

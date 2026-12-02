@@ -131,39 +131,43 @@ func HandleGDPRExport(pool, catalog *pgxpool.Pool, limiter *ratelimit.RateLimite
 		// internal_auth_path intent by migration 000055. This is a
 		// legitimate admin path so the GUC is set explicitly.
 		profileErr := edb.RunAsAuthService(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			p, e := exportUserProfile(ctx, tx, qs, userID)
-			if e != nil {
-				return e
-			}
-			profile = p
-			if i, err := exportIdentities(ctx, tx, qs, userID); err != nil {
-				slog.Error("gdpr export: identities", "error", err, "user_id", userID)
-				identities = []GDPRIdentity{}
-			} else {
-				identities = i
-			}
-			if s, err := exportStorageObjects(ctx, tx, qs, userID); err != nil {
-				slog.Error("gdpr export: storage objects", "error", err, "user_id", userID)
-				storageObjs = []GDPRStorageObject{}
-			} else {
-				storageObjs = s
-			}
-			if t, err := exportRefreshTokens(ctx, tx, qs, userID); err != nil {
-				slog.Error("gdpr export: refresh tokens", "error", err, "user_id", userID)
-				tokens = []GDPRRefreshToken{}
-			} else {
-				tokens = t
-			}
-			if ownedErr != nil {
-				slog.Error("gdpr export: user data tables", "error", ownedErr, "user_id", userID)
-				userData = map[string][]map[string]any{}
-			} else if d, err := exportUserOwnedRows(ctx, tx, schema, userID, ownedTables); err != nil {
-				slog.Error("gdpr export: user data", "error", err, "user_id", userID)
-				userData = map[string][]map[string]any{}
-			} else {
-				userData = d
-			}
-			return nil
+			// Reading the project's tables runs its RLS policy functions:
+			// they may not change the database's extensions.
+			return edb.WithExtensionCheck(ctx, tx, "auth:"+schema, func() error {
+				p, e := exportUserProfile(ctx, tx, qs, userID)
+				if e != nil {
+					return e
+				}
+				profile = p
+				if i, err := exportIdentities(ctx, tx, qs, userID); err != nil {
+					slog.Error("gdpr export: identities", "error", err, "user_id", userID)
+					identities = []GDPRIdentity{}
+				} else {
+					identities = i
+				}
+				if s, err := exportStorageObjects(ctx, tx, qs, userID); err != nil {
+					slog.Error("gdpr export: storage objects", "error", err, "user_id", userID)
+					storageObjs = []GDPRStorageObject{}
+				} else {
+					storageObjs = s
+				}
+				if t, err := exportRefreshTokens(ctx, tx, qs, userID); err != nil {
+					slog.Error("gdpr export: refresh tokens", "error", err, "user_id", userID)
+					tokens = []GDPRRefreshToken{}
+				} else {
+					tokens = t
+				}
+				if ownedErr != nil {
+					slog.Error("gdpr export: user data tables", "error", ownedErr, "user_id", userID)
+					userData = map[string][]map[string]any{}
+				} else if d, err := exportUserOwnedRows(ctx, tx, schema, userID, ownedTables); err != nil {
+					slog.Error("gdpr export: user data", "error", err, "user_id", userID)
+					userData = map[string][]map[string]any{}
+				} else {
+					userData = d
+				}
+				return nil
+			})
 		})
 		if profileErr != nil {
 			slog.Error("gdpr export: user profile", "error", profileErr, "user_id", userID)
