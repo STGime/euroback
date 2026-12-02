@@ -664,7 +664,9 @@ func handleUpdateUser(pool *pgxpool.Pool, resolver PoolResolver) http.HandlerFun
 		)
 
 		var u PlatformUser
-		err := edb.RunAsService(r.Context(), tenantPool(r.Context(), pool, resolver), func(ctx context.Context, tx pgx.Tx) error {
+		// Foreign-key actions (ON UPDATE …) on project tables run the
+		// project's triggers here.
+		err := edb.RunAsServiceChecked(r.Context(), tenantPool(r.Context(), pool, resolver), "svc:"+schema, func(ctx context.Context, tx pgx.Tx) error {
 			var e error
 			u, e = scanUser(tx.QueryRow(ctx, q, args...))
 			return e
@@ -763,7 +765,9 @@ func handleDeleteUser(pool *pgxpool.Pool, resolver PoolResolver) http.HandlerFun
 
 		q := fmt.Sprintf(`DELETE FROM %s.users WHERE id = $1 RETURNING email, phone`, quoteIdent(schema))
 		var deleted User
-		err := edb.RunAsService(r.Context(), tenantPool(r.Context(), pool, resolver), func(ctx context.Context, tx pgx.Tx) error {
+		// Foreign-key actions on project tables (ON DELETE CASCADE / SET
+		// NULL) run the project's triggers here.
+		err := edb.RunAsServiceChecked(r.Context(), tenantPool(r.Context(), pool, resolver), "svc:"+schema, func(ctx context.Context, tx pgx.Tx) error {
 			return tx.QueryRow(ctx, q, userID).Scan(&deleted.Email, &deleted.Phone)
 		})
 		if errors.Is(err, pgx.ErrNoRows) {

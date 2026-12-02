@@ -26,6 +26,7 @@ import { createSignedUrl, deleteObject, uploadObject } from "./storage.ts";
 import { createLogCapture, encodeLogLinesHeader } from "./logs.ts";
 import { onWorkerError } from "./worker_errors.ts";
 import { buildResponseBody } from "./response.ts";
+import { withExtensionCheck } from "./extension_check.ts";
 
 // Closes GHSA-7428-mvpp-rhr7 layer 1: the runner's own login
 // (`eurobase_function_runner`) has no grants on any tenant schema and,
@@ -444,7 +445,11 @@ async function executeFunction(
           for (const stmt of rlsContextStatements(userId, asService)) {
             await tx.unsafe(stmt.sql, stmt.params);
           }
-          return await tx.unsafe(query, params);
+          // Shared cluster: the statement (and any function or trigger it
+          // runs) may not change the database's extensions. A dedicated
+          // (Team) database is the customer's own: no check there.
+          if (target) return await tx.unsafe(query, params);
+          return await withExtensionCheck(tx, funcRole, () => tx.unsafe(query, params));
         });
       } catch (err) {
         // Errors raised once the transaction started (customer SQL, even

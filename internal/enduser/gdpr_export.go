@@ -130,7 +130,8 @@ func HandleGDPRExport(pool, catalog *pgxpool.Pool, limiter *ratelimit.RateLimite
 		// email_tokens, vault_secrets — all RLS-gated behind the
 		// internal_auth_path intent by migration 000055. This is a
 		// legitimate admin path so the GUC is set explicitly.
-		profileErr := edb.RunAsAuthService(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		// Reading the project's tables runs its RLS policy functions.
+		profileErr := edb.RunAsAuthServiceChecked(ctx, pool, "svc:"+schema, func(ctx context.Context, tx pgx.Tx) error {
 			p, e := exportUserProfile(ctx, tx, qs, userID)
 			if e != nil {
 				return e

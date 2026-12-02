@@ -201,6 +201,9 @@ func ensureOn(ctx context.Context, pool *pgxpool.Pool, database string, secret [
 			if err := revokeCredentialAccessInPass(ctx, tx, schema, FuncRole(schema)); err != nil {
 				return err
 			}
+			if err := grantExtensionFingerprint(ctx, tx, FuncRole(schema)); err != nil {
+				return err
+			}
 			return ensureFuncPublicUsage(ctx, tx, FuncRole(schema))
 		}
 	}
@@ -466,6 +469,44 @@ func ensureFuncPublicUsage(ctx context.Context, tx pgx.Tx, role string) error {
 		slog.Error("function login: role has no USAGE on schema public and eurobase_migrator could not grant it (needs USAGE … WITH GRANT OPTION)", "role", role)
 	} else {
 		slog.Warn("function login: restored USAGE on schema public", "role", role)
+	}
+	return nil
+}
+
+// grantExtensionFingerprint lets a shared-cluster tenant role read
+// public.extension_fingerprint() (000169), which the gateway, cron and the
+// functions runner use to refuse project code that changes the database's
+// extensions. Without the grant the check is skipped, so new tenants get it
+// here. No-op where the function doesn't exist (before 000169).
+func grantExtensionFingerprint(ctx context.Context, tx pgx.Tx, role string) error {
+	// Only when missing: a GRANT rewrites the function's catalog row even
+	// when nothing changes, and two keepers granting at once collide
+	// ("tuple concurrently updated"). has_function_privilege(NULL oid) is
+	// NULL before 000169, which reads as "nothing to do".
+	var missing *bool
+	if err := tx.QueryRow(ctx,
+		"SELECT NOT pg_catalog.has_function_privilege($1, pg_catalog.to_regprocedure('public.extension_fingerprint()'), 'EXECUTE')",
+		role).Scan(&missing); err != nil {
+		return fmt.Errorf("check %s extension_fingerprint: %w", role, err)
+	}
+	if missing == nil || !*missing {
+		return nil
+	}
+	// In a savepoint, and a failure is only logged: two keepers granting on
+	// the same function at once can collide ("tuple concurrently updated"),
+	// and that must not roll back this role's login pass. A missing grant
+	// only means the extension check is skipped until the next pass.
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("grant %s extension_fingerprint: %w", role, err)
+	}
+	if _, err := sp.Exec(ctx, "GRANT EXECUTE ON FUNCTION public.extension_fingerprint() TO "+pgx.Identifier{role}.Sanitize()); err != nil {
+		_ = sp.Rollback(ctx)
+		slog.Warn("tenantlogin: grant on extension_fingerprint failed; retried next pass", "role", role, "error", err)
+		return nil
+	}
+	if err := sp.Commit(ctx); err != nil {
+		return fmt.Errorf("grant %s extension_fingerprint: %w", role, err)
 	}
 	return nil
 }
