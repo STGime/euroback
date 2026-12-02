@@ -139,20 +139,20 @@ await eb.db
 
 				<h3 id="extensions" class="text-lg font-semibold text-gray-900 mt-6">Postgres extensions</h3>
 				<p class="text-sm text-gray-700 leading-relaxed">
-					Extensions belong to the whole database, not to one project, so they are managed by Eurobase: project SQL, migrations, scheduled jobs and edge functions can't create, update or remove them (<code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">CREATE</code> / <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">ALTER</code> / <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">DROP EXTENSION</code> are refused).
+					On Free and Pro, projects share one database, and an extension belongs to the whole database. So Eurobase installs extensions, once, for every project: project SQL, migrations, scheduled jobs and edge functions can't create, update or remove them (<code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">CREATE</code> / <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">ALTER</code> / <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">DROP EXTENSION</code> are refused).
 				</p>
 				<p class="mt-2 text-sm text-gray-700 leading-relaxed">
-					<strong>Need an extension?</strong> On <strong>Pro and higher</strong> (Pro, Team, Legal Team), <a href="/support" class="text-eurobase-600 hover:text-eurobase-700">contact us</a> with your project and the extension, and we enable it for you. Extensions aren&rsquo;t available on the Free plan. Commonly requested:
+					<strong>Installed for all projects:</strong>
 				</p>
 				<ul class="mt-2 list-disc pl-5 text-sm text-gray-700 space-y-1">
-					<li><code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">vector</code> (pgvector): embeddings and similarity search</li>
-					<li><code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">pg_trgm</code>, <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">fuzzystrmatch</code>, <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">unaccent</code>: fuzzy and accent-insensitive text search</li>
-					<li><code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">citext</code> (case-insensitive text), <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">hstore</code>, <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">ltree</code> (tree paths)</li>
-					<li><code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">postgis</code>: geographic data</li>
-					<li><code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">btree_gin</code> / <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">btree_gist</code>: more index types</li>
+					<li><code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">pgcrypto</code>: hashing and encryption functions such as <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">digest()</code> and <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">crypt()</code></li>
+					<li><code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">uuid-ossp</code>: <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">uuid_generate_v4()</code> (for new columns, prefer the built-in <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">gen_random_uuid()</code>)</li>
 				</ul>
 				<p class="mt-2 text-sm text-gray-700 leading-relaxed">
-					Extensions already enabled for your project keep working. Setup scripts that run <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">CREATE EXTENSION IF NOT EXISTS</code> for one of them still pass, since nothing changes.
+					<strong>Need another one?</strong> <a href="/support" class="text-eurobase-600 hover:text-eurobase-700">Tell us</a> which extension and what for. If we add it, it becomes available to every Free and Pro project.
+				</p>
+				<p class="mt-2 text-sm text-gray-700 leading-relaxed">
+					<strong>Team and Legal Team</strong> projects have their own database: install the extensions you need yourself from the SQL editor or over your direct connection (see <a href="/docs/connect-db" class="text-eurobase-600 hover:text-eurobase-700">chapter 25</a>).
 				</p>
 			</div>
 

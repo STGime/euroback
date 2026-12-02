@@ -538,8 +538,8 @@ func gradeExtensions(exts []string, code *sbCode) []item {
 		"pg_tle":        "trusted-language extensions are not available; move that logic to app code",
 		"pgmq":          "no Postgres message queue on Eurobase; use an application queue or a cron-driven edge function",
 		"pg_repack":     "not needed on Eurobase (managed maintenance); check any scripts that call it",
-		"postgis":       "PostGIS isn't installed by default; on Pro and higher we enable it on request: contact support before migrating",
-		"vector":        "pgvector isn't installed by default; on Pro and higher we enable it on request: contact support before migrating",
+		"postgis":       "PostGIS isn't installed; contact support before migrating (added extensions are available to every project; on Team you install it yourself)",
+		"vector":        "pgvector isn't installed; contact support before migrating (added extensions are available to every project; on Team you install it yourself)",
 	}
 	var out []item
 	for _, ext := range exts {
