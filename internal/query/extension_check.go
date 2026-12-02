@@ -21,3 +21,19 @@ func WithExtensionCheck(ctx context.Context, tx pgx.Tx, cacheKey string, fn func
 	}
 	return err
 }
+
+// StartExtensionCheck is db.StartExtensionCheck: prelude (constant setup SQL
+// the caller sends anyway) and the check's first read in one round trip.
+func StartExtensionCheck(ctx context.Context, tx pgx.Tx, cacheKey, prelude string) (*db.ExtensionCheck, error) {
+	return db.StartExtensionCheck(ctx, tx, cacheKey, prelude)
+}
+
+// FinishExtensionCheck is (*db.ExtensionCheck).Finish with the refusal
+// reported as a RefusedError. A nil check (none started) passes.
+func FinishExtensionCheck(ctx context.Context, tx pgx.Tx, c *db.ExtensionCheck) error {
+	err := c.Finish(ctx, tx)
+	if errors.Is(err, db.ErrExtensionsChanged) {
+		return refused(err)
+	}
+	return err
+}

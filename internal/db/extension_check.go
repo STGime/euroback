@@ -21,72 +21,135 @@ const ExtensionChangeRefusal = "extensions are managed by the platform: they bel
 // extensions; the caller's transaction must be rolled back.
 var ErrExtensionsChanged = errors.New(ExtensionChangeRefusal)
 
-// WithExtensionCheck runs fn inside tx and returns ErrExtensionsChanged
-// when fn changed the database's extensions (public.extension_fingerprint,
-// 000169): on the shared cluster extensions are database-wide, and project
-// code (triggers, RLS policy functions, RPC bodies, cron SQL, foreign-key
-// actions into project tables) runs inside these transactions. fn's own
-// error is returned unchanged.
+// An ExtensionCheck guards project code in a transaction: StartExtensionCheck
+// reads public.extension_fingerprint() (000169) before the project code runs,
+// Finish reads it again after and returns ErrExtensionsChanged when it moved.
+// On the shared cluster extensions are database-wide, and project code
+// (triggers, RLS policy functions, RPC bodies, cron SQL, foreign-key actions
+// into project tables) runs inside these transactions.
 //
-// cacheKey names the session's role (e.g. "func:<schema>"): whether that
-// role may call the fingerprint function is remembered for a while, so a
-// request normally costs one query before fn and one after. Where it
-// can't — a dedicated (Team) database has no such function, or a brand-new
-// project's role isn't granted yet — the check is skipped.
-func WithExtensionCheck(ctx context.Context, tx pgx.Tx, cacheKey string, fn func() error) error {
+// Cost: Start sends its read together with the caller's own setup SQL (one
+// round trip), Finish is one round trip. Whether the session's role may call
+// the fingerprint function is remembered per cacheKey (e.g. "func:<schema>")
+// for a while. Where it can't — a dedicated (Team) database has no such
+// function, or a brand-new project's role isn't granted yet — the check is
+// skipped.
+type ExtensionCheck struct {
+	key    string
+	before string
+	active bool
+}
+
+const (
+	fingerprintSQL = "SELECT public.extension_fingerprint()"
+	// SET CONSTRAINTS first: deferred constraint triggers would otherwise run
+	// at COMMIT, after the check (one that defers new work again from there
+	// still runs at COMMIT: a known residual; the database's own ownership
+	// rules remain the boundary). Without an xid the transaction wrote
+	// nothing, so it changed no extension: the fingerprint isn't read then.
+	finishSQL = "SET CONSTRAINTS ALL IMMEDIATE; " +
+		"SELECT CASE WHEN pg_catalog.pg_current_xact_id_if_assigned() IS NULL THEN NULL " +
+		"ELSE public.extension_fingerprint() END"
+)
+
+// StartExtensionCheck runs prelude — constant, parameter-free SQL the caller
+// sends at this point anyway (statements separated by ";"), or "" — and, when
+// the session's role can read it, the extension fingerprint, in one
+// simple-protocol round trip. prelude must never contain caller input other
+// than quoted identifiers.
+func StartExtensionCheck(ctx context.Context, tx pgx.Tx, cacheKey, prelude string) (*ExtensionCheck, error) {
+	c := &ExtensionCheck{key: cacheKey}
 	ok, err := canReadExtensionFingerprint(ctx, tx, cacheKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !ok {
-		return fn()
+		if prelude != "" {
+			if _, err := simpleExec(ctx, tx, prelude); err != nil {
+				return nil, err
+			}
+		}
+		return c, nil
 	}
-	before, err := readExtensionFingerprint(ctx, tx, cacheKey)
+	sql := fingerprintSQL
+	if prelude != "" {
+		sql = prelude + "; " + fingerprintSQL
+	}
+	fp, err := simpleExec(ctx, tx, sql)
+	if err != nil || fp == nil {
+		// The function or grant went away since it was cached (a rollback
+		// of 000169, a revoke): probe again next time rather than fail
+		// every request until the cache entry expires.
+		fingerprintAccessCache.Delete(cacheKey)
+		if err == nil {
+			err = errors.New("no fingerprint returned")
+		}
+		return nil, fmt.Errorf("extension check: %w", err)
+	}
+	c.before, c.active = *fp, true
+	return c, nil
+}
+
+// Finish returns ErrExtensionsChanged when the database's extensions changed
+// since StartExtensionCheck; the caller's transaction must be rolled back.
+// An error from a deferred trigger is returned unchanged.
+func (c *ExtensionCheck) Finish(ctx context.Context, tx pgx.Tx) error {
+	if c == nil || !c.active {
+		return nil
+	}
+	after, err := simpleExec(ctx, tx, finishSQL)
+	if err != nil {
+		// Could be the fingerprint call (function or grant gone): probe
+		// again next time. A deferred trigger's own error passes through.
+		fingerprintAccessCache.Delete(c.key)
+		return err
+	}
+	if after == nil || *after == c.before {
+		return nil
+	}
+	// The fingerprint is database-wide: a platform change committed while
+	// the project code ran also moves it. Rare; the request is refused and
+	// can be retried.
+	return ErrExtensionsChanged
+}
+
+// WithExtensionCheck runs fn under an ExtensionCheck with no setup SQL to
+// send along (two round trips). fn's own error is returned unchanged.
+func WithExtensionCheck(ctx context.Context, tx pgx.Tx, cacheKey string, fn func() error) error {
+	c, err := StartExtensionCheck(ctx, tx, cacheKey, "")
 	if err != nil {
 		return err
 	}
 	if err := fn(); err != nil {
 		return err
 	}
-	// A transaction without an xid wrote nothing: it can't have changed an
-	// extension and has no deferred trigger events. Most requests are reads.
-	var wrote bool
-	if err := tx.QueryRow(ctx, "SELECT pg_catalog.pg_current_xact_id_if_assigned() IS NOT NULL").Scan(&wrote); err != nil {
-		return fmt.Errorf("extension check: %w", err)
-	}
-	if !wrote {
-		return nil
-	}
-	// Deferred constraint triggers would otherwise run at COMMIT, after
-	// this check: fire them now (the outcome is the same, an error just
-	// surfaces here instead of at commit). A trigger that defers new work
-	// again from there still runs at COMMIT: a known residual; the
-	// database's own ownership rules remain the boundary.
-	if _, err := tx.Exec(ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
-		return err
-	}
-	after, err := readExtensionFingerprint(ctx, tx, cacheKey)
-	if err != nil {
-		return err
-	}
-	if after == before {
-		return nil
-	}
-	// The fingerprint is database-wide: a platform change committed while
-	// fn ran also moves it. Rare; the request is refused and can be retried.
-	return ErrExtensionsChanged
+	return c.Finish(ctx, tx)
 }
 
-func readExtensionFingerprint(ctx context.Context, tx pgx.Tx, cacheKey string) (string, error) {
-	var fp string
-	if err := tx.QueryRow(ctx, "SELECT public.extension_fingerprint()").Scan(&fp); err != nil {
-		// The function or grant went away since it was cached (a rollback
-		// of 000169, a revoke): probe again next time rather than fail
-		// every request until the cache entry expires.
-		fingerprintAccessCache.Delete(cacheKey)
-		return "", fmt.Errorf("extension check: %w", err)
+// simpleExec runs constant SQL (possibly several statements) over the simple
+// protocol, in one round trip, and returns the first column of the first row
+// of the last statement that returned rows (nil when there is none or it is
+// NULL). The first error stops the rest, as the server does.
+func simpleExec(ctx context.Context, tx pgx.Tx, sql string) (*string, error) {
+	results, err := tx.Conn().PgConn().Exec(ctx, sql).ReadAll()
+	if err != nil {
+		return nil, err
 	}
-	return fp, nil
+	var out *string
+	for _, r := range results {
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		if len(r.FieldDescriptions) == 0 {
+			continue
+		}
+		out = nil
+		if len(r.Rows) > 0 && len(r.Rows[0]) > 0 && r.Rows[0][0] != nil {
+			v := string(r.Rows[0][0])
+			out = &v
+		}
+	}
+	return out, nil
 }
 
 type fingerprintAccess struct {

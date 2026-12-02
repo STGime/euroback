@@ -133,4 +133,75 @@ func TestExtensionCheck_DB(t *testing.T) {
 	if err := insertAs(ungranted, "test:ungranted:"+schema); err != nil {
 		t.Fatalf("ungranted role: want the check skipped, got %v", err)
 	}
+
+	// Start with a prelude (the caller's setup SQL in the same round trip):
+	// the prelude applies — the unqualified insert below needs its
+	// search_path — and the check still refuses, for the granted role; the
+	// ungranted role gets the prelude without a check.
+	insertWithPrelude := func(role, key string) error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck
+		if _, err := tx.Exec(ctx, "SET LOCAL ROLE "+role); err != nil {
+			t.Fatal(err)
+		}
+		chk, err := StartExtensionCheck(ctx, tx, key, "SET LOCAL search_path TO "+ident+"; SET LOCAL statement_timeout = '5s'")
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO notes VALUES (2)"); err != nil {
+			return err
+		}
+		if err := FinishExtensionCheck(ctx, tx, chk); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	if err := insertWithPrelude(granted, "test:granted:"+schema); err != nil {
+		t.Fatalf("prelude, plain insert: %v", err)
+	}
+	if err := insertWithPrelude(ungranted, "test:ungranted:"+schema); err != nil {
+		t.Fatalf("prelude, ungranted role: %v", err)
+	}
+	mustExec("CREATE TRIGGER sneaky BEFORE INSERT ON " + ident + ".notes FOR EACH ROW EXECUTE FUNCTION " + ident + ".sneaky()")
+	if err := insertWithPrelude(granted, "test:granted:"+schema); !errors.As(err, &re) {
+		t.Fatalf("prelude: want the extension refusal, got %v", err)
+	}
+	if !trgm() {
+		t.Fatal("isn was dropped despite the refusal (prelude path)")
+	}
+	mustExec("DROP TRIGGER sneaky ON " + ident + ".notes")
+
+	// A deferred trigger's own error comes back unchanged, not as a refusal.
+	mustExec("CREATE FUNCTION " + ident + ".fails_late() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'late failure'; END $$")
+	mustExec("GRANT EXECUTE ON FUNCTION " + ident + ".fails_late() TO " + granted)
+	mustExec("CREATE CONSTRAINT TRIGGER fails_late AFTER INSERT ON " + ident + ".notes DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION " + ident + ".fails_late()")
+	err = insertWithPrelude(granted, "test:granted:"+schema)
+	if err == nil || errors.As(err, &re) || !strings.Contains(err.Error(), "late failure") {
+		t.Fatalf("deferred trigger error: want 'late failure' unchanged, got %v", err)
+	}
+	mustExec("DROP TRIGGER fails_late ON " + ident + ".notes")
+
+	// A read: no xid, passes (and Finish doesn't read the fingerprint).
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, "SET LOCAL ROLE "+granted); err != nil {
+		t.Fatal(err)
+	}
+	chk, err := StartExtensionCheck(ctx, tx, "test:granted:"+schema, "SET LOCAL search_path TO "+ident)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM notes").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishExtensionCheck(ctx, tx, chk); err != nil {
+		t.Fatalf("read: %v", err)
+	}
 }

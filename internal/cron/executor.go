@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eurobase/euroback/internal/db"
 	"github.com/eurobase/euroback/internal/dbprovider"
 	"github.com/eurobase/euroback/internal/functions"
 	"github.com/eurobase/euroback/internal/query"
@@ -419,13 +420,19 @@ func (e *Executor) runInTenantTx(ctx context.Context, projectID, schemaName, run
 	// a 30s statement cap, and the service RLS identity when run_as=service
 	// (matches a user-less edge-function invocation). standard_conforming_
 	// strings is pinned by the resolver.
+	//
+	// The job's SQL or function may not change the database's extensions:
+	// the check's first read goes out with the search_path and timeout (one
+	// round trip), the second after the job (skipped on a dedicated
+	// database, which has no fingerprint function).
+	var chk *db.ExtensionCheck
 	setup := func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL search_path TO %s", quoteIdent(schemaName))); err != nil {
+		prelude := fmt.Sprintf("SET LOCAL search_path TO %s; SET LOCAL statement_timeout = '30s'", quoteIdent(schemaName))
+		c, err := query.StartExtensionCheck(ctx, tx, "func:"+schemaName, prelude)
+		if err != nil {
 			return fmt.Errorf("set search_path: %w", err)
 		}
-		if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '30s'"); err != nil {
-			return fmt.Errorf("set statement_timeout: %w", err)
-		}
+		chk = c
 		if runAs == RunAsService {
 			if _, err := tx.Exec(ctx, "SELECT set_config('app.end_user_role', 'service', true)"); err != nil {
 				return fmt.Errorf("set rls role: %w", err)
@@ -433,10 +440,11 @@ func (e *Executor) runInTenantTx(ctx context.Context, projectID, schemaName, run
 		}
 		return nil
 	}
-	// The job's SQL or function may not change the database's extensions
-	// (skipped on a dedicated database, which has no fingerprint function).
 	checked := func(ctx context.Context, tx pgx.Tx) error {
-		return query.WithExtensionCheck(ctx, tx, "func:"+schemaName, func() error { return fn(ctx, tx) })
+		if err := fn(ctx, tx); err != nil {
+			return err
+		}
+		return query.FinishExtensionCheck(ctx, tx, chk)
 	}
 	err := res.RunInTx(ctx, projectID, schemaName, 45*time.Second, pgx.TxOptions{}, setup, checked)
 	// Map the shared package's sentinels to cron's (surfaced, or not, to
