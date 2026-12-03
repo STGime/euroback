@@ -59,6 +59,14 @@ var (
 	// of which layer catches it. Handler returns 403.
 	ErrTeamBetaRequired = errors.New("billing: team plan requires closed-beta access")
 
+	// ErrPlanNotForProject is returned when a checkout would move a
+	// project between the shared cluster and a dedicated database: a
+	// dedicated-database plan (team, legal_team) for a project without
+	// one, or any other plan for a project that has one. Moving the data
+	// is the upgrade worker's job (it copies the tenant schema), not a
+	// payment's. Handler returns 409.
+	ErrPlanNotForProject = errors.New("billing: this plan can't be bought for this project")
+
 	// ErrPendingCheckoutInFlight is returned when a caller starts a
 	// new-project checkout while they already have an unresolved
 	// pending row younger than pendingCheckoutCooldown. Prevents
@@ -346,18 +354,32 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 
 	// 1. Ownership check. Same query shape as tenant/context.go
 	// uses so error semantics match the rest of the platform.
-	var projectName string
+	var projectName, projectPlan string
+	var hasDedicatedDB bool
 	err = s.pool.QueryRow(ctx,
-		`SELECT name
-		   FROM public.projects
-		  WHERE id = $1 AND owner_id = $2::uuid AND status = 'active'`,
+		`SELECT p.name, p.plan,
+		        EXISTS (SELECT 1 FROM public.project_databases d
+		                 WHERE d.project_id = p.id AND d.deleted_at IS NULL
+		                   AND d.state IN ('provisioning', 'active', 'restoring'))
+		   FROM public.projects p
+		  WHERE p.id = $1 AND p.owner_id = $2::uuid AND p.status = 'active'`,
 		projectID, userID,
-	).Scan(&projectName)
+	).Scan(&projectName, &projectPlan, &hasDedicatedDB)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrProjectNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("billing: ownership check: %w", err)
+	}
+
+	// 1b. A payment only changes what the project is billed for, never
+	// where its data lives. The webhook sets projects.plan to the plan
+	// paid for, so paying for a dedicated-database plan on a shared
+	// project (or for Pro on a Team project) would leave the plan and the
+	// database disagreeing. A dedicated-database plan is only for a
+	// project that already has its database, on that same plan.
+	if err := checkPlanFitsProject(planCode, projectPlan, hasDedicatedDB); err != nil {
+		return nil, err
 	}
 
 	// 1a. Require a billing profile BEFORE opening any Mollie work.
@@ -975,6 +997,26 @@ func (s *Service) resolvePriceCents(ctx context.Context, planCode string) (int, 
 		return 0, ErrPlanNotPriced
 	}
 	return *priceCents, nil
+}
+
+// checkPlanFitsProject: see step 1b of CreateCheckout. A project is a
+// dedicated-database project when it has a live project_databases row
+// (the same rule routing uses) or its plan is a dedicated-database plan
+// (a Team project whose database failed to provision has no live row,
+// and must not be bought down to Pro on the shared cluster either).
+func checkPlanFitsProject(planCode, projectPlan string, hasDedicatedDB bool) error {
+	_, dedicatedPlan := dbPricedPlans[planCode]
+	_, onDedicatedPlan := dbPricedPlans[projectPlan]
+	dedicatedProject := hasDedicatedDB || onDedicatedPlan
+	switch {
+	case dedicatedPlan && !hasDedicatedDB:
+		return fmt.Errorf("%w: %s needs a project created on that plan", ErrPlanNotForProject, planCode)
+	case dedicatedPlan && projectPlan != planCode:
+		return fmt.Errorf("%w: the project is on %s", ErrPlanNotForProject, projectPlan)
+	case !dedicatedPlan && dedicatedProject:
+		return fmt.Errorf("%w: the project has a dedicated database", ErrPlanNotForProject)
+	}
+	return nil
 }
 
 // RecordBetaGrant writes a subscriptions row with status='beta_grant'
