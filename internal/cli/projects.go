@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 )
 
@@ -130,20 +131,25 @@ func projectsDeleteCmd() *cobra.Command {
 			}
 
 			// Accept the slug as well as the id, like "switch"; the API
-			// takes the id.
-			p, err := findProject(client, args[0])
-			if err != nil {
-				return err
+			// takes the id. An id is used as given (as before), so a
+			// project the listing doesn't show can still be deleted by id.
+			id := args[0]
+			if _, perr := uuid.Parse(id); perr != nil || len(id) != 36 {
+				p, err := findProject(client, id)
+				if err != nil {
+					return err
+				}
+				id = p.ID
 			}
 
-			_, err = client.Delete("/v1/tenants/" + p.ID)
+			_, err = client.Delete("/v1/tenants/" + id)
 			if err != nil {
 				return err
 			}
 
 			// Clear active project if it was deleted
 			cfg, _ := LoadConfig()
-			if cfg != nil && cfg.ActiveProject == p.ID {
+			if cfg != nil && cfg.ActiveProject == id {
 				cfg.ActiveProject = ""
 				cfg.ProjectSlug = ""
 				_ = SaveConfig(cfg)
