@@ -190,6 +190,13 @@ func CallerProjectRole(ctx context.Context, developerPool, gatewayPool *pgxpool.
 	if claims == nil {
 		return "", nil
 	}
+	// Not a project id (e.g. a slug passed where the id belongs): no such
+	// project, not a database error. Only the hyphenated form: uuid.Parse
+	// also accepts urn:uuid: and braces, which the database cast refuses
+	// or other code compares as strings.
+	if _, err := uuid.Parse(projectID); err != nil || len(projectID) != 36 {
+		return "", nil
+	}
 	var role string
 	if developerPool != nil {
 		pa, err := IsProjectAccessible(ctx, developerPool, claims.Subject, projectID)
