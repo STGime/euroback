@@ -42,10 +42,8 @@ func TestNewProjectCheckout_Team(t *testing.T) {
 	fake, client := newFakeMollie(t)
 	creator := &fakeCreator{pool: pool}
 	svc := NewService(pool, client, Config{}, true).WithProjectCreator(creator)
-	var teamPrice *int
-	if err := pool.QueryRow(ctx, `SELECT price_cents FROM public.plan_limits WHERE plan = 'team'`).Scan(&teamPrice); err != nil || teamPrice == nil {
-		t.Skipf("team price not set in this database (%v)", err)
-	}
+	price := setTeamPrice(t, pool)
+	teamPrice := &price
 
 	u := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 	var owner string
@@ -101,8 +99,8 @@ func TestNewProjectCheckout_Team(t *testing.T) {
 		"status": "paid", "sequenceType": "first", "customerId": "cst_team", "mandateId": "mdt_team",
 		"description": "Eurobase team — Team Co (new project)",
 		"amount":      map[string]any{"value": amount["value"], "currency": "EUR"}, "createdAt": time.Now().UTC(),
-		"paidAt":      time.Now().UTC(),
-		"metadata":    map[string]any{"pending_project_id": res.PendingProjectID, "plan_code": "team", "owner_id": owner},
+		"paidAt":   time.Now().UTC(),
+		"metadata": map[string]any{"pending_project_id": res.PendingProjectID, "plan_code": "team", "owner_id": owner},
 	})
 	if err := svc.ProcessMollieWebhook(ctx, "tr_team"); err != nil {
 		t.Fatalf("webhook: %v", err)
@@ -178,5 +176,49 @@ func TestNewProjectActivation_AdoptOnlySamePlan(t *testing.T) {
 	}
 	if subs != 0 || len(creator.plans) != 0 {
 		t.Errorf("subscriptions = %d, project creator calls = %d, want none", subs, len(creator.plans))
+	}
+}
+
+// A payment whose amount isn't the plan's current price (the price changed
+// between checkout and payment) is refunded; no project, no subscription.
+func TestNewProjectActivation_RefundsWhenPriceChanged(t *testing.T) {
+	pool := handoverTestDB(t)
+	ctx := context.Background()
+	fake, client := newFakeMollie(t)
+	creator := &fakeCreator{pool: pool}
+	svc := NewService(pool, client, Config{}, true).WithProjectCreator(creator)
+
+	u := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	var owner, pendingID string
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO platform_users (email, mollie_customer_id) VALUES ($1, 'cst_price') RETURNING id`,
+		"price-"+u+"@eurobase.app").Scan(&owner); err != nil {
+		t.Skipf("seed: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO public.pending_projects (owner_id, name, slug, region, plan) VALUES ($1, 'Price', $2, 'fr-par', 'pro') RETURNING id`,
+		owner, "test-price-"+u).Scan(&pendingID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = pool.Exec(ctx, `DELETE FROM public.subscriptions WHERE project_id = ANY($1)`, creator.ids)
+		_, _ = pool.Exec(ctx, `DELETE FROM public.projects WHERE id = ANY($1)`, creator.ids)
+		_, _ = pool.Exec(ctx, `DELETE FROM public.pending_projects WHERE owner_id = $1`, owner)
+		_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE id = $1`, owner)
+	})
+	fake.setPayment("tr_price", map[string]any{
+		"status": "paid", "sequenceType": "first", "customerId": "cst_price", "mandateId": "mdt_price",
+		"amount": map[string]any{"value": "19.00", "currency": "EUR"}, "createdAt": time.Now().UTC(),
+		"metadata": map[string]any{"pending_project_id": pendingID, "plan_code": "pro", "owner_id": owner},
+	})
+	if err := svc.ProcessMollieWebhook(ctx, "tr_price"); err == nil {
+		t.Fatal("webhook accepted a payment that doesn't match the price, want an error")
+	}
+	if len(fake.refunded) != 1 || fake.refunded[0] != "tr_price" {
+		t.Errorf("refunds = %v, want tr_price", fake.refunded)
+	}
+	if len(creator.plans) != 0 {
+		t.Errorf("project creator calls = %v, want none", creator.plans)
 	}
 }

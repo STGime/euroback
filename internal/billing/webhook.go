@@ -578,6 +578,20 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 		s.refundOrphanedPayment(ctx, payment, "price_resolve_failed")
 		return fmt.Errorf("resolve price for %s: %w", planCode, err)
 	}
+	// The recurring amount and the invoice use this price, so it must be
+	// what the customer was charged at checkout. A price changed in
+	// between (plan_limits for dedicated plans) refunds rather than
+	// billing a different amount than the one agreed to.
+	if want := mollie.AmountFromCents(priceCents, "EUR"); payment.Amount.Value != want.Value || payment.Amount.Currency != want.Currency {
+		slog.Error("billing.webhook.price_changed_since_checkout_will_refund",
+			"pending_project_id", pendingID,
+			"mollie_payment_id", payment.ID,
+			"paid", payment.Amount.Value,
+			"current_price", want.Value,
+		)
+		s.refundOrphanedPayment(ctx, payment, "price_changed_since_checkout")
+		return fmt.Errorf("plan %s price changed since checkout — payment %s refunded", planCode, payment.ID)
+	}
 
 	// Find-or-create the project. This is the crash-retry
 	// idempotency fix (#407 review 🟡 #2). CreateProject owns

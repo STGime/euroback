@@ -7,6 +7,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestCheckPlanFitsProject(t *testing.T) {
@@ -20,7 +22,7 @@ func TestCheckPlanFitsProject(t *testing.T) {
 		{"team", "free", false, false},       // would set plan=team on the shared cluster
 		{"team", "pro", false, false},        // same, needs the upgrade copy
 		{"legal_team", "free", false, false}, //
-		{"team", "team", true, true},         // a Team project paying for itself (beta → paid)
+		{"team", "team", true, true},         // a Team project resubscribing after a cancel
 		{"legal_team", "team", true, false},  // plan change between dedicated plans
 		{"pro", "team", true, false},         // would set plan=pro on a dedicated project
 		{"pro", "team", false, false},        // Team project whose database failed to provision
@@ -46,9 +48,7 @@ func TestCreateCheckout_PlanMustFitProject(t *testing.T) {
 	ctx := context.Background()
 	fake, client := newFakeMollie(t)
 	svc := NewService(pool, client, Config{}, true)
-	if _, err := pool.Exec(ctx, `UPDATE public.plan_limits SET price_cents = 14900 WHERE plan = 'team' AND price_cents IS NULL`); err != nil {
-		t.Skipf("plan_limits: %v", err)
-	}
+	setTeamPrice(t, pool)
 
 	u := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 	var owner string
@@ -115,4 +115,25 @@ func TestCreateCheckout_PlanMustFitProject(t *testing.T) {
 	if _, err := svc.CreateCheckout(ctx, owner, team, "team"); err != nil {
 		t.Errorf("Team on its own Team project: %v", err)
 	}
+}
+
+// setTeamPrice gives Team a price for the test (a fresh database has
+// none) and puts the original back afterwards.
+func setTeamPrice(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	ctx := context.Background()
+	var orig *int
+	if err := pool.QueryRow(ctx, `SELECT price_cents FROM public.plan_limits WHERE plan = 'team'`).Scan(&orig); err != nil {
+		t.Skipf("plan_limits: %v", err)
+	}
+	if orig != nil {
+		return *orig
+	}
+	if _, err := pool.Exec(ctx, `UPDATE public.plan_limits SET price_cents = 14900 WHERE plan = 'team'`); err != nil {
+		t.Skipf("plan_limits: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `UPDATE public.plan_limits SET price_cents = NULL WHERE plan = 'team'`)
+	})
+	return 14900
 }
