@@ -40,6 +40,10 @@ type CancelResult struct {
 	Mode          CancelMode `json:"mode"`
 	EffectiveAt   time.Time  `json:"effective_at"`
 	RefundedCents int        `json:"refunded_cents,omitempty"`
+	// DataDeleteAfter is set when a dedicated-database project was
+	// suspended by the cancel: the date its data is deleted unless it is
+	// paid for again.
+	DataDeleteAfter *time.Time `json:"data_delete_after,omitempty"`
 }
 
 // CancelSubscription flips a subscription per the requested mode.
@@ -268,6 +272,12 @@ func (s *Service) CancelSubscription(ctx context.Context, userID, subscriptionID
 	); err != nil {
 		return nil, fmt.Errorf("flip project plan: %w", err)
 	}
+	// A dedicated-database project can't drop to Free: it is suspended
+	// and deleted after DedicatedRetention (dedicated_end.go).
+	deleteAfter, err := endDedicatedPlan(ctx, tx, projectID)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit immediate cancel: %w", err)
 	}
@@ -278,9 +288,10 @@ func (s *Service) CancelSubscription(ctx context.Context, userID, subscriptionID
 		"refunded_cents", refundCents,
 	)
 	return &CancelResult{
-		Mode:          CancelModeImmediate,
-		EffectiveAt:   time.Now().UTC(),
-		RefundedCents: refundCents,
+		Mode:            CancelModeImmediate,
+		EffectiveAt:     time.Now().UTC(),
+		RefundedCents:   refundCents,
+		DataDeleteAfter: deleteAfter,
 	}, nil
 }
 

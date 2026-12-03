@@ -466,6 +466,10 @@ func (s *Service) activateFromFirstPayment(ctx context.Context, payment *mollie.
 	); err != nil {
 		return fmt.Errorf("flip project plan: %w", err)
 	}
+	// Paid for again after its subscription ended: keep it.
+	if err := reactivateAfterPlanEnd(ctx, tx, projectID); err != nil {
+		return err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit activation: %w", err)

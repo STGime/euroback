@@ -435,6 +435,12 @@ func (s *DowngradeService) downgradeOne(ctx context.Context, c downgradeCandidat
 	// future SELECT that forgets to filter by plan. Empty Plan
 	// (candidate constructed without loading the field) is treated
 	// as a bug too — refuse fail-loud rather than fail-safe.
+	// A dedicated-database plan doesn't drop to Free: the project is
+	// suspended and deleted later (dedicated_end.go).
+	if isDedicatedPlan(c.Plan) {
+		s.endDedicatedOne(ctx, c, reason)
+		return
+	}
 	if c.Plan != "pro" {
 		slog.Error("billing: refusing to downgrade — candidate plan is not 'pro'",
 			"project_id", c.ProjectID,

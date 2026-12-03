@@ -175,19 +175,23 @@ func scanBetaProjects(rows interface {
 // mailOwner sends best-effort; reserved and suppressed addresses are
 // skipped like other platform mail.
 func (t *TeamBetaExpiry) mailOwner(ctx context.Context, p betaProject, subject, body string) {
-	if t.Mailer == nil || p.ownerEmail == "" || mailaddr.IsReserved(p.ownerEmail) ||
-		t.Mailer.SkipPlatformRecipient(ctx, p.ownerEmail) {
+	mailProjectOwner(ctx, t.Pool, t.Mailer, p, subject, body)
+}
+
+func mailProjectOwner(ctx context.Context, pool *pgxpool.Pool, mailer BetaMailer, p betaProject, subject, body string) {
+	if mailer == nil || p.ownerEmail == "" || mailaddr.IsReserved(p.ownerEmail) ||
+		mailer.SkipPlatformRecipient(ctx, p.ownerEmail) {
 		return
 	}
 	var suppressed bool
-	if err := t.Pool.QueryRow(ctx,
+	if err := pool.QueryRow(ctx,
 		`SELECT EXISTS (SELECT 1 FROM public.email_suppressions WHERE email = lower($1))`,
 		p.ownerEmail).Scan(&suppressed); err == nil && suppressed {
-		slog.Info("team beta: owner address suppressed, no mail", "project_id", p.id)
+		slog.Info("owner address suppressed, no mail", "project_id", p.id)
 		return
 	}
-	if err := t.Mailer.SendRaw(ctx, p.ownerEmail, subject, body); err != nil {
-		slog.Warn("team beta: mail failed", "project_id", p.id, "error", err)
+	if err := mailer.SendRaw(ctx, p.ownerEmail, subject, body); err != nil {
+		slog.Warn("owner mail failed", "project_id", p.id, "error", err)
 	}
 }
 
@@ -238,32 +242,7 @@ func renderTeamBetaMail(p betaProject, ended bool, consoleURL string) (subject, 
 			`<a href="mailto:contact@eurobase.app" style="color:#1d4ed8;">contact@eurobase.app</a>, and we'll reactivate the project.`
 	}
 
-	body = fmt.Sprintf(`<!DOCTYPE html>
-<html lang="en">
-<body style="margin:0;padding:0;background-color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-  <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="background-color:#f3f4f6;padding:24px 0;">
-    <tr><td align="center">
-      <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:12px;">
-        <tr><td style="background:#1d4ed8;padding:24px 32px;color:#fff;">
-          <p style="margin:0;font-size:20px;font-weight:700;">Eurobase</p>
-          <p style="margin:6px 0 0;font-size:14px;color:#bfdbfe;">%s</p>
-        </td></tr>
-        <tr><td style="padding:32px;color:#111827;">
-          <p style="margin:0 0 16px;font-size:16px;">Hi,</p>
-          <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#374151;">%s</p>
-          <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#374151;">%s</p>
-          <p style="margin:20px 0 6px;font-size:14px;color:#374151;">Thanks,<br><strong>Stefan</strong></p>
-        </td></tr>
-        <tr><td style="padding:20px 32px 28px;border-top:1px solid #e5e7eb;">
-          <p style="margin:0;font-size:12px;color:#9ca3af;">
-            Eurobase O&Uuml;, Ahtri 12, Tallinn 15551, Estonia &middot; <a href="https://www.eurobase.app" style="color:#6b7280;">eurobase.app</a>
-          </p>
-        </td></tr>
-      </table>
-    </td></tr>
-  </table>
-</body>
-</html>`, heading, what, next)
+	body = renderOwnerMail(heading, what, next)
 	return subject, body
 }
 
@@ -336,4 +315,45 @@ func teamBetaEndedFor(ctx context.Context, pool *pgxpool.Pool, ownerID string) (
 		                 WHERE owner_id = $1::uuid AND beta_expired_at IS NOT NULL)`,
 		ownerID).Scan(&ended)
 	return ended, err
+}
+
+// renderOwnerMail is the layout of the platform's notices to a project
+// owner; what and next are HTML (escape any user text).
+func renderOwnerMail(heading, what, next string) string {
+	return fmt.Sprintf(`<!DOCTYPE html>
+<html lang="en">
+<body style="margin:0;padding:0;background-color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+  <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="background-color:#f3f4f6;padding:24px 0;">
+    <tr><td align="center">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:12px;">
+        <tr><td style="background:#1d4ed8;padding:24px 32px;color:#fff;">
+          <p style="margin:0;font-size:20px;font-weight:700;">Eurobase</p>
+          <p style="margin:6px 0 0;font-size:14px;color:#bfdbfe;">%s</p>
+        </td></tr>
+        <tr><td style="padding:32px;color:#111827;">
+          <p style="margin:0 0 16px;font-size:16px;">Hi,</p>
+          <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#374151;">%s</p>
+          <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#374151;">%s</p>
+          <p style="margin:20px 0 6px;font-size:14px;color:#374151;">Thanks,<br><strong>Stefan</strong></p>
+        </td></tr>
+        <tr><td style="padding:20px 32px 28px;border-top:1px solid #e5e7eb;">
+          <p style="margin:0;font-size:12px;color:#9ca3af;">
+            Eurobase O&Uuml;, Ahtri 12, Tallinn 15551, Estonia &middot; <a href="https://www.eurobase.app" style="color:#6b7280;">eurobase.app</a>
+          </p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`, heading, what, next)
+}
+
+// mailSubjectName is a project name made safe for a mail header.
+func mailSubjectName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, name)
 }
