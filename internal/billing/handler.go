@@ -232,6 +232,8 @@ func HandleNewProjectCheckout(svc *Service) http.HandlerFunc {
 				writeJSONError(w, http.StatusServiceUnavailable, "billing_disabled", "billing is not enabled in this environment")
 			case errors.Is(err, ErrInvalidPlan):
 				writeJSONError(w, http.StatusBadRequest, "invalid_plan", err.Error())
+			case errors.Is(err, ErrTeamBetaRequired):
+				writeJSONError(w, http.StatusForbidden, "team_beta_required", "Team projects are available to accounts with Team beta access")
 			case errors.Is(err, ErrPlanNotPriced):
 				writeJSONError(w, http.StatusBadRequest, "plan_not_priced", "this plan is not available for direct checkout")
 			case errors.Is(err, ErrSlugTaken):

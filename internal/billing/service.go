@@ -542,7 +542,7 @@ type NewProjectCheckoutRequest struct {
 	Name   string
 	Slug   string
 	Region string
-	Plan   string // must be "pro" — Free and Team don't use this path
+	Plan   string // "pro" or "team" (beta accounts only, #1060)
 
 	// Owner-picker choice (issue #610). Mirrors CreateProjectRequest's
 	// three-state contract exactly:
@@ -606,14 +606,31 @@ type NewProjectCheckoutResult struct {
 //     checkout's URL) when the same owner has an unresolved pending
 //     row younger than pendingCheckoutCooldown
 //
-// Plan must be "pro". Free doesn't need billing; Team is closed-
-// beta and goes through the beta-grant flow in TenantService.CreateProject.
+// Plan must be "pro" or "team" (Team: accounts with beta access only,
+// #1060). Free doesn't need billing; free beta Team projects still go
+// through the beta-grant flow in TenantService.CreateProject.
 func (s *Service) NewProjectCheckout(ctx context.Context, userID string, req NewProjectCheckoutRequest) (*NewProjectCheckoutResult, error) {
 	if !s.enabled {
 		return nil, ErrBillingDisabled
 	}
-	if req.Plan != "pro" {
-		return nil, fmt.Errorf("%w: NewProjectCheckout only accepts 'pro' (got %q)", ErrInvalidPlan, req.Plan)
+	if req.Plan != "pro" && req.Plan != "team" {
+		return nil, fmt.Errorf("%w: NewProjectCheckout only accepts 'pro' or 'team' (got %q)", ErrInvalidPlan, req.Plan)
+	}
+	// Team checkout is open to accounts with Team beta access only,
+	// until the Team node change and encryption at create are live
+	// (#1060). Checked here, before any payment; the paid project then
+	// skips the beta gates when the webhook creates it.
+	if req.Plan == "team" {
+		var granted bool
+		if err := s.pool.QueryRow(ctx,
+			`SELECT COALESCE(team_beta_access, false) FROM public.platform_users WHERE id = $1::uuid`,
+			userID,
+		).Scan(&granted); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("billing: check team beta access: %w", err)
+		}
+		if !granted {
+			return nil, ErrTeamBetaRequired
+		}
 	}
 	if req.Name == "" || req.Slug == "" || req.Region == "" {
 		return nil, fmt.Errorf("%w: name, slug, and region are required", ErrInvalidPlan)
