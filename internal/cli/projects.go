@@ -113,7 +113,7 @@ func projectsCreateCmd() *cobra.Command {
 
 func projectsDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "delete <id>",
+		Use:   "delete <slug-or-id>",
 		Short: "Delete a project",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -129,14 +129,21 @@ func projectsDeleteCmd() *cobra.Command {
 				return err
 			}
 
-			_, err = client.Delete("/v1/tenants/" + args[0])
+			// Accept the slug as well as the id, like "switch"; the API
+			// takes the id.
+			p, err := findProject(client, args[0])
+			if err != nil {
+				return err
+			}
+
+			_, err = client.Delete("/v1/tenants/" + p.ID)
 			if err != nil {
 				return err
 			}
 
 			// Clear active project if it was deleted
 			cfg, _ := LoadConfig()
-			if cfg != nil && cfg.ActiveProject == args[0] {
+			if cfg != nil && cfg.ActiveProject == p.ID {
 				cfg.ActiveProject = ""
 				cfg.ProjectSlug = ""
 				_ = SaveConfig(cfg)
@@ -162,39 +169,49 @@ func SwitchCmd() *cobra.Command {
 				return err
 			}
 
-			target := args[0]
-
-			data, err := client.Get("/v1/tenants")
+			p, err := findProject(client, args[0])
 			if err != nil {
 				return err
 			}
-
-			var projects []struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
-				Slug string `json:"slug"`
+			cfg, err := LoadConfig()
+			if err != nil {
+				return err
 			}
-			if err := json.Unmarshal(data, &projects); err != nil {
-				return fmt.Errorf("parsing response: %w", err)
+			cfg.ActiveProject = p.ID
+			cfg.ProjectSlug = p.Slug
+			if err := SaveConfig(cfg); err != nil {
+				return err
 			}
-
-			for _, p := range projects {
-				if p.ID == target || p.Slug == target {
-					cfg, err := LoadConfig()
-					if err != nil {
-						return err
-					}
-					cfg.ActiveProject = p.ID
-					cfg.ProjectSlug = p.Slug
-					if err := SaveConfig(cfg); err != nil {
-						return err
-					}
-					PrintSuccess(fmt.Sprintf("Switched to project: %s (%s)", p.Name, p.Slug))
-					return nil
-				}
-			}
-
-			return fmt.Errorf("project %q not found", target)
+			PrintSuccess(fmt.Sprintf("Switched to project: %s (%s)", p.Name, p.Slug))
+			return nil
 		},
 	}
+}
+
+type projectRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+}
+
+// findProject looks a project up by id or slug among the caller's projects.
+func findProject(client *APIClient, target string) (projectRef, error) {
+	data, err := client.Get("/v1/tenants")
+	if err != nil {
+		return projectRef{}, err
+	}
+	var projects []projectRef
+	if err := json.Unmarshal(data, &projects); err != nil {
+		return projectRef{}, fmt.Errorf("parsing response: %w", err)
+	}
+	return matchProject(projects, target)
+}
+
+func matchProject(projects []projectRef, target string) (projectRef, error) {
+	for _, p := range projects {
+		if p.ID == target || p.Slug == target {
+			return p, nil
+		}
+	}
+	return projectRef{}, fmt.Errorf("project %q not found", target)
 }
