@@ -97,6 +97,20 @@ func NewClientFromConfig() (*APIClient, error) {
 	}, nil
 }
 
+// FunctionInvokeTimeout is the CLI's wait for an edge-function invocation:
+// above the gateway's 70 s for invocations (a paid-plan function may run
+// 60 s), where every other call keeps the 30 s client timeout.
+const FunctionInvokeTimeout = 80 * time.Second
+
+// WithTimeout returns a copy of the client with another request timeout.
+func (c *APIClient) WithTimeout(d time.Duration) *APIClient {
+	cp := *c
+	hc := *c.httpClient
+	hc.Timeout = d
+	cp.httpClient = &hc
+	return &cp
+}
+
 func (c *APIClient) do(method, path string, body interface{}) ([]byte, error) {
 	var reqBody io.Reader
 	if body != nil {

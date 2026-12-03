@@ -896,7 +896,9 @@ func main() {
 	sig := <-sigCh
 	slog.Info("received shutdown signal", "signal", sig.String())
 
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	// Long enough for an edge-function invocation in flight to finish
+	// (terminationGracePeriodSeconds in gateway.yaml stays above it).
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), gateway.FunctionInvokeTimeout+5*time.Second)
 	defer shutdownCancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {

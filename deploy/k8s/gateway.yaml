@@ -29,6 +29,10 @@ spec:
         prometheus.io/port: "9100"
         prometheus.io/path: "/metrics"
     spec:
+      # Above the gateway's shutdown wait (gateway.FunctionInvokeTimeout +
+      # 5 s), so an edge-function invocation in flight during a rollout
+      # can finish instead of having its connection closed.
+      terminationGracePeriodSeconds: 90
       containers:
         - name: gateway
           image: rg.fr-par.scw.cloud/eurobase-app/gateway:latest
