@@ -45,6 +45,22 @@ Change single keys with `kubectl patch`.
 **Reinstalling or upgrading ingress-nginx (Helm values, a new Service) must
 keep both settings.**
 
+The controller ConfigMap holds three keys in production; check after any
+change to it that all three are still there:
+
+```sh
+kubectl -n ingress-nginx get cm ingress-nginx-controller \
+  -o go-template='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'
+# log-format-upstream
+# proxy-set-headers
+# use-proxy-protocol
+```
+
+`log-format-upstream` keeps query strings out of the access log (keys and
+tokens can travel as `?apikey=` / `?token=`); its value is the one in
+`deploy/k8s/nginx-ingress-config.yaml`. Restore it with a single-key patch
+of that value if it's missing.
+
 With the annotation on every port, the Service's `status.loadBalancer.ingress[].ipMode`
 is `Proxy`: traffic from inside the cluster to our public addresses
 (cert-manager's HTTP-01 self-check, pods calling `*.eurobase.app`) goes out
