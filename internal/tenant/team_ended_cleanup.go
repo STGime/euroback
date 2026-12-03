@@ -29,14 +29,18 @@ import (
 // TeamEndedReminderBefore is when the owner is told the deletion is near.
 const TeamEndedReminderBefore = 7 * 24 * time.Hour
 
-// teamEndedDueSQL selects the projects the job may act on. $1 is the
-// cut-off for data_delete_after.
+// teamEndedDueSQL selects the projects the job may act on: suspended by
+// billing (never by an admin or the beta window), still on a dedicated
+// plan, not comped, nothing paid or being paid. 'deleting' is a project
+// this job claimed whose delete failed (retried). $1 is the cut-off for
+// data_delete_after.
 const teamEndedDueSQL = `
 	  FROM public.projects p
 	  JOIN public.platform_users u ON u.id = p.owner_id
 	 WHERE p.data_delete_after IS NOT NULL
 	   AND p.data_delete_after <= $1
-	   AND p.status = 'suspended'
+	   AND p.billing_suspended_at IS NOT NULL
+	   AND p.status IN ('suspended', 'deleting')
 	   AND p.plan IN ('team', 'legal_team')
 	   AND (p.comped_until IS NULL OR p.comped_until < now())
 	   AND NOT EXISTS (
@@ -82,16 +86,20 @@ func (t *TeamEndedCleanup) RunOnce(ctx context.Context) {
 }
 
 func (t *TeamEndedCleanup) remind(ctx context.Context) {
-	// Claimed in the UPDATE, so two workers never mail twice.
+	// Claimed in the UPDATE, so two workers never mail twice. Every
+	// deletion is preceded by a reminder at least TeamEndedReminderBefore
+	// ahead: a date already closer (the job was down, a comp lapsed) is
+	// moved out to that.
 	rows, err := t.Pool.Query(ctx, `
 		UPDATE public.projects q
-		   SET deletion_reminded_at = now()
-		  FROM (SELECT p.id, p.name, p.slug, u.email, p.data_delete_after`+teamEndedDueSQL+`
-		           AND p.deletion_reminded_at IS NULL
-		           AND p.data_delete_after > now()) d
+		   SET deletion_reminded_at = now(),
+		       data_delete_after = GREATEST(q.data_delete_after, now() + make_interval(secs => $2))
+		  FROM (SELECT p.id, p.name, p.slug, u.email`+teamEndedDueSQL+`
+		           AND p.status = 'suspended'
+		           AND p.deletion_reminded_at IS NULL) d
 		 WHERE q.id = d.id
-		RETURNING d.id, d.name, d.slug, d.email, d.data_delete_after`,
-		time.Now().Add(TeamEndedReminderBefore))
+		RETURNING d.id, d.name, d.slug, d.email, q.data_delete_after`,
+		time.Now().Add(TeamEndedReminderBefore), TeamEndedReminderBefore.Seconds())
 	if err != nil {
 		slog.Error("team ended: reminder query failed", "error", err)
 		return
@@ -114,6 +122,7 @@ func (t *TeamEndedCleanup) deleteDue(ctx context.Context) {
 	}
 	rows, err := t.Pool.Query(ctx,
 		`SELECT p.id, p.name, p.slug, u.email, p.data_delete_after`+teamEndedDueSQL+`
+		    AND p.deletion_reminded_at IS NOT NULL
 		 ORDER BY p.data_delete_after LIMIT 20`, time.Now())
 	if err != nil {
 		slog.Error("team ended: due query failed", "error", err)
@@ -125,28 +134,58 @@ func (t *TeamEndedCleanup) deleteDue(ctx context.Context) {
 		return
 	}
 	for _, p := range list {
-		// Checked again right before: a payment may have arrived since
-		// the list was read.
-		var still bool
-		if err := t.Pool.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1`+teamEndedDueSQL+` AND p.id = $2)`,
-			time.Now(), p.id).Scan(&still); err != nil || !still {
+		claimed, err := t.claim(ctx, p.id)
+		if err != nil {
+			slog.Error("team ended: claim failed", "project_id", p.id, "error", err)
 			continue
 		}
-		if err := t.Delete(ctx, p.id); err != nil {
-			slog.Error("team ended: project delete failed", "project_id", p.id, "error", err)
-			continue
+		if !claimed {
+			continue // paid for, comped or reactivated since the list was read
 		}
+		// Before the delete: the audit row references the project.
 		if t.Audit != nil {
 			t.Audit.Log(ctx, p.id, "", "system", audit.ActionProjectDeleted,
 				audit.WithTarget("project", p.id),
 				audit.WithMetadata(map[string]interface{}{"slug": p.slug, "reason": "subscription ended, retention over"}))
+		}
+		if err := t.Delete(ctx, p.id); err != nil {
+			slog.Error("team ended: project delete failed, retried next pass", "project_id", p.id, "error", err)
+			continue
 		}
 		subject, body := renderTeamEndedMail(p, true)
 		mailProjectOwner(ctx, t.Pool, t.Mailer, p, subject, body)
 		t.alertOps(p)
 		slog.Warn("team ended: project deleted after retention", "project_id", p.id, "slug", p.slug)
 	}
+}
+
+// claim moves a due project to 'deleting' under its row lock, after
+// checking again that it is still due. Checkout takes the same lock when it
+// opens a subscription (billing.CreateCheckout), so either the checkout's
+// row exists and the project is no longer due, or the project is
+// 'deleting' and checkout refuses it: a payment can't land on a project
+// that is being deleted.
+func (t *TeamEndedCleanup) claim(ctx context.Context, projectID string) (bool, error) {
+	tx, err := t.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM public.projects WHERE id = $1 FOR UPDATE`, projectID); err != nil {
+		return false, err
+	}
+	// A separate statement after the lock: it sees what committed while
+	// this transaction waited for it.
+	var due bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1`+teamEndedDueSQL+` AND p.deletion_reminded_at IS NOT NULL AND p.id = $2)`,
+		time.Now(), projectID).Scan(&due); err != nil || !due {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE public.projects SET status = 'deleting' WHERE id = $1`, projectID); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }
 
 // alertOps pings ops: project slug and id only, no personal data.

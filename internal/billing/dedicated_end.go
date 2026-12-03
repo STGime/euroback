@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eurobase/euroback/internal/audit"
 	"github.com/eurobase/euroback/internal/billing/mollie"
 	"github.com/jackc/pgx/v5"
 )
@@ -27,17 +28,21 @@ import (
 // after its subscription ended.
 const DedicatedRetention = 30 * 24 * time.Hour
 
+// isDedicatedPlan: plans whose project has its own database. An explicit
+// list, not the priced-plan list: a priced plan on the shared cluster
+// drops to Free like Pro.
 func isDedicatedPlan(plan string) bool {
-	_, ok := dbPricedPlans[plan]
-	return ok
+	return plan == "team" || plan == "legal_team"
 }
 
 // endDedicatedPlan suspends a dedicated-plan project whose subscription
 // has just ended and schedules its deletion, inside the caller's
 // transaction (after the subscription row was closed in it). Returns the
 // deletion date, or nil when nothing changed: not a dedicated plan, comped,
-// another live subscription, or a status other than active / suspended.
-// Idempotent: a second call keeps the first end and deletion dates.
+// another live subscription, or not active. A project suspended for
+// another reason (admin, Team beta window) is left to an admin: it is not
+// scheduled for deletion. Idempotent: a second call on a project billing
+// suspended keeps the first dates.
 func endDedicatedPlan(ctx context.Context, tx pgx.Tx, projectID string) (*time.Time, error) {
 	var deleteAfter time.Time
 	err := tx.QueryRow(ctx,
@@ -48,12 +53,14 @@ func endDedicatedPlan(ctx context.Context, tx pgx.Tx, projectID string) (*time.T
 		        data_delete_after     = COALESCE(data_delete_after, now() + make_interval(secs => $2))
 		  WHERE id = $1
 		    AND plan IN ('team', 'legal_team')
-		    AND status IN ('active', 'suspended')
+		    AND (status = 'active' OR (status = 'suspended' AND billing_suspended_at IS NOT NULL))
 		    AND (comped_until IS NULL OR comped_until < now())
 		    AND NOT EXISTS (
 		         SELECT 1 FROM public.subscriptions s
 		          WHERE s.project_id = $1
-		            AND s.status IN ('active', 'past_due', 'scheduled', 'beta_grant'))
+		            AND (s.status IN ('active', 'past_due', 'beta_grant')
+		                 -- an unconfirmed scheduled checkout doesn't keep it
+		                 OR (s.status = 'scheduled' AND s.mollie_subscription_id IS NOT NULL)))
 		 RETURNING data_delete_after`,
 		projectID, DedicatedRetention.Seconds(),
 	).Scan(&deleteAfter)
@@ -87,12 +94,28 @@ func reactivateAfterPlanEnd(ctx context.Context, tx pgx.Tx, projectID string) er
 	return nil
 }
 
+// endedSubscriptionSQL matches a subscription still in the state it was
+// selected in ($2): past_due, or active with a cancel at period end.
+const endedSubscriptionSQL = `status = $2 AND (status <> 'active' OR canceled_at IS NOT NULL)`
+
 // endDedicatedOne is downgradeOne for a dedicated-database plan: stop the
 // Mollie subscription, close ours, suspend the project and schedule its
 // deletion, then tell the owner.
 func (s *DowngradeService) endDedicatedOne(ctx context.Context, c downgradeCandidate, reason string) {
-	if c.SubscriptionID == nil {
+	if c.SubscriptionID == nil || c.SubStatus == "" {
 		slog.Error("billing: dedicated-plan candidate without a subscription", "project_id", c.ProjectID, "reason", reason)
+		return
+	}
+	// The subscription must still be in the state it was selected in: a
+	// renewal that went through meanwhile (past_due → active) must not
+	// be ended, here a paid project would be deleted later.
+	var still bool
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM public.subscriptions WHERE id = $1 AND `+endedSubscriptionSQL+`)`,
+		*c.SubscriptionID, c.SubStatus).Scan(&still); err != nil || !still {
+		if err != nil {
+			slog.Error("billing: dedicated-plan recheck failed", "project_id", c.ProjectID, "error", err)
+		}
 		return
 	}
 	if c.MollieSubscriptionID != nil && c.MollieCustomerID != nil &&
@@ -112,8 +135,8 @@ func (s *DowngradeService) endDedicatedOne(ctx context.Context, c downgradeCandi
 	tag, err := tx.Exec(ctx,
 		`UPDATE public.subscriptions
 		    SET status = 'expired', canceled_at = COALESCE(canceled_at, now())
-		  WHERE id = $1 AND status IN ('active', 'past_due', 'incomplete')`,
-		*c.SubscriptionID)
+		  WHERE id = $1 AND `+endedSubscriptionSQL,
+		*c.SubscriptionID, c.SubStatus)
 	if err != nil {
 		slog.Error("billing: end dedicated plan subscription update failed", "project_id", c.ProjectID, "error", err)
 		return
@@ -139,6 +162,11 @@ func (s *DowngradeService) endDedicatedOne(ctx context.Context, c downgradeCandi
 	}
 	slog.Warn("billing: dedicated-plan subscription ended, project suspended",
 		"project_id", c.ProjectID, "plan", c.Plan, "reason", reason, "data_delete_after", *deleteAfter)
+	// Before the mail: the audit log is the record of the suspension.
+	audit.NewService(s.pool).Log(ctx, c.ProjectID, "", "system", audit.ActionProjectSuspended,
+		audit.WithTarget("project", c.ProjectID),
+		audit.WithMetadata(map[string]interface{}{
+			"reason": "subscription ended (" + reason + ")", "data_delete_after": deleteAfter.UTC().Format(time.RFC3339)}))
 	s.sendDedicatedEndedMail(ctx, c, reason, *deleteAfter)
 }
 
@@ -166,10 +194,10 @@ func (s *DowngradeService) sendDedicatedEndedMail(ctx context.Context, c downgra
       Your project <strong>%s</strong> is suspended &mdash; %s. Its API, functions and scheduled jobs no longer answer.
     </p>
     <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#374151;">
-      Your data is kept until <strong>%s</strong>. Until then the project's database stays reachable on its connection URL, so you can copy your data (for example with <code>pg_dump</code>). After that date the project, its database and its storage are deleted.
+      Your data is kept until <strong>%s</strong>. After that date the project, its database and its storage are deleted. Until then the project's database stays running: if you have its connection URL, you can copy your data directly (for example with <code>pg_dump</code>).
     </p>
     <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#374151;">
-      To keep the project, subscribe again on <a href="https://console.eurobase.app/p/%s/billing" style="color:#1d4ed8;">the project's billing page</a> before that date, or write to <a href="mailto:contact@eurobase.app" style="color:#1d4ed8;">contact@eurobase.app</a>.
+      To keep the project, or if you need help getting your data, write to <a href="mailto:contact@eurobase.app" style="color:#1d4ed8;">contact@eurobase.app</a> before that date (project id <code>%s</code>).
     </p>
     <p style="margin:20px 0 6px;font-size:14px;color:#374151;">Thanks,<br><strong>Stefan</strong></p>
     <p style="margin:24px 0 0;font-size:12px;color:#9ca3af;">Eurobase O&Uuml;, Ahtri 12, Tallinn 15551, Estonia</p>

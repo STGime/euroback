@@ -97,7 +97,14 @@ func setProjectStatus(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool
 	}
 	var slug string
 	err := pool.QueryRow(r.Context(),
-		`UPDATE public.projects SET status = $3
+		`UPDATE public.projects SET status = $3,
+		        -- an admin's decision replaces billing's: unsuspending
+		        -- cancels the deletion scheduled after a subscription ended
+		        -- (000172), and a later suspension is the admin's own
+		        billing_suspended_at  = CASE WHEN $3 = 'active' THEN NULL ELSE billing_suspended_at END,
+		        subscription_ended_at = CASE WHEN $3 = 'active' THEN NULL ELSE subscription_ended_at END,
+		        data_delete_after     = CASE WHEN $3 = 'active' THEN NULL ELSE data_delete_after END,
+		        deletion_reminded_at  = CASE WHEN $3 = 'active' THEN NULL ELSE deletion_reminded_at END
 		  WHERE id = $1::uuid AND status = $2
 		 RETURNING slug`, projectID, from, to).Scan(&slug)
 	if errors.Is(err, pgx.ErrNoRows) {

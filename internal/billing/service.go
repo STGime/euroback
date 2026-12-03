@@ -454,7 +454,10 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 		  WHERE EXISTS (SELECT 1 FROM public.projects
 		                 WHERE id = $1 AND owner_id = $5::uuid
 		                   AND (status = 'active'
-		                        OR (status = 'suspended' AND billing_suspended_at IS NOT NULL)))
+		                        OR (status = 'suspended' AND billing_suspended_at IS NOT NULL))
+		                 -- serialises with the ended-project cleanup's claim
+		                 -- (tenant.TeamEndedCleanup), which locks the row
+		                 FOR SHARE)
 		 RETURNING id`,
 		projectID, customerID, planCode, price, userID,
 	).Scan(&subscriptionID)

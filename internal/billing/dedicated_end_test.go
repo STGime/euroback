@@ -144,9 +144,9 @@ func TestDowngradeSweep_EndsTeamSubscription(t *testing.T) {
 	}
 }
 
-// endDedicatedPlan leaves a comped project alone, and one that has
-// another live subscription; a project suspended for another reason gets
-// the deletion date but isn't marked as suspended by billing.
+// endDedicatedPlan leaves alone a comped project, one with a confirmed
+// successor subscription, and one suspended for another reason; an
+// unconfirmed scheduled checkout doesn't count.
 func TestEndDedicatedPlan_Guards(t *testing.T) {
 	pool := handoverTestDB(t)
 	ctx := context.Background()
@@ -182,8 +182,8 @@ func TestEndDedicatedPlan_Guards(t *testing.T) {
 
 	other := seedDedicatedEnd(t, pool, "team", "active", true)
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO public.subscriptions (project_id, mollie_customer_id, plan, price_cents, currency, billing_interval, status, starts_at)
-		 VALUES ($1, 'cst_end', 'team', 14900, 'EUR', '1 month', 'scheduled', now() + interval '1 day')`, other.project); err != nil {
+		`INSERT INTO public.subscriptions (project_id, mollie_customer_id, mollie_subscription_id, plan, price_cents, currency, billing_interval, status, starts_at)
+		 VALUES ($1, 'cst_end', 'sub_next', 'team', 14900, 'EUR', '1 month', 'scheduled', now() + interval '1 day')`, other.project); err != nil {
 		t.Fatal(err)
 	}
 	if d := end(other.project); d != nil {
@@ -194,11 +194,20 @@ func TestEndDedicatedPlan_Guards(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE public.projects SET status = 'suspended' WHERE id = $1`, adminSuspended.project); err != nil {
 		t.Fatal(err)
 	}
-	if d := end(adminSuspended.project); d == nil {
-		t.Fatal("suspended project got no deletion date")
+	if d := end(adminSuspended.project); d != nil {
+		t.Error("a project suspended for another reason was scheduled for deletion")
 	}
-	if s := readEndState(t, pool, adminSuspended); s.billingSuspended {
-		t.Errorf("a suspension billing didn't make is marked as billing's")
+
+	// An unconfirmed scheduled checkout (no Mollie subscription) doesn't
+	// keep the project.
+	abandoned := seedDedicatedEnd(t, pool, "team", "active", true)
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO public.subscriptions (project_id, mollie_customer_id, plan, price_cents, currency, billing_interval, status, starts_at)
+		 VALUES ($1, 'cst_end', 'team', 14900, 'EUR', '1 month', 'scheduled', now() + interval '1 day')`, abandoned.project); err != nil {
+		t.Fatal(err)
+	}
+	if d := end(abandoned.project); d == nil {
+		t.Error("an unconfirmed scheduled checkout kept the project from ending")
 	}
 
 	// Paying again: billing's suspension is lifted, another one stays;
@@ -207,7 +216,7 @@ func TestEndDedicatedPlan_Guards(t *testing.T) {
 	if d := end(billing.project); d == nil {
 		t.Fatal("no deletion date")
 	}
-	for _, fx := range []endFixture{billing, adminSuspended} {
+	for _, fx := range []endFixture{billing, adminSuspended} { // adminSuspended: no dates, a payment changes nothing
 		tx, err := pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -222,8 +231,8 @@ func TestEndDedicatedPlan_Guards(t *testing.T) {
 	if s := readEndState(t, pool, billing); s.status != "active" || s.deleteAfter != nil {
 		t.Errorf("after paying again = %+v, want active, no deletion date", s)
 	}
-	if s := readEndState(t, pool, adminSuspended); s.status != "suspended" || s.deleteAfter != nil {
-		t.Errorf("admin-suspended after paying again = %+v, want still suspended, no deletion date", s)
+	if s := readEndState(t, pool, adminSuspended); s.status != "suspended" {
+		t.Errorf("admin-suspended after reactivation = %+v, want still suspended", s)
 	}
 }
 
@@ -300,3 +309,30 @@ func TestResubscribe_ReactivatesEndedTeamProject(t *testing.T) {
 		t.Errorf("after paying again: status %s, deletion %v; want active, none", status, deleteAfter)
 	}
 }
+
+// A renewal that went through after the sweep selected a past-due
+// subscription: the subscription is left running and the project active.
+func TestEndDedicatedOne_RenewedMeanwhile(t *testing.T) {
+	pool := handoverTestDB(t)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `SELECT data_delete_after FROM public.projects LIMIT 0`); err != nil {
+		t.Skipf("migration 000172 not applied: %v", err)
+	}
+	fake, client := newFakeMollie(t)
+	fx := seedDedicatedEnd(t, pool, "team", "active", false) // already paid again
+	svc := NewDowngradeService(pool, client, &allMail{}, "")
+	sub := fx.sub
+	svc.endDedicatedOne(ctx, downgradeCandidate{
+		ProjectID: fx.project, ProjectName: "End Co", Plan: "team",
+		SubscriptionID: &sub, SubStatus: "past_due",
+		MollieSubscriptionID: strPtr("sub_live"), MollieCustomerID: strPtr("cst_end"),
+	}, "past_due_grace_elapsed")
+	if s := readEndState(t, pool, fx); s.subStatus != "active" || s.status != "active" || s.deleteAfter != nil {
+		t.Errorf("after a stale candidate = %+v, want untouched", s)
+	}
+	if len(fake.canceledSubs) != 0 {
+		t.Errorf("mollie subscription cancelled for a renewed subscription: %v", fake.canceledSubs)
+	}
+}
+
+func strPtr(s string) *string { return &s }

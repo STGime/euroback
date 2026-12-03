@@ -290,6 +290,9 @@ type downgradeCandidate struct {
 	// stuck on Free with orphaned billing state.
 	Plan                   string
 	SubscriptionID         *string // nil for legacy-Pro (no sub)
+	// SubStatus is the subscription's status when selected ("past_due",
+	// or "active" for an end-of-period cancel); empty for legacy-Pro.
+	SubStatus              string
 	MollieSubscriptionID   *string
 	MollieCustomerID       *string
 }
@@ -323,6 +326,7 @@ func (s *DowngradeService) findPastDueGraceElapsed(ctx context.Context) ([]downg
 			return nil, err
 		}
 		c.SubscriptionID = &subID
+		c.SubStatus = "past_due"
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -366,6 +370,7 @@ func (s *DowngradeService) findEndOfPeriodElapsed(ctx context.Context) ([]downgr
 			return nil, err
 		}
 		c.SubscriptionID = &subID
+		c.SubStatus = "active"
 		out = append(out, c)
 	}
 	return out, rows.Err()

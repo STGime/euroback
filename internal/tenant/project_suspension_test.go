@@ -96,8 +96,23 @@ func TestAdminSuspendProject_DB(t *testing.T) {
 			t.Fatalf("malformed id: %d, want 404", rec.Code)
 		}
 	}
+	// As if billing had suspended it after its subscription ended
+	// (000172): an admin unsuspend cancels that deletion.
+	if _, err := pool.Exec(ctx,
+		`UPDATE projects SET billing_suspended_at = now(), subscription_ended_at = now(),
+		        data_delete_after = now() + interval '30 days', deletion_reminded_at = now() WHERE id = $1`,
+		project.ID); err != nil {
+		t.Skipf("migration 000172 not applied: %v", err)
+	}
 	if c := call(AdminUnsuspendProject(pool)); c != http.StatusOK {
 		t.Fatalf("unsuspend: %d", c)
+	}
+	var left bool
+	if err := pool.QueryRow(ctx,
+		`SELECT billing_suspended_at IS NOT NULL OR subscription_ended_at IS NOT NULL
+		     OR data_delete_after IS NOT NULL OR deletion_reminded_at IS NOT NULL
+		   FROM projects WHERE id = $1`, project.ID).Scan(&left); err != nil || left {
+		t.Fatalf("unsuspend left billing's end dates (%v)", err)
 	}
 	if c := call(AdminUnsuspendProject(pool)); c != http.StatusConflict {
 		t.Fatalf("unsuspend an active project: %d, want 409", c)
