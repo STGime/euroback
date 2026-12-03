@@ -110,7 +110,7 @@ Deno.test("the full tenantFuncRole → quoteIdent pipeline produces safe SQL fra
   const schema = "tenant_b24e9fa8_463f_452d_be4e_ee5127c3e8f7";
   const role = tenantFuncRole(schema);
   const setRoleSQL = `SET LOCAL ROLE ${quoteIdent(role)}`;
-  const setPathSQL = `SET LOCAL search_path TO ${quoteIdent(schema)}`;
+  const setPathSQL = `SET LOCAL search_path TO ${quoteIdent(schema)}, ext_pgcrypto`;
 
   // The two SQL statements should be parseable plain SQL with no
   // embedded statement-terminator or string-escape artefacts. We just
@@ -121,7 +121,7 @@ Deno.test("the full tenantFuncRole → quoteIdent pipeline produces safe SQL fra
   );
   assertEquals(
     setPathSQL,
-    `SET LOCAL search_path TO "tenant_b24e9fa8_463f_452d_be4e_ee5127c3e8f7"`,
+    `SET LOCAL search_path TO "tenant_b24e9fa8_463f_452d_be4e_ee5127c3e8f7", ext_pgcrypto`,
   );
 });
 

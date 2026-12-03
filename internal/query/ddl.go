@@ -42,7 +42,7 @@ func runDDL(ctx context.Context, pool *pgxpool.Pool, schemaName string, fn func(
 	// Not for dedicated (Team) traffic — that keeps the owner pool.
 	if ddl := DDLLoginFromContext(ctx); ddl != nil && DeveloperRoleFromContext(ctx) && !routed {
 		setup := func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL search_path TO %s, public", quoteIdent(schemaName))); err != nil {
+			if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+TenantSearchPath(schemaName, true)); err != nil {
 				return fmt.Errorf("set search_path: %w", err)
 			}
 			return applyRLSContextTx(ctx, tx)
@@ -1297,7 +1297,7 @@ func CreateFunction(ctx context.Context, pool *pgxpool.Pool, schemaName string, 
 	// in the function body (e.g. "SELECT * FROM categories") resolve
 	// correctly. Use a transaction so the search_path resets automatically.
 	return runDDL(ctx, pool, schemaName, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL search_path TO %s, public", quoteIdent(schemaName))); err != nil {
+		if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+TenantSearchPath(schemaName, true)); err != nil {
 			return fmt.Errorf("set search_path: %w", err)
 		}
 		if _, err := tx.Exec(ctx, createSQL); err != nil {
@@ -1605,7 +1605,7 @@ func ApplyPolicyPreset(ctx context.Context, pool *pgxpool.Pool, schemaName, tabl
 	if err := runDDL(ctx, pool, schemaName, func(tx pgx.Tx) error {
 		// Tenant-local search_path so auth_uid() / auth_role() resolve in
 		// the tenant schema. SET LOCAL auto-resets on commit.
-		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL search_path TO %s, public", quoteIdent(schemaName))); err != nil {
+		if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+TenantSearchPath(schemaName, true)); err != nil {
 			return fmt.Errorf("set search_path: %w", err)
 		}
 		for _, p := range existing {
@@ -1659,7 +1659,7 @@ func CreateCustomPolicy(ctx context.Context, pool *pgxpool.Pool, schemaName, tab
 
 	if err := runDDL(ctx, pool, schemaName, func(tx pgx.Tx) error {
 		// Tenant-local search_path so auth_uid() / auth_role() resolve.
-		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL search_path TO %s, public", quoteIdent(schemaName))); err != nil {
+		if _, err := tx.Exec(ctx, "SET LOCAL search_path TO "+TenantSearchPath(schemaName, true)); err != nil {
 			return fmt.Errorf("set search_path: %w", err)
 		}
 		if _, err := tx.Exec(ctx, sql); err != nil {
