@@ -392,7 +392,7 @@ func efInvokeCmd() *cobra.Command {
 				}
 			}
 
-			data, err := client.Post("/platform/projects/"+cfg.ActiveProject+"/functions/"+args[0]+"/test", body)
+			data, err := client.WithTimeout(FunctionInvokeTimeout).Post("/platform/projects/"+cfg.ActiveProject+"/functions/"+args[0]+"/test", body)
 			if err != nil {
 				return err
 			}

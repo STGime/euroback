@@ -100,7 +100,8 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 	r.Use(middleware.RequestID)
 	r.Use(SecurityHeadersMiddleware)
 	r.Use(middleware.Recoverer)
-	r.Use(middleware.Timeout(30 * time.Second))
+	// 30 s per request; edge-function invocations get FunctionInvokeTimeout.
+	r.Use(requestTimeout)
 	// Project events (#845): handlers that write hand committed changes
 	// to the project's webhooks and function triggers through the
 	// request context. nil = events off.

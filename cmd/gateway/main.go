@@ -874,7 +874,10 @@ func main() {
 		Addr:         ":" + port,
 		Handler:      r,
 		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 30 * time.Second,
+		// Above gateway.FunctionInvokeTimeout (70 s) so an edge-function
+		// invocation's answer is written; other requests end at the
+		// router's 30 s timeout (gateway.RequestTimeout).
+		WriteTimeout: gateway.FunctionInvokeTimeout + 5*time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
 
@@ -893,7 +896,9 @@ func main() {
 	sig := <-sigCh
 	slog.Info("received shutdown signal", "signal", sig.String())
 
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	// Long enough for an edge-function invocation in flight to finish
+	// (terminationGracePeriodSeconds in gateway.yaml stays above it).
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), gateway.FunctionInvokeTimeout+5*time.Second)
 	defer shutdownCancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {

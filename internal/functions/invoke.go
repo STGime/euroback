@@ -107,7 +107,7 @@ func forwardableQuery(rawQuery string) string {
 }
 
 // runnerTimeout is slightly above the longest a function may run.
-const runnerTimeout = 65 * time.Second
+const runnerTimeout = 68 * time.Second
 
 // NewRunnerClient returns the HTTP client for calls to the functions
 // runner. It never follows a redirect: a 3xx the runner answers with is
