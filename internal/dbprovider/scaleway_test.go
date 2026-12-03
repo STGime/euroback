@@ -145,8 +145,7 @@ func TestScaleway_ProvisionHappyPath(t *testing.T) {
 // migration 000085), otherwise a customer inside their plan quota
 // hits Postgres disk-full while the console still shows headroom.
 //
-// This test asserts the SizeSmall entry (Team-tier default per
-// workers/provision_team_db.go) stays at 50 GB or larger. If a
+// This test asserts the DefaultTeamSize entry stays at 50 GB or larger. If a
 // future refactor lowers it, the test fails with a message pointing
 // at the plan_limits mismatch so the regression is caught at CI, not
 // after a customer support ticket.
@@ -159,12 +158,37 @@ func TestScaleway_ProvisionHappyPath(t *testing.T) {
 func TestScaleway_VolumeSizeMeetsTeamPlanQuota(t *testing.T) {
 	t.Parallel()
 	const minStartingGB = 50 // must match or exceed the sizing decision in workers/provision_team_db.go
-	got := scalewayVolumeSizeGB[SizeSmall]
+	got := scalewayVolumeSizeGB[DefaultTeamSize]
 	if got < minStartingGB {
-		t.Fatalf("scalewayVolumeSizeGB[SizeSmall] = %d GB, want ≥ %d GB — "+
+		t.Fatalf("scalewayVolumeSizeGB[DefaultTeamSize] = %d GB, want ≥ %d GB — "+
 			"Team plan_limits.db_size_mb is 100 GB (migration 000085); a smaller starter volume "+
 			"lets a customer hit disk-full inside their plan quota. See eurobase#56 review.",
 			got, minStartingGB)
+	}
+}
+
+// TestScaleway_TeamDefaultNode pins what a new Team project is created on:
+// the production node the pricing page promises (2 vCPU / 4 GB), not
+// Scaleway's development tier (#1055).
+func TestScaleway_TeamDefaultNode(t *testing.T) {
+	var body map[string]any
+	p := newFakeScaleway(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"inst-1","status":"provisioning","endpoints":[]}`))
+	})
+	if _, err := p.Provision(context.Background(), ProvisionOpts{
+		ProjectID: "p", Slug: "s", Size: DefaultTeamSize,
+	}); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if body["node_type"] != "db-play2-nano" {
+		t.Errorf("node_type = %v, want db-play2-nano", body["node_type"])
+	}
+	if body["volume_size"] != float64(50_000_000_000) {
+		t.Errorf("volume_size = %v, want 50 GB", body["volume_size"])
 	}
 }
 

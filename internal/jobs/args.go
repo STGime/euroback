@@ -85,7 +85,7 @@ type ProvisionTeamDatabaseArgs struct {
 	Slug      string `json:"slug"`
 	Provider  string `json:"provider"` // "scaleway" today; EU-only allow-list
 	Region    string `json:"region"`   // "fr-par" today
-	Size      string `json:"size"`     // "small" | "medium" | "large"
+	Size      string `json:"size"`     // "small" | "standard" | "medium" | "large"
 }
 
 func (ProvisionTeamDatabaseArgs) Kind() string { return "provision_team_database" }

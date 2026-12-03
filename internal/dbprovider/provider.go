@@ -99,8 +99,8 @@ type ProvisionOpts struct {
 	// Slug is the project slug — human-readable component of the
 	// provider-side instance name.
 	Slug string
-	// Size is a coarse hint: SizeSmall (dev), SizeMedium (default),
-	// SizeLarge. Providers map this to their own SKU catalogue.
+	// Size is a coarse hint: SizeSmall (dev), SizeStandard (Team),
+	// SizeMedium, SizeLarge. Providers map this to their own SKU catalogue.
 	Size Size
 	// IdempotencyKey, when non-empty, is sent to the provider so a
 	// retry (River backoff, transient DB blip) lands on the same
@@ -165,21 +165,23 @@ type SetBackupScheduleOpts struct {
 type Size string
 
 const (
-	SizeSmall  Size = "small"
-	SizeMedium Size = "medium"
-	SizeLarge  Size = "large"
+	SizeSmall    Size = "small"
+	SizeStandard Size = "standard"
+	SizeMedium   Size = "medium"
+	SizeLarge    Size = "large"
 )
 
 // DefaultTeamSize is the instance size every Team / Legal-Team project gets
-// — at project creation and on a Pro→Team upgrade alike (#682). Small =
-// Scaleway db-dev-s: right-sized for the €149 / €89 Team price points (see
-// provision_team_db.go); no HA on that tier — a customer who needs it gets
-// an online resize to db-gp-s first.
-const DefaultTeamSize = SizeSmall
+// — at project creation and on a Pro→Team upgrade alike (#682). Standard =
+// Scaleway db-play2-nano (2 vCPU / 4 GB RAM), a production node (#1055).
+// Until then Team ran on SizeSmall (db-dev-s), Scaleway's development tier;
+// instances created before the change keep their node until resized.
+const DefaultTeamSize = SizeStandard
 
 // Connection budget on a dedicated instance (#682). Scaleway's PostgreSQL
 // max_connections default is 100 on every engine version and node type
-// (not hot-configurable); we keep it — db-dev-s has 2 GB RAM.
+// (not hot-configurable); we keep it — db-play2-nano has 4 GB RAM,
+// db-dev-s 2 GB.
 const (
 	// ReadonlyConnLimit caps eurobase_readonly (the read-only URL on the
 	// console Connection page: BI tools, dashboards).

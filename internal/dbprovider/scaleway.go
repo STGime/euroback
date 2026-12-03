@@ -120,26 +120,28 @@ const (
 // type. Node names below are Scaleway's SMB catalogue — check the
 // dashboard for the current list before adding new sizes.
 var scalewayNodeType = map[Size]string{
-	SizeSmall:  "db-dev-s",  // 2 vCPU / 2 GB RAM (Scaleway API, 2026-09-26) — Team default (DefaultTeamSize)
-	SizeMedium: "db-gp-s",   // 8 vCPU / 32 GB RAM (Scaleway API, 2026-09-26) — HA-capable
-	SizeLarge:  "db-gp-m",   // larger gp tier — high-traffic Team projects (check specs before use)
+	SizeSmall:    "db-dev-s",      // 2 vCPU / 2 GB RAM (Scaleway API, 2026-09-26) — development tier, no HA
+	SizeStandard: "db-play2-nano", // 2 vCPU / 4 GB RAM (Scaleway API, 2026-12-03) — Team default (DefaultTeamSize)
+	SizeMedium:   "db-gp-s",       // 8 vCPU / 32 GB RAM (Scaleway API, 2026-09-26) — HA-capable
+	SizeLarge:    "db-gp-m",       // larger gp tier — high-traffic Team projects (check specs before use)
 }
 
 // scalewayVolumeSizeGB is the initial storage size mapped from the
 // Size hint. Scaleway supports online volume resize so this is a
 // starting point, not a ceiling.
 //
-// Note: SizeSmall is 50 GB, not the "obvious" small value like 10 GB.
-// That's deliberate — public.plan_limits.db_size_mb for Team is
+// Note: SizeSmall and SizeStandard are 50 GB, not the "obvious" small
+// value like 10 GB. That's deliberate — public.plan_limits.db_size_mb for Team is
 // 100 GB (migration 000085), and the provisioned Scaleway volume
 // must be ≥ that quota or a customer inside their plan can hit
 // Postgres disk-full while the console still shows headroom. If a
 // future SizeXSmall or dev tier lands with a real 10 GB ceiling,
-// add it as a new Size, don't shrink SizeSmall.
+// add it as a new Size, don't shrink these.
 var scalewayVolumeSizeGB = map[Size]int{
-	SizeSmall:  50,
-	SizeMedium: 50,
-	SizeLarge:  200,
+	SizeSmall:    50,
+	SizeStandard: 50,
+	SizeMedium:   50,
+	SizeLarge:    200,
 }
 
 // NewScaleway constructs a Scaleway provider. Cheap — no network
@@ -280,7 +282,7 @@ func (s *Scaleway) Provision(ctx context.Context, opts ProvisionOpts) (*Instance
 	if size == "" {
 		// Provider-layer fallback for callers that don't pass a Size
 		// (test scripts, one-off tooling). The Team-tier worker
-		// (workers/provision_team_db.go) always passes SizeSmall
+		// (workers/provision_team_db.go) always passes DefaultTeamSize
 		// explicitly today; this default only matters if a new
 		// caller lands without setting Size. Kept at SizeMedium for
 		// backward compat with pre-team-tier callers.
