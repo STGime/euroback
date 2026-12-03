@@ -132,6 +132,38 @@ await eb.db
 					The request body of an insert, update, bulk delete, RPC call or SDK SQL query can be up to 1 MB (SQL from the console, MCP or CLI: 8 MB); larger requests get <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">413</code>. Store files in <a href="/docs/storage" class="text-eurobase-600 hover:text-eurobase-700">Storage</a> and keep a reference in the row.
 				</p>
 
+				<h3 id="how-sql-runs" class="text-lg font-semibold text-gray-900 mt-6">How your SQL runs</h3>
+				<p class="text-sm text-gray-700 leading-relaxed">
+					Each way into your database runs your SQL in its own transaction, with its own search path (where unqualified names are looked up) and its own time limit:
+				</p>
+				<div class="mt-2 overflow-x-auto">
+					<table class="w-full text-sm border border-gray-200 rounded-lg">
+						<thead class="bg-gray-50">
+							<tr>
+								<th class="px-4 py-2 text-left font-medium text-gray-700 border-b">Path</th>
+								<th class="px-4 py-2 text-left font-medium text-gray-700 border-b">Transaction</th>
+								<th class="px-4 py-2 text-left font-medium text-gray-700 border-b">Search path</th>
+								<th class="px-4 py-2 text-left font-medium text-gray-700 border-b">Time limit</th>
+							</tr>
+						</thead>
+						<tbody class="divide-y divide-gray-100">
+							<tr><td class="px-4 py-2 text-gray-700">Data API (REST) and RPC</td><td class="px-4 py-2">one per request</td><td class="px-4 py-2">project schema, <code class="rounded bg-gray-100 px-1 text-xs font-mono">ext_pgcrypto</code>, <code class="rounded bg-gray-100 px-1 text-xs font-mono">public</code></td><td class="px-4 py-2">30 seconds per request</td></tr>
+							<tr><td class="px-4 py-2 text-gray-700">SDK SQL (read-only)</td><td class="px-4 py-2">one per request</td><td class="px-4 py-2">project schema, <code class="rounded bg-gray-100 px-1 text-xs font-mono">ext_pgcrypto</code></td><td class="px-4 py-2">10 seconds per statement</td></tr>
+							<tr><td class="px-4 py-2 text-gray-700">SQL editor, MCP, CLI</td><td class="px-4 py-2">one per run (the transaction endpoint runs several statements in one)</td><td class="px-4 py-2">project schema, <code class="rounded bg-gray-100 px-1 text-xs font-mono">ext_pgcrypto</code>, <code class="rounded bg-gray-100 px-1 text-xs font-mono">public</code></td><td class="px-4 py-2">10 seconds per statement</td></tr>
+							<tr><td class="px-4 py-2 text-gray-700">Migrations</td><td class="px-4 py-2">one per migration file</td><td class="px-4 py-2">project schema, <code class="rounded bg-gray-100 px-1 text-xs font-mono">ext_pgcrypto</code></td><td class="px-4 py-2">30 seconds per request</td></tr>
+							<tr><td class="px-4 py-2 text-gray-700">Edge functions (<code class="rounded bg-gray-100 px-1 text-xs font-mono">ctx.db.sql</code>)</td><td class="px-4 py-2">one per call</td><td class="px-4 py-2">project schema, <code class="rounded bg-gray-100 px-1 text-xs font-mono">ext_pgcrypto</code></td><td class="px-4 py-2">the function&rsquo;s own limit (<a href="/docs/edge-functions" class="text-eurobase-600 hover:text-eurobase-700">chapter 15</a>)</td></tr>
+							<tr><td class="px-4 py-2 text-gray-700">Scheduled jobs</td><td class="px-4 py-2">one per run</td><td class="px-4 py-2">project schema, <code class="rounded bg-gray-100 px-1 text-xs font-mono">ext_pgcrypto</code></td><td class="px-4 py-2">30 seconds</td></tr>
+						</tbody>
+					</table>
+				</div>
+				<ul class="mt-3 list-disc pl-5 text-sm text-gray-700 space-y-1">
+					<li><strong>Transactions:</strong> everything a request does commits or rolls back together, including triggers. Deferred constraint triggers fire when that transaction commits. A transaction can&rsquo;t stay open across requests, so to do several steps atomically, put them in one function and call it once (RPC or edge function SQL).</li>
+					<li><strong>Time limits:</strong> a lock wait counts towards them. A query stopped at its limit is cancelled in the database, and its locks are released.</li>
+					<li><strong>Qualify <code class="rounded bg-gray-100 px-1 text-xs font-mono">public.</code> helpers:</strong> <code class="rounded bg-gray-100 px-1 text-xs font-mono">auth_uid()</code>, <code class="rounded bg-gray-100 px-1 text-xs font-mono">auth_email()</code> and <code class="rounded bg-gray-100 px-1 text-xs font-mono">auth_role()</code> live in your project schema and work everywhere. <code class="rounded bg-gray-100 px-1 text-xs font-mono">is_service_role()</code> and <code class="rounded bg-gray-100 px-1 text-xs font-mono">current_end_user_id()</code> live in <code class="rounded bg-gray-100 px-1 text-xs font-mono">public</code>, which some paths don&rsquo;t search: write <code class="rounded bg-gray-100 px-1 text-xs font-mono">public.is_service_role()</code>. Unqualified, they fail with <code class="rounded bg-gray-100 px-1 text-xs font-mono">42883</code> (function does not exist) in edge functions, SDK SQL, scheduled jobs and migrations.</li>
+					<li><strong>Function bodies</strong> (SQL and PL/pgSQL) resolve names with the search path of whoever calls them, so the same function can behave differently on different paths. Qualify <code class="rounded bg-gray-100 px-1 text-xs font-mono">public.</code> references inside them; setting a search path, also in a function definition, isn&rsquo;t allowed. RLS policies resolve names when they&rsquo;re created and don&rsquo;t depend on the search path later.</li>
+					<li><strong>System functions</strong> whose name starts with <code class="rounded bg-gray-100 px-1 text-xs font-mono">pg_</code> (such as <code class="rounded bg-gray-100 px-1 text-xs font-mono">pg_sleep()</code> or <code class="rounded bg-gray-100 px-1 text-xs font-mono">pg_current_xact_id()</code>) aren&rsquo;t supported on Free and Pro, also inside function bodies. To link rows written in one transaction, generate an id with <code class="rounded bg-gray-100 px-1 text-xs font-mono">gen_random_uuid()</code> and store it in each.</li>
+				</ul>
+
 				<h3 class="text-lg font-semibold text-gray-900 mt-6">Schema management</h3>
 				<p class="text-sm text-gray-700 leading-relaxed">
 					The <strong>Schema</strong> tab gives you a visual overview of all tables, their columns, types, and relationships. Use it to add indexes, manage foreign keys, and review your data model at a glance.
