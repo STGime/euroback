@@ -874,7 +874,10 @@ func main() {
 		Addr:         ":" + port,
 		Handler:      r,
 		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 30 * time.Second,
+		// Above gateway.FunctionInvokeTimeout (70 s) so an edge-function
+		// invocation's answer is written; other requests end at the
+		// router's 30 s timeout (gateway.RequestTimeout).
+		WriteTimeout: gateway.FunctionInvokeTimeout + 5*time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
 

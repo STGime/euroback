@@ -15,6 +15,11 @@ metadata:
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
     nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
     nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    # Above the gateway's longest request (an edge-function invocation on
+    # a paid plan: 60 s in the runner, 70 s at the gateway), so the
+    # gateway's answer arrives instead of nginx's own timeout.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "90"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "90"
 spec:
   ingressClassName: nginx
   tls:

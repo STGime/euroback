@@ -171,16 +171,18 @@ export default handler</pre>
 								<th class="px-4 py-2 text-left font-medium text-gray-700 border-b">Limit</th>
 								<th class="px-4 py-2 text-left font-medium text-gray-700 border-b">Free</th>
 								<th class="px-4 py-2 text-left font-medium text-gray-700 border-b">Pro</th>
+								<th class="px-4 py-2 text-left font-medium text-gray-700 border-b">Team, Legal Team</th>
 							</tr>
 						</thead>
 						<tbody class="divide-y divide-gray-100">
-							<tr><td class="px-4 py-2 text-gray-700">Functions per project</td><td class="px-4 py-2">3</td><td class="px-4 py-2">500</td></tr>
-							<tr><td class="px-4 py-2 text-gray-700">Execution timeout</td><td class="px-4 py-2">10 seconds</td><td class="px-4 py-2">60 seconds</td></tr>
-							<tr><td class="px-4 py-2 text-gray-700">Memory per execution</td><td class="px-4 py-2">64 MB</td><td class="px-4 py-2">256 MB</td></tr>
+							<tr><td class="px-4 py-2 text-gray-700">Functions per project</td><td class="px-4 py-2">50</td><td class="px-4 py-2">500</td><td class="px-4 py-2">no limit</td></tr>
+							<tr><td class="px-4 py-2 text-gray-700">Execution timeout</td><td class="px-4 py-2">10 seconds</td><td class="px-4 py-2">60 seconds</td><td class="px-4 py-2">60 seconds</td></tr>
+							<tr><td class="px-4 py-2 text-gray-700">Request body</td><td class="px-4 py-2">1 MB</td><td class="px-4 py-2">5 MB</td><td class="px-4 py-2">5 MB</td></tr>
+							<tr><td class="px-4 py-2 text-gray-700">Memory per execution</td><td class="px-4 py-2">64 MB</td><td class="px-4 py-2">256 MB</td><td class="px-4 py-2">256 MB</td></tr>
 						</tbody>
 					</table>
 				</div>
-				<p class="text-sm text-gray-700 leading-relaxed mt-2">Team and Legal Team projects have no limit on the number of functions. A function's code can be up to 1 MB.</p>
+				<p class="text-sm text-gray-700 leading-relaxed mt-2">The timeout applies however the function is called: over HTTP, from the console&rsquo;s Test, by a trigger or by a scheduled job. A function's code can be up to 1 MB.</p>
 
 				<h3 class="text-lg font-semibold text-gray-900 mt-6">Calling your database functions (RPC)</h3>
 				<p class="text-sm text-gray-700 leading-relaxed">

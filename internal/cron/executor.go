@@ -351,7 +351,7 @@ func (inv *FunctionInvoker) Invoke(ctx context.Context, call FunctionCall) error
 		body = bytes.NewReader(call.Body)
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 65*time.Second) // above the runner's 60 s on paid plans
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, inv.RunnerURL+"/invoke", body)

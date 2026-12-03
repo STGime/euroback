@@ -8,6 +8,7 @@
  * is NEVER exposed to the public internet. Only the Gateway can reach it.
  */
 
+import { isPaidPlan } from "./plans.ts";
 import { asServiceError, quoteIdent, rlsContextStatements, tenantFuncRole, validIdentRe } from "./role.ts";
 import { privilegeStatementError, uuidRe } from "./sql_guard.ts";
 import { isConnectionDrop, isLoginError, isPoolerBusyError, TenantDBPool } from "./tenant_db.ts";
@@ -86,6 +87,7 @@ const HMAC_REQUIRE_SIGNED = (Deno.env.get("FUNCTIONS_RUNNER_HMAC_REQUIRE_SIGNED"
 
 const REQUEST_SIZE_FREE = 1 * 1024 * 1024;   // 1 MB
 const REQUEST_SIZE_PRO = 5 * 1024 * 1024;     // 5 MB
+
 const RESPONSE_SIZE_LIMIT = 5 * 1024 * 1024;  // 5 MB
 const LOG_OUTPUT_LIMIT = 10 * 1024;            // 10 KB per invocation
 
@@ -327,7 +329,7 @@ async function executeFunction(
   const requestId = headers.get("X-Request-ID") ?? crypto.randomUUID();
 
   // Determine timeout based on plan.
-  const timeoutMs = plan === "pro" ? 60_000 : 10_000;
+  const timeoutMs = isPaidPlan(plan) ? 60_000 : 10_000;
 
   // Defence-in-depth: validate schema name shape before it reaches SQL.
   // The gateway already validates this, but the runner is on the cluster
@@ -908,7 +910,7 @@ Deno.serve({ port: PORT }, async (req: Request): Promise<Response> => {
 
     // Enforce request body size limit.
     const contentLength = parseInt(req.headers.get("Content-Length") ?? "0");
-    const maxRequestSize = plan === "pro" ? REQUEST_SIZE_PRO : REQUEST_SIZE_FREE;
+    const maxRequestSize = isPaidPlan(plan) ? REQUEST_SIZE_PRO : REQUEST_SIZE_FREE;
     if (contentLength > maxRequestSize) {
       return jsonResponse({
         error: "Request body too large",
