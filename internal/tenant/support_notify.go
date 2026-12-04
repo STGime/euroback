@@ -55,6 +55,15 @@ func notifySupportAsync(category, priority string) {
 	})
 }
 
+// PostDiscordAlert posts one embed to an ops webhook in the background
+// (no-op for an empty URL); for other packages' alerts.
+func PostDiscordAlert(webhookURL, what string, embed map[string]any) {
+	if webhookURL == "" {
+		return
+	}
+	postDiscordAsync(webhookURL, what, embed)
+}
+
 // postDiscordAsync posts one embed in a goroutine, so a form response is
 // never blocked on Discord; a failure is logged and dropped.
 func postDiscordAsync(webhookURL, what string, embed map[string]any) {

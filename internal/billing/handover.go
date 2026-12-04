@@ -317,7 +317,7 @@ func (s *Service) createScheduledCheckout(ctx context.Context, userID, projectID
 
 	payment, err := s.client.CreatePayment(ctx, mollie.PaymentCreateRequest{
 		Amount:       mollie.AmountFromCents(0, "EUR"),
-		Description:  fmt.Sprintf("Eurobase %s — %s (first charge %s)", planCode, projectName, startsAt.UTC().Format("2006-01-02")),
+		Description:  fmt.Sprintf("Eurobase %s — %s (first charge %s)", PlanDisplayName(planCode), projectName, startsAt.UTC().Format("2006-01-02")),
 		RedirectURL:  fmt.Sprintf("%s/p/%s/billing?status=success", s.config.ConsoleBaseURL, projectID),
 		WebhookURL:   fmt.Sprintf("%s/platform/billing/webhook", s.config.WebhookBaseURL),
 		Method:       mollie.MandateMethods,

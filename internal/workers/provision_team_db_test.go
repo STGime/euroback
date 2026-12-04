@@ -3,6 +3,7 @@ package workers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync/atomic"
@@ -400,4 +401,23 @@ func TestEnsureEncrypted(t *testing.T) {
 			t.Fatal("refused enable accepted")
 		}
 	})
+}
+
+func TestIsFinalAttempt(t *testing.T) {
+	plain := errors.New("poll: timeout")
+	cases := []struct {
+		err          error
+		attempt, max int
+		want         bool
+	}{
+		{plain, 1, 5, false},
+		{plain, 5, 5, true},
+		{river.JobCancel(plain), 1, 5, true},
+		{fmt.Errorf("wrapped: %w", river.JobCancel(plain)), 2, 5, true},
+	}
+	for _, c := range cases {
+		if got := isFinalAttempt(c.err, c.attempt, c.max); got != c.want {
+			t.Errorf("isFinalAttempt(%v, %d/%d) = %v, want %v", c.err, c.attempt, c.max, got, c.want)
+		}
+	}
 }
