@@ -75,11 +75,25 @@ func TestCheckProjectLimit_DB(t *testing.T) {
 		}
 	}
 
-	// With a Pro project: up to FreeProjectsWithPaidPlan Free projects,
-	// and any number of paid ones.
-	add("pro", "active")
+	// A free beta Team project doesn't make the account a paying one.
+	add("team", "active")
+	if _, err := pool.Exec(ctx,
+		`UPDATE projects SET beta_ends_at = now() + interval '14 days' WHERE owner_id = $1::uuid AND plan = 'team'`, uid); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CheckProjectLimit(ctx, uid, "free", false); !errors.Is(err, ErrFreeProjectLimit) {
+		t.Fatalf("with only a beta Team project: err = %v, want ErrFreeProjectLimit", err)
+	}
+
+	// With a project that is paid for (here comped): up to
+	// FreeProjectsWithPaidPlan Free projects, and any number of paid ones.
 	for i := 0; i < 12; i++ {
 		add("pro", "active")
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE projects SET comped_until = now() + interval '30 days'
+		  WHERE id = (SELECT id FROM projects WHERE owner_id = $1::uuid AND plan = 'pro' LIMIT 1)`, uid); err != nil {
+		t.Fatal(err)
 	}
 	for i := free.ProjectLimit; i < FreeProjectsWithPaidPlan; i++ {
 		if err := svc.CheckProjectLimit(ctx, uid, "free", false); err != nil {

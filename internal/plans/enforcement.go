@@ -11,8 +11,9 @@ import (
 var ErrFreeProjectLimit = errors.New("free project limit reached")
 
 // FreeProjectsWithPaidPlan is how many active Free projects an account
-// may have while it also has an active Pro or Team / Legal Team project
-// (otherwise plan_limits.free.project_limit applies).
+// may have while it pays for a project (an active project with a running
+// paid subscription, or comped); otherwise plan_limits.free.project_limit
+// applies. A free beta Team project doesn't count as paying.
 const FreeProjectsWithPaidPlan = 10
 
 // TeamBetaProjectLimit caps the free beta Team / Legal Team projects an
@@ -26,7 +27,8 @@ const TeamBetaProjectLimit = 50
 // subscription. What is limited is what costs Eurobase without paying:
 //
 //   - Free: at most FreeProjectsWithPaidPlan (10) active Free projects
-//     while the account has an active Pro / Team / Legal Team project,
+//     while the account pays for a project (running paid subscription,
+//     or comped),
 //     else plan_limits.free.project_limit (2). An account that stops
 //     paying keeps its Free projects (nothing is suspended or deleted
 //     for this); it can't create another until it is under the limit.
@@ -44,8 +46,11 @@ func (s *LimitsService) CheckProjectLimit(ctx context.Context, ownerID, plan str
 	case plan == "team" || plan == "legal_team":
 		var n int
 		if err := s.pool.QueryRow(ctx,
+			// Beta projects only: they carry a beta window (a paid one,
+			// or one switched to paid, has none).
 			`SELECT count(*) FROM public.projects
-			  WHERE owner_id = $1::uuid AND status = 'active' AND plan IN ('team', 'legal_team')`,
+			  WHERE owner_id = $1::uuid AND status = 'active' AND plan IN ('team', 'legal_team')
+			    AND beta_ends_at IS NOT NULL`,
 			ownerID).Scan(&n); err != nil {
 			slog.Error("check project limit: count failed", "owner_id", ownerID, "error", err)
 			return fmt.Errorf("failed to count projects: %w", err)
@@ -65,10 +70,14 @@ func (s *LimitsService) CheckProjectLimit(ctx context.Context, ownerID, plan str
 	var n int
 	var paying bool
 	if err := s.pool.QueryRow(ctx,
-		`SELECT count(*) FILTER (WHERE plan = 'free'),
-		        count(*) FILTER (WHERE plan IN ('pro', 'team', 'legal_team')) > 0
-		   FROM public.projects
-		  WHERE owner_id = $1::uuid AND status = 'active'`,
+		`SELECT count(*) FILTER (WHERE p.plan = 'free'),
+		        count(*) FILTER (WHERE p.plan IN ('pro', 'team', 'legal_team') AND (
+		            (p.comped_until IS NOT NULL AND p.comped_until > now())
+		            OR EXISTS (SELECT 1 FROM public.subscriptions s
+		                        WHERE s.project_id = p.id AND s.price_cents > 0
+		                          AND s.status IN ('active', 'past_due')))) > 0
+		   FROM public.projects p
+		  WHERE p.owner_id = $1::uuid AND p.status = 'active'`,
 		ownerID).Scan(&n, &paying); err != nil {
 		slog.Error("check project limit: count failed", "owner_id", ownerID, "error", err)
 		return fmt.Errorf("failed to count projects: %w", err)
