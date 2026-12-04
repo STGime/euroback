@@ -59,6 +59,10 @@ var (
 	// of which layer catches it. Handler returns 403.
 	ErrTeamBetaRequired = errors.New("billing: team plan requires closed-beta access")
 
+	// ErrTeamCheckoutDisabled: buying a Team project is switched off
+	// (Config.TeamCheckoutEnabled). Handler returns 503.
+	ErrTeamCheckoutDisabled = errors.New("billing: team checkout is not available yet")
+
 	// ErrPlanNotForProject is returned when a checkout would move a
 	// project between the shared cluster and a dedicated database: a
 	// dedicated-database plan (team, legal_team) for a project without
@@ -212,6 +216,12 @@ type Config struct {
 	// a "test mode — no card is charged" banner. Populated from
 	// MOLLIE_ENV in cmd/gateway/main.go; "test" or "live".
 	Mode string
+
+	// TeamCheckoutEnabled opens the new-project checkout for Team
+	// (TEAM_CHECKOUT_ENABLED=true). Off by default: until Team launches,
+	// beta accounts keep creating free beta Team projects and none can
+	// buy one.
+	TeamCheckoutEnabled bool
 }
 
 // NewService constructs the billing service. `enabled=false` makes
@@ -621,6 +631,9 @@ func (s *Service) NewProjectCheckout(ctx context.Context, userID string, req New
 	// (#1060). Checked here, before any payment; the paid project then
 	// skips the beta gates when the webhook creates it.
 	if req.Plan == "team" {
+		if !s.config.TeamCheckoutEnabled {
+			return nil, ErrTeamCheckoutDisabled
+		}
 		var granted bool
 		if err := s.pool.QueryRow(ctx,
 			`SELECT COALESCE(team_beta_access, false) FROM public.platform_users WHERE id = $1::uuid`,

@@ -41,7 +41,7 @@ func TestNewProjectCheckout_Team(t *testing.T) {
 	ctx := context.Background()
 	fake, client := newFakeMollie(t)
 	creator := &fakeCreator{pool: pool}
-	svc := NewService(pool, client, Config{}, true).WithProjectCreator(creator)
+	svc := NewService(pool, client, Config{TeamCheckoutEnabled: true}, true).WithProjectCreator(creator)
 	price := setTeamPrice(t, pool)
 	teamPrice := &price
 
@@ -69,6 +69,18 @@ func TestNewProjectCheckout_Team(t *testing.T) {
 		_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE id = $1`, owner)
 	})
 	req := NewProjectCheckoutRequest{Name: "Team Co", Slug: slug, Region: "fr-par", Plan: "team"}
+
+	// Switched off (the default): refused for everyone, beta or not.
+	off := NewService(pool, client, Config{}, true).WithProjectCreator(creator)
+	if _, err := pool.Exec(ctx, `UPDATE platform_users SET team_beta_access = true WHERE id = $1`, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := off.NewProjectCheckout(ctx, owner, req); !errors.Is(err, ErrTeamCheckoutDisabled) {
+		t.Fatalf("Team checkout switched off: err = %v, want ErrTeamCheckoutDisabled", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE platform_users SET team_beta_access = false WHERE id = $1`, owner); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := svc.NewProjectCheckout(ctx, owner, req); !errors.Is(err, ErrTeamBetaRequired) {
 		t.Fatalf("Team checkout without beta access: err = %v, want ErrTeamBetaRequired", err)
