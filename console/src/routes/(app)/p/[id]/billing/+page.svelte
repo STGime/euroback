@@ -414,7 +414,7 @@
 						</p>
 					{:else if project.plan === 'pro'}
 						<p class="mt-2 text-sm text-gray-600">
-							100k MAU · 100 GB storage · 250 GB bandwidth · never pauses.
+							100k MAU · 50 GB storage · 100 GB bandwidth · never pauses.
 						</p>
 						{#if paymentMethod}
 							<div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">

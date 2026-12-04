@@ -146,19 +146,12 @@ func TestScaleway_ProvisionHappyPath(t *testing.T) {
 // hits Postgres disk-full while the console still shows headroom.
 //
 // This test asserts the DefaultTeamSize entry (Team-tier default per
-// workers/provision_team_db.go) stays at 50 GB or larger. If a
-// future refactor lowers it, the test fails with a message pointing
-// at the plan_limits mismatch so the regression is caught at CI, not
-// after a customer support ticket.
-//
-// Chose 50 GB (not 100 GB matching the exact plan cap) to allow
-// online resize headroom without over-provisioning day-one storage
-// cost. A customer approaching the 50 GB volume can be lifted to
-// 100 GB via an online resize (follow-up: euroback#366 makes this
-// env-configurable per project).
+// workers/provision_team_db.go) is at least the plan quota (100 GB).
+// Quotas are alerted on, not enforced, so a smaller volume fills up
+// before the customer reaches their plan's database size.
 func TestScaleway_VolumeSizeMeetsTeamPlanQuota(t *testing.T) {
 	t.Parallel()
-	const minStartingGB = 50 // must match or exceed the sizing decision in workers/provision_team_db.go
+	const minStartingGB = 100 // Team plan_limits.db_size_mb (102400 MB)
 	got := scalewayVolumeSizeGB[DefaultTeamSize]
 	if got < minStartingGB {
 		t.Fatalf("scalewayVolumeSizeGB[DefaultTeamSize] = %d GB, want ≥ %d GB — "+
