@@ -71,7 +71,7 @@ const (
 // ProvisionTeamDatabaseWorker.Timeout for why the River default kills
 // these workflows.
 func (w *RestoreTeamDatabaseWorker) Timeout(*river.Job[jobs.RestoreTeamDatabaseArgs]) time.Duration {
-	return defaultRestorePollTimeout + restoreSlack
+	return defaultRestorePollTimeout + defaultEncryptTimeout + restoreSlack
 }
 
 func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[jobs.RestoreTeamDatabaseArgs]) error {
@@ -190,6 +190,11 @@ func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[job
 	pollCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	active, err := pollUntilActive(pollCtx, provider, newInst.ProviderID, pollInterval, logger)
+	if err == nil {
+		// A restored instance is never served without encryption at
+		// rest (the restore call can't request it).
+		active, err = ensureEncrypted(ctx, provider, active, pollInterval, logger)
+	}
 	if err != nil {
 		bestEffortDelete(context.WithoutCancel(ctx), provider, newInst.ProviderID, logger, "poll failed")
 		_ = w.Repo.MarkDeleted(context.WithoutCancel(ctx), newRec.ID)

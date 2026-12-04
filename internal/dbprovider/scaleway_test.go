@@ -145,7 +145,7 @@ func TestScaleway_ProvisionHappyPath(t *testing.T) {
 // migration 000085), otherwise a customer inside their plan quota
 // hits Postgres disk-full while the console still shows headroom.
 //
-// This test asserts the SizeSmall entry (Team-tier default per
+// This test asserts the DefaultTeamSize entry (Team-tier default per
 // workers/provision_team_db.go) stays at 50 GB or larger. If a
 // future refactor lowers it, the test fails with a message pointing
 // at the plan_limits mismatch so the regression is caught at CI, not
@@ -159,9 +159,9 @@ func TestScaleway_ProvisionHappyPath(t *testing.T) {
 func TestScaleway_VolumeSizeMeetsTeamPlanQuota(t *testing.T) {
 	t.Parallel()
 	const minStartingGB = 50 // must match or exceed the sizing decision in workers/provision_team_db.go
-	got := scalewayVolumeSizeGB[SizeSmall]
+	got := scalewayVolumeSizeGB[DefaultTeamSize]
 	if got < minStartingGB {
-		t.Fatalf("scalewayVolumeSizeGB[SizeSmall] = %d GB, want ≥ %d GB — "+
+		t.Fatalf("scalewayVolumeSizeGB[DefaultTeamSize] = %d GB, want ≥ %d GB — "+
 			"Team plan_limits.db_size_mb is 100 GB (migration 000085); a smaller starter volume "+
 			"lets a customer hit disk-full inside their plan quota. See eurobase#56 review.",
 			got, minStartingGB)
@@ -544,5 +544,55 @@ func TestScaleway_SanitizeSlug(t *testing.T) {
 		if got := sanitizeSlug(in); got != want {
 			t.Errorf("sanitizeSlug(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Team instances: the production node class (#1055) and encryption at
+// rest requested at create; the instance read back reports it.
+func TestScaleway_ProvisionTeamDefaults(t *testing.T) {
+	var body map[string]any
+	p := newFakeScaleway(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &body)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id": "rdb-enc", "status": "provisioning", "node_type": "db-play2-nano",
+			"encryption": {"enabled": true}, "endpoints": [{"ip": "51.15.1.2", "port": 5432}]}`))
+	})
+	got, err := p.Provision(context.Background(), ProvisionOpts{ProjectID: "p", Slug: "s", Size: DefaultTeamSize})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["node_type"] != "db-play2-nano" {
+		t.Errorf("node_type = %v, want db-play2-nano", body["node_type"])
+	}
+	enc, _ := body["encryption"].(map[string]any)
+	if enc == nil || enc["enabled"] != true {
+		t.Errorf("encryption in create body = %v, want {enabled: true}", body["encryption"])
+	}
+	if !got.Encrypted {
+		t.Error("instance with encryption.enabled read back as not encrypted")
+	}
+	if inst := mapScalewayInstance(&scalewayInstance{ID: "x"}, "fr-par", "", ""); inst.Encrypted {
+		t.Error("instance without an encryption field read as encrypted")
+	}
+}
+
+func TestScaleway_EnableEncryption(t *testing.T) {
+	var method, path string
+	var body map[string]any
+	p := newFakeScaleway(t, func(w http.ResponseWriter, r *http.Request) {
+		method, path = r.Method, r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &body)
+		_, _ = w.Write([]byte(`{"id": "rdb-1", "status": "initializing"}`))
+	})
+	if err := p.EnableEncryption(context.Background(), "rdb-1"); err != nil {
+		t.Fatal(err)
+	}
+	if method != http.MethodPost || path != "/rdb/v1/regions/fr-par/instances/rdb-1/upgrade" || body["enable_encryption"] != true {
+		t.Errorf("request = %s %s %v, want POST …/instances/rdb-1/upgrade {enable_encryption: true}", method, path, body)
+	}
+	if err := p.EnableEncryption(context.Background(), ""); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("empty id: %v, want ErrInvalidRequest", err)
 	}
 }
