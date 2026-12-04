@@ -130,16 +130,15 @@ var scalewayNodeType = map[Size]string{
 // Size hint. Scaleway supports online volume resize so this is a
 // starting point, not a ceiling.
 //
-// Note: SizeSmall is 50 GB, not the "obvious" small value like 10 GB.
-// That's deliberate — public.plan_limits.db_size_mb for Team is
-// 100 GB (migration 000085), and the provisioned Scaleway volume
-// must be ≥ that quota or a customer inside their plan can hit
-// Postgres disk-full while the console still shows headroom. If a
-// future SizeXSmall or dev tier lands with a real 10 GB ceiling,
-// add it as a new Size, don't shrink SizeSmall.
+// The Team default (SizeStandard) gets the plan's whole database quota
+// (plan_limits.db_size_mb, 100 GB): quotas are alerted on, not enforced,
+// so a smaller volume would let a customer inside their plan hit Postgres
+// disk-full first. Other sizes keep their earlier starting volume.
+// If a future dev tier lands with a real 10 GB ceiling, add it as a new
+// Size, don't shrink these.
 var scalewayVolumeSizeGB = map[Size]int{
 	SizeSmall:    50,
-	SizeStandard: 50,
+	SizeStandard: 100,
 	SizeMedium:   50,
 	SizeLarge:  200,
 }
