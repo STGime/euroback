@@ -237,16 +237,14 @@ func (w *ProvisionTeamDatabaseWorker) Ensure(ctx context.Context, args jobs.Prov
 	if size == "" {
 		// DefaultTeamSize = SizeStandard = Scaleway db-play2-nano
 		// (2 vCPU / 4 GB RAM, production node class, HA-capable; #1055)
-		// with a 50 GB `sbs_5k` volume and encryption at rest requested
-		// at create (ensureEncrypted switches it on if the provider
-		// didn't apply it). Team ran on db-dev-s (SizeSmall, Scaleway's
+		// with a 100 GB `sbs_5k` volume (the plan's database size) and
+		// encryption at rest requested at create (ensureEncrypted
+		// switches it on if the provider didn't apply it). Team ran on db-dev-s (SizeSmall, Scaleway's
 		// development tier, no HA) before; instances created then keep
 		// their node until resized.
 		//
-		// The 50 GB starter is below Team's 100 GB db_size_mb plan cap,
-		// so a customer approaching it needs an online volume resize
-		// (#366). HA (Team HA) is a separate step: IsHaCluster stays
-		// false at create.
+		// HA (Team HA) is a separate step: IsHaCluster stays false at
+		// create.
 		size = dbprovider.DefaultTeamSize
 	}
 
