@@ -166,7 +166,7 @@ type ProjectCreator interface {
 // The error message surfaces to the user as the 400 body, so it
 // should be user-facing.
 type LimitsChecker interface {
-	CheckProjectLimit(ctx context.Context, ownerID string) error
+	CheckProjectLimit(ctx context.Context, ownerID, plan string, paid bool) error
 }
 
 // Service owns the runtime dependencies for the billing HTTP
@@ -684,7 +684,7 @@ func (s *Service) NewProjectCheckout(ctx context.Context, userID string, req New
 	// LimitsService plumbing so nothing catches it there —
 	// they'd get a refund AFTER paying. Fail-loud upfront.
 	if s.limits != nil {
-		if err := s.limits.CheckProjectLimit(ctx, userID); err != nil {
+		if err := s.limits.CheckProjectLimit(ctx, userID, req.Plan, true); err != nil {
 			return nil, fmt.Errorf("%w: %s", ErrInvalidPlan, err.Error())
 		}
 	}

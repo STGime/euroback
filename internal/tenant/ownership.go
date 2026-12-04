@@ -81,7 +81,7 @@ const transferResendInterval = time.Minute
 // CheckOwnerProjectLimit returns a non-nil error when ownerID is already at
 // their plan's project cap. Injected from plans.LimitsService.CheckProjectLimit.
 // nil when limits aren't wired.
-type CheckOwnerProjectLimit func(ctx context.Context, ownerID string) error
+type CheckOwnerProjectLimit func(ctx context.Context, ownerID, plan string, paid bool) error
 
 // ReauthFunc confirms the caller recently authenticated (or supplied their
 // current password). Injected from PlatformAuthService.CheckPasskeyReauth.
@@ -413,11 +413,13 @@ func HandleAcceptTransfer(pool *pgxpool.Pool, handover BillingHandover, checkTra
 			return
 		}
 
-		// The recipient must have room for another owned project.
+		// The recipient must have room for another owned project of
+		// this plan (Free projects are limited per account; paid ones
+		// aren't — transfers never include Team).
 		if checkLimit != nil {
-			if err := checkLimit(r.Context(), claims.Subject); err != nil {
+			if err := checkLimit(r.Context(), claims.Subject, plan, plan != "free"); err != nil {
 				writeJSON(w, http.StatusForbidden, map[string]string{
-					"error": "you've reached your plan's project limit — upgrade or remove a project before accepting",
+					"error": "you already have the maximum number of Free projects — upgrade or remove one before accepting",
 					"code":  "project_limit_reached",
 				})
 				return

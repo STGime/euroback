@@ -171,7 +171,7 @@
 
 		{ category: 'Operations' },
 		{ label: 'Log retention', free: (freePlan?.log_retention_days ?? 1) + ' day', pro: (proPlan?.log_retention_days ?? 30) + ' days', team: (teamPlan?.log_retention_days ?? 90) + ' days', legal: (legalPlan?.log_retention_days ?? 90) + ' days' },
-		{ label: 'Projects per organisation', free: String(freePlan?.project_limit ?? 2), pro: String(proPlan?.project_limit ?? 10), team: limitOrUnlimited(teamPlan?.project_limit, '50'), legal: limitOrUnlimited(legalPlan?.project_limit, '50') },
+		{ label: 'Projects per account', free: String(freePlan?.project_limit ?? 2), pro: limitOrUnlimited(proPlan?.project_limit, 'Unlimited') + ' (+ 10 Free)', team: limitOrUnlimited(teamPlan?.project_limit, 'Unlimited') + ' (+ 10 Free)', legal: limitOrUnlimited(legalPlan?.project_limit, 'Unlimited') },
 		{ label: 'Priority email support (24 h SLA)', free: false, pro: false, team: 'Coming soon', legal: 'Coming soon' },
 		{ label: 'Uptime SLA (99.9 %)', free: false, pro: false, team: 'Coming soon', legal: 'Coming soon' },
 
@@ -311,7 +311,7 @@
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{kmau(freePlan?.mau_limit, '5k')} monthly active users</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.ws_connections ?? 50} realtime connections</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.edge_function_limit ?? 50} edge functions, {freePlan?.webhook_limit ?? 3} webhooks</span></li>
-					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.project_limit ?? 2} projects per organisation</span></li>
+					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.project_limit ?? 2} Free projects per account</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>EU-hosted, GDPR-by-design</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span class="text-xs italic text-amber-600">Projects auto-pause after 30 days idle</span></li>
 				</ul>
@@ -342,7 +342,7 @@
 			<!--
 				Team card — closed-beta gate (Team-tier M2).
 				  * hasTeamBeta = true  → live "Create Team project" CTA,
-				                          "Free during closed beta" price.
+				                          "Closed beta, by invitation" note (no free trial).
 				  * hasTeamBeta = false → "Coming soon" pill, muted price,
 				                          no CTA (existing pre-M2 behaviour).
 				The card structure stays the same either way so the grid
@@ -356,10 +356,10 @@
 				<div class="mt-6">
 					<div class="flex items-baseline gap-1">
 						<span class="text-4xl font-bold text-gray-900">€149</span>
-						<span class="text-sm text-gray-500">/mo per organisation</span>
+						<span class="text-sm text-gray-500">/mo per Team project</span>
 					</div>
-					<p class="mt-1 text-xs text-emerald-700 font-medium">Free during closed beta.</p>
-					<p class="mt-2 text-xs text-gray-500">Base includes one Team-tier project (dedicated Postgres). Additional projects: <strong>€25/mo</strong> Pro (shared cluster, plenty for internal tooling) or <strong>€89/mo</strong> extra Team (dedicated PG).</p>
+					<p class="mt-1 text-xs text-emerald-700 font-medium">Closed beta, by invitation. No free trial.</p>
+					<p class="mt-2 text-xs text-gray-500">Each Team project has its own dedicated Postgres. Your other projects keep their own plan: <strong>€25/mo</strong> Pro (shared cluster, plenty for internal tooling) or Free.</p>
 				</div>
 				{#if hasTeamBeta}
 					<a href="/projects?new=team" class="mt-6 block rounded-lg bg-emerald-600 px-4 py-2.5 text-center text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 transition-colors">
@@ -380,8 +380,9 @@
 				{/if}
 				<ul class="mt-6 space-y-2 text-sm text-gray-600">
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>Everything in Pro, plus:</span></li>
-					<li class="flex gap-2"><span class="text-gray-400">•</span><span><strong>Dedicated Postgres instance</strong> for the bundled project — direct <code class="rounded bg-gray-100 px-1 py-0.5 text-[11px] font-mono">DATABASE_URL</code> for Payload / Prisma / Drizzle</span></li>
+					<li class="flex gap-2"><span class="text-gray-400">•</span><span><strong>Dedicated Postgres instance</strong> — direct <code class="rounded bg-gray-100 px-1 py-0.5 text-[11px] font-mono">DATABASE_URL</code> for Payload / Prisma / Drizzle</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>Daily backups + on-demand snapshots (7-day retention) — 1 restore/month included</span></li>
+					<li class="flex gap-2"><span class="text-gray-400">•</span><span>High availability (standby node) — €199/mo per Team project <span class="text-xs italic text-amber-600">coming soon</span></span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span><strong>SSO (OIDC)</strong> — Google Workspace, Microsoft Entra ID, Okta, Authentik, or any OIDC IdP</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>SSO (SAML) <span class="text-xs italic text-amber-600">coming soon</span></span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span><strong>Organizations</strong> — invite teammates by email, org-level admin / member roles, org-owned projects (mix Team + Pro + Free under one org)</span></li>
@@ -425,30 +426,33 @@
 		<div class="rounded-2xl border border-emerald-200 bg-white p-6 sm:p-8">
 			<h2 class="text-xl font-semibold text-gray-900">How Team billing works</h2>
 			<p class="mt-2 text-sm text-gray-600 max-w-3xl">
-				A Team subscription is <strong>per organisation, not per project</strong>. First release: one org per user. The €149/mo base buys the org-level features (SSO, invites, RBAC, priority support, SLA) and bundles one Team-tier project (dedicated Postgres). Additional projects attach to that same org at their per-project runtime rate — mix and match Team-tier, Pro-tier, or Free-tier projects under one org.
+				Every project has its own plan and is billed on its own. A <strong>Team project costs €149/mo</strong> and runs on its own dedicated Postgres;
+				the organisation features (SSO, invites, roles) come with it at no extra cost. Next to your Team projects you can run as many
+				<strong>Pro projects (€25/mo)</strong> as you need, and up to <strong>10 Free projects</strong> (2 without a paid project).
 			</p>
 			<div class="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
 				<div class="rounded-xl border border-gray-200 bg-gray-50/60 p-5">
 					<p class="text-xs font-semibold uppercase tracking-wide text-gray-500">Example bill</p>
-					<p class="mt-2 text-sm text-gray-700">Org + 1 Team project (bundled) + 3 Pro projects for internal tooling</p>
+					<p class="mt-2 text-sm text-gray-700">1 Team project + 2 Free projects for staging and demos</p>
+					<p class="mt-3 text-2xl font-bold text-gray-900">€149<span class="text-sm font-normal text-gray-500">/mo</span></p>
+					<p class="mt-1 text-xs text-gray-500">€149 Team; Free projects cost nothing</p>
+				</div>
+				<div class="rounded-xl border border-gray-200 bg-gray-50/60 p-5">
+					<p class="text-xs font-semibold uppercase tracking-wide text-gray-500">Example bill</p>
+					<p class="mt-2 text-sm text-gray-700">1 Team project + 3 Pro projects for internal tooling</p>
 					<p class="mt-3 text-2xl font-bold text-gray-900">€224<span class="text-sm font-normal text-gray-500">/mo</span></p>
-					<p class="mt-1 text-xs text-gray-500">€149 base + 3 × €25 Pro</p>
+					<p class="mt-1 text-xs text-gray-500">€149 Team + 3 × €25 Pro</p>
 				</div>
 				<div class="rounded-xl border border-gray-200 bg-gray-50/60 p-5">
 					<p class="text-xs font-semibold uppercase tracking-wide text-gray-500">Example bill</p>
-					<p class="mt-2 text-sm text-gray-700">Org + 5 Pro projects (all shared cluster; no extra Team-tier runtimes)</p>
-					<p class="mt-3 text-2xl font-bold text-gray-900">€274<span class="text-sm font-normal text-gray-500">/mo</span></p>
-					<p class="mt-1 text-xs text-gray-500">€149 base + 5 × €25 Pro</p>
-				</div>
-				<div class="rounded-xl border border-gray-200 bg-gray-50/60 p-5">
-					<p class="text-xs font-semibold uppercase tracking-wide text-gray-500">Example bill</p>
-					<p class="mt-2 text-sm text-gray-700">Org + 2 Team projects (both need dedicated PG) + 1 Pro</p>
-					<p class="mt-3 text-2xl font-bold text-gray-900">€263<span class="text-sm font-normal text-gray-500">/mo</span></p>
-					<p class="mt-1 text-xs text-gray-500">€149 base + 1 × €89 extra Team + €25 Pro</p>
+					<p class="mt-2 text-sm text-gray-700">2 Team projects (both need a dedicated database) + 1 Pro</p>
+					<p class="mt-3 text-2xl font-bold text-gray-900">€323<span class="text-sm font-normal text-gray-500">/mo</span></p>
+					<p class="mt-1 text-xs text-gray-500">2 × €149 Team + €25 Pro</p>
 				</div>
 			</div>
 			<p class="mt-4 text-xs text-gray-500 max-w-3xl">
-				Rule of thumb: Team-tier projects only where you actually need a dedicated Postgres — everyday internal tooling (up to 100 k MAU) fits Pro. Free projects (scratch, staging, demos) don't add to the bill. Need a second org with a different SSO provider? That's on the roadmap — first release is one org per user.
+				Rule of thumb: a Team project only where you actually need a dedicated Postgres — everyday internal tooling (up to 100 k MAU) fits Pro.
+				Each project is a separate subscription and a separate line on your invoices.
 			</p>
 		</div>
 	</section>

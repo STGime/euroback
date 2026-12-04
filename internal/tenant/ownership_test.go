@@ -241,12 +241,18 @@ func TestAcceptTransfer_ProjectLimitReached(t *testing.T) {
 	pool := setupTestDB(t)
 	fx := seedTransfer(t, pool, "free", time.Now().Add(time.Hour))
 
-	checkLimit := func(ctx context.Context, ownerID string) error {
+	var gotPlan string
+	var gotPaid bool
+	checkLimit := func(ctx context.Context, ownerID, plan string, paid bool) error {
+		gotPlan, gotPaid = plan, paid
 		return fmt.Errorf("at limit")
 	}
 	w := acceptRequest(fx, fx.newOwnerID, fx.newEmail, fx.rawToken, nil, checkLimit)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403; body=%s", w.Code, w.Body.String())
+	}
+	if gotPlan != "free" || gotPaid {
+		t.Errorf("limit checked for plan=%q paid=%v, want the project's plan free, unpaid", gotPlan, gotPaid)
 	}
 	var ownerID string
 	_ = pool.QueryRow(context.Background(), `SELECT owner_id FROM projects WHERE id=$1`, fx.projectID).Scan(&ownerID)
