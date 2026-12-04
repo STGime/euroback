@@ -290,6 +290,9 @@ type downgradeCandidate struct {
 	// stuck on Free with orphaned billing state.
 	Plan                   string
 	SubscriptionID         *string // nil for legacy-Pro (no sub)
+	// SubStatus is the subscription's status when selected ("past_due",
+	// or "active" for an end-of-period cancel); empty for legacy-Pro.
+	SubStatus              string
 	MollieSubscriptionID   *string
 	MollieCustomerID       *string
 }
@@ -323,6 +326,7 @@ func (s *DowngradeService) findPastDueGraceElapsed(ctx context.Context) ([]downg
 			return nil, err
 		}
 		c.SubscriptionID = &subID
+		c.SubStatus = "past_due"
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -366,6 +370,7 @@ func (s *DowngradeService) findEndOfPeriodElapsed(ctx context.Context) ([]downgr
 			return nil, err
 		}
 		c.SubscriptionID = &subID
+		c.SubStatus = "active"
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -435,6 +440,12 @@ func (s *DowngradeService) downgradeOne(ctx context.Context, c downgradeCandidat
 	// future SELECT that forgets to filter by plan. Empty Plan
 	// (candidate constructed without loading the field) is treated
 	// as a bug too — refuse fail-loud rather than fail-safe.
+	// A dedicated-database plan doesn't drop to Free: the project is
+	// suspended and deleted later (dedicated_end.go).
+	if isDedicatedPlan(c.Plan) {
+		s.endDedicatedOne(ctx, c, reason)
+		return
+	}
 	if c.Plan != "pro" {
 		slog.Error("billing: refusing to downgrade — candidate plan is not 'pro'",
 			"project_id", c.ProjectID,

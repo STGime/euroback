@@ -760,6 +760,26 @@ func main() {
 		ConsoleURL: consoleURL,
 	}).Start(ctx, time.Hour)
 
+	// ── End of a paid Team subscription (000172) ──
+	// Hourly: billing suspends a Team project whose subscription ended
+	// and sets data_delete_after (30 days); this reminds the owner 7 days
+	// before and then deletes the project (dedicated instance, storage,
+	// project row). Paying again before then clears the date.
+	{
+		endedSvc := tenant.NewTenantService(pool)
+		endedSvc.SetProviderRegistry(providerRegistry)
+		if s3Client != nil {
+			endedSvc.SetBucketDeleter(s3Client.DeleteBucket)
+		}
+		(&tenant.TeamEndedCleanup{
+			Pool:       pool,
+			Delete:     endedSvc.DeleteProject,
+			Mailer:     emailService,
+			Audit:      audit.NewService(pool),
+			OpsWebhook: os.Getenv("DISCORD_ALERTS_WEBHOOK"),
+		}).Start(ctx, time.Hour)
+	}
+
 	// ── Backup sweeper (M3) ──
 	// 6-hour ticker: refreshes backup_snapshots cache from
 	// Provider.ListSnapshots for every Team project, prunes rows

@@ -372,7 +372,11 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 		                 WHERE d.project_id = p.id AND d.deleted_at IS NULL
 		                   AND d.state IN ('provisioning', 'active', 'restoring'))
 		   FROM public.projects p
-		  WHERE p.id = $1 AND p.owner_id = $2::uuid AND p.status = 'active'`,
+		  WHERE p.id = $1 AND p.owner_id = $2::uuid
+		    AND (p.status = 'active'
+		         -- suspended because its subscription ended
+		         -- (dedicated_end.go): paying again brings it back
+		         OR (p.status = 'suspended' AND p.billing_suspended_at IS NOT NULL))`,
 		projectID, userID,
 	).Scan(&projectName, &projectPlan, &hasDedicatedDB)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -448,7 +452,12 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 		     billing_interval, status)
 		 SELECT $1, $2, $3, $4, 'EUR', '1 month', 'incomplete'
 		  WHERE EXISTS (SELECT 1 FROM public.projects
-		                 WHERE id = $1 AND owner_id = $5::uuid AND status = 'active')
+		                 WHERE id = $1 AND owner_id = $5::uuid
+		                   AND (status = 'active'
+		                        OR (status = 'suspended' AND billing_suspended_at IS NOT NULL))
+		                 -- serialises with the ended-project cleanup's claim
+		                 -- (tenant.TeamEndedCleanup), which locks the row
+		                 FOR SHARE)
 		 RETURNING id`,
 		projectID, customerID, planCode, price, userID,
 	).Scan(&subscriptionID)
