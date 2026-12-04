@@ -7,69 +7,94 @@ import (
 	"log/slog"
 )
 
-// CheckProjectLimit verifies the owner has not exceeded their
-// project limit. Elevation is based on the highest-tier project the
-// owner already has PLUS the closed-beta flags on their platform_user
-// row:
-//
-//   - team_beta_access or legal_team_beta_access → team's ProjectLimit
-//     applies (currently 50). This handles the "beta-granted user with
-//     2 Free projects" case that would otherwise hit Free's limit=2
-//     before ever getting to create their first Team project.
-//   - else any existing team/legal_team project → team's ProjectLimit
-//   - else any existing pro project → pro's ProjectLimit (10)
-//   - else free's ProjectLimit (2)
-//
-// The check runs BEFORE the request body is decoded (handler.go:137),
-// so we can't plumb the requested plan through — the beta-flag check
-// on platform_users is what carries the intent instead. Fix from M2
-// review bug_012.
-func (s *LimitsService) CheckProjectLimit(ctx context.Context, ownerID string) error {
-	var totalCount, teamCount, proCount int
-	var hasTeamBeta, hasLegalTeamBeta bool
-	err := s.pool.QueryRow(ctx,
-		`SELECT
-			count(p.*),
-			count(p.*) FILTER (WHERE p.plan IN ('team','legal_team')),
-			count(p.*) FILTER (WHERE p.plan = 'pro'),
-			COALESCE(bool_or(u.team_beta_access), false),
-			COALESCE(bool_or(u.legal_team_beta_access), false)
-		 FROM public.platform_users u
-		 LEFT JOIN public.projects p
-		        ON p.owner_id = u.id AND p.status = 'active'
-		 WHERE u.id = $1::uuid`,
-		ownerID,
-	).Scan(&totalCount, &teamCount, &proCount, &hasTeamBeta, &hasLegalTeamBeta)
-	if err != nil {
-		slog.Error("check project limit: count failed", "owner_id", ownerID, "error", err)
-		return fmt.Errorf("failed to count projects: %w", err)
-	}
+// ErrFreeProjectLimit: the account already has its Free projects.
+var ErrFreeProjectLimit = errors.New("free project limit reached")
 
-	effectivePlan := "free"
+// FreeProjectsWithPaidPlan is how many active Free projects an account
+// may have while it pays for a project (an active project with a running
+// paid subscription, or comped); otherwise plan_limits.free.project_limit
+// applies. A free beta Team project doesn't count as paying.
+const FreeProjectsWithPaidPlan = 10
+
+// TeamBetaProjectLimit caps the free beta Team / Legal Team projects an
+// account can run at once (each is a dedicated database Eurobase pays
+// for). Paid Team projects don't count.
+const TeamBetaProjectLimit = 50
+
+// CheckProjectLimit decides whether ownerID may own one more project on
+// plan. Paid projects are not limited in number: Pro, and Team / Legal
+// Team bought through checkout (paid=true), each have their own
+// subscription. What is limited is what costs Eurobase without paying:
+//
+//   - Free: at most FreeProjectsWithPaidPlan (10) active Free projects
+//     while the account pays for a project (running paid subscription,
+//     or comped),
+//     else plan_limits.free.project_limit (2). An account that stops
+//     paying keeps its Free projects (nothing is suspended or deleted
+//     for this); it can't create another until it is under the limit.
+//   - Team / Legal Team beta (paid=false): at most TeamBetaProjectLimit
+//     active Team / Legal Team projects.
+//
+// Suspended projects don't count. Projects over the limit from before
+// are kept; only new ones are refused.
+func (s *LimitsService) CheckProjectLimit(ctx context.Context, ownerID, plan string, paid bool) error {
 	switch {
-	case hasTeamBeta || hasLegalTeamBeta || teamCount > 0:
-		effectivePlan = "team"
-	case proCount > 0:
-		effectivePlan = "pro"
+	case plan == "pro":
+		return nil
+	case (plan == "team" || plan == "legal_team") && paid:
+		return nil
+	case plan == "team" || plan == "legal_team":
+		var n int
+		if err := s.pool.QueryRow(ctx,
+			// Beta projects only: they carry a beta window (a paid one,
+			// or one switched to paid, has none).
+			`SELECT count(*) FROM public.projects
+			  WHERE owner_id = $1::uuid AND status = 'active' AND plan IN ('team', 'legal_team')
+			    AND beta_ends_at IS NOT NULL`,
+			ownerID).Scan(&n); err != nil {
+			slog.Error("check project limit: count failed", "owner_id", ownerID, "error", err)
+			return fmt.Errorf("failed to count projects: %w", err)
+		}
+		if n >= TeamBetaProjectLimit {
+			slog.Warn("project limit reached", "owner_id", ownerID, "plan", plan, "current", n, "limit", TeamBetaProjectLimit)
+			return fmt.Errorf("beta Team projects are limited to %d per account", TeamBetaProjectLimit)
+		}
+		return nil
 	}
 
-	limits, err := s.GetLimits(ctx, effectivePlan)
+	// Free (and anything else that isn't paid for).
+	limits, err := s.GetLimits(ctx, "free")
 	if err != nil {
 		return err
 	}
-
-	if totalCount >= limits.ProjectLimit {
-		slog.Warn("project limit reached", "owner_id", ownerID, "plan", effectivePlan, "current", totalCount, "limit", limits.ProjectLimit)
-		switch effectivePlan {
-		case "free":
-			return fmt.Errorf("free plan limited to %d projects — upgrade a project to Pro to create up to %d", limits.ProjectLimit, 10)
-		case "pro":
-			return fmt.Errorf("pro plan limited to %d projects", limits.ProjectLimit)
-		default:
-			return fmt.Errorf("%s plan limited to %d projects", effectivePlan, limits.ProjectLimit)
-		}
+	var n int
+	var paying bool
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FILTER (WHERE p.plan = 'free'),
+		        count(*) FILTER (WHERE p.plan IN ('pro', 'team', 'legal_team') AND (
+		            (p.comped_until IS NOT NULL AND p.comped_until > now())
+		            OR EXISTS (SELECT 1 FROM public.subscriptions s
+		                        WHERE s.project_id = p.id AND s.price_cents > 0
+		                          AND s.status IN ('active', 'past_due')))) > 0
+		   FROM public.projects p
+		  WHERE p.owner_id = $1::uuid AND p.status = 'active'`,
+		ownerID).Scan(&n, &paying); err != nil {
+		slog.Error("check project limit: count failed", "owner_id", ownerID, "error", err)
+		return fmt.Errorf("failed to count projects: %w", err)
 	}
-
+	limit := limits.ProjectLimit
+	if paying {
+		limit = FreeProjectsWithPaidPlan
+	}
+	if limit > 0 && n >= limit {
+		slog.Warn("project limit reached", "owner_id", ownerID, "plan", "free", "paying", paying, "current", n, "limit", limit)
+		if paying {
+			return fmt.Errorf("%w: an account can have %d Free projects; create this one as Pro (no limit on paid projects), or delete a Free project you no longer need",
+				ErrFreeProjectLimit, limit)
+		}
+		return fmt.Errorf("%w: an account can have %d Free projects, or %d while it also has a Pro or Team project; create this one as Pro, or delete a Free project you no longer need",
+			ErrFreeProjectLimit, limit, FreeProjectsWithPaidPlan)
+	}
 	return nil
 }
 

@@ -5,32 +5,28 @@
 			</p>
 
 			<div class="rounded-md bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 mb-4">
-				<strong>Closed beta — a free 14-day evaluation.</strong> Team is not yet self-serve on the pricing page.
+				<strong>Closed beta, by invitation.</strong> Team is not yet self-serve, and there is no free trial: every Team project runs its own dedicated database.
 				Email <a href="mailto:contact@eurobase.app" class="underline hover:no-underline">contact@eurobase.app</a>
 				with a short description of the workload; grants are manual, and we may ask a few questions first.
-				A Team project is free for 14 days from its creation. We email the owner 4 days before the end; after it the
-				project is paused (nothing is deleted) until the evaluation is extended or the project moves to a paid plan.
+				Invited beta testers can run a Team project free of charge for 14 days from its creation. We email the owner 4 days before the end; after it the
+				project is paused (nothing is deleted) until it moves to the paid plan.
 			</div>
 
 			<div class="rounded-xl border border-emerald-200 bg-emerald-50/50 p-5 mb-4 space-y-2">
 				<h3 class="text-base font-semibold text-gray-900">How Team billing works <span class="text-xs font-normal text-emerald-800">(post-beta)</span></h3>
 				<p class="text-sm text-gray-700">
-					A Team subscription is priced <strong>per organisation</strong>, not per project. First release: one org per user.
+					Every project has its own plan and is billed on its own, one subscription and one invoice line per project.
 				</p>
 				<ul class="list-disc pl-5 text-sm text-gray-700 space-y-1">
-					<li><strong>€149/mo base</strong> per org — SSO (OIDC), invites, RBAC, priority support, SLA, and <em>one bundled Team-tier project</em> with dedicated Postgres.</li>
-					<li>Attach additional projects to the org at their per-project runtime rate:
-						<ul class="list-disc pl-5 mt-1 space-y-0.5 text-gray-600">
-							<li><strong>Pro project — €25/mo</strong> (shared cluster). 5 GB DB, 50 GB storage, 100k MAU, 1k rps. Right choice for most internal tooling.</li>
-							<li><strong>Free project — €0</strong>. For staging, scratch, demos. Free-tier limits apply.</li>
-							<li><strong>Extra Team project — €89/mo</strong> (dedicated PG). Only when a specific app genuinely needs its own Postgres.</li>
-						</ul>
-					</li>
-					<li><strong>Sample bills.</strong> €149 + 3×€25 = <strong>€224/mo</strong> (1 Team + 3 Pro). €149 + 5×€25 = <strong>€274/mo</strong> (org-only + Pro projects). €149 + €89 + €25 = <strong>€263/mo</strong> (2 Team + 1 Pro).</li>
+					<li><strong>Team project — €149/mo</strong>: its own dedicated Postgres. The organisation features (SSO, invites, roles) come with it.</li>
+					<li><strong>Pro project — €25/mo</strong> (shared cluster): as many as you need next to your Team projects. 5 GB DB, 50 GB storage, 100k MAU. The right choice for most internal tooling.</li>
+					<li><strong>Free project — €0</strong>: up to 10 while the account has a paid project (2 otherwise), for staging, scratch and demos. Free-tier limits apply. If the paid projects end, the Free ones stay; new Free projects wait until there are fewer than 2.</li>
+					<li><strong>Sample bills.</strong> 1 Team + 3 Pro = <strong>€224/mo</strong>. 2 Team + 1 Pro = <strong>€323/mo</strong>. 1 Team + 2 Free = <strong>€149/mo</strong>.</li>
 				</ul>
 				<p class="text-xs text-gray-600">
-					Multi-org (each with its own SSO provider) is on the roadmap; first release limits each user to one org they own.
-					Under the hood each project is a separate Mollie subscription line — you'll see one line per project on your bill rather than a single "base + extras" invoice. Unifying that is a UX cleanup we've scoped.
+					A Team project stays on its dedicated database: it doesn't move to Pro or Free. When its subscription ends, the project is
+					suspended, its database stays reachable on its connection URL for 30 days so you can copy your data, and then it is deleted.
+					Subscribing again within those 30 days keeps it.
 				</p>
 			</div>
 
@@ -137,7 +133,6 @@
 				<h3 class="text-base font-semibold text-gray-900 pt-2">5. Known rough edges (beta)</h3>
 				<ul class="list-disc pl-5 text-sm text-gray-700 space-y-1">
 					<li>No progress indicator during provisioning; refresh to check.</li>
-					<li>No self-serve billing yet — the Mollie plan-change wiring lands separately.</li>
 					<li>Downgrade Team → Free/Pro is not implemented. Once a project is on a dedicated instance, it stays there for the beta.</li>
 				</ul>
 			</div>

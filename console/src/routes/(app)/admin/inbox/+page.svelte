@@ -95,7 +95,7 @@ thanks for your interest in the Eurobase Team beta. Every beta project gets its 
 5. SSO: which identity provider (Microsoft Entra ID, Google Workspace, Okta, Keycloak, ...)? Eurobase supports SSO via OIDC; SAML is not available.
 6. Data residency: which requirements apply (GDPR, sector rules, customer contracts), and who does the review?
 7. Timeline: when do you plan to start the migration, and when would production go live?
-8. After the beta: Team costs EUR 149 per month per organisation, including one dedicated database. Is that within your budget?
+8. After the beta: Team costs EUR 149 per month per Team project (each with its own dedicated database). Is that within your budget?
 9. Feedback: would you have 20 minutes for a call during the evaluation?
 
 Please send your answers to contact@eurobase.app from your work email address. The beta covers 14 days from the creation of your Team project. Once we have your answers we'll get back to you within two working days.
