@@ -224,6 +224,21 @@ func TestTeamBetaWindow_CreateTeam_DB(t *testing.T) {
 		t.Fatalf("Team project after the window ended: err %v, want ErrTeamBetaEnded", err)
 	}
 
+	// A paid Team project (checkout → billing webhook) is still created:
+	// it skips the beta gates and gets no beta window.
+	paidID, err := svc.CreateProjectForBilling(ctx, uid, email, "Paid Team", "test-team-paid", "fr-par", "team", nil, true)
+	if err != nil {
+		t.Fatalf("paid Team project after the window ended: %v", err)
+	}
+	t.Cleanup(func() { cleanupProject(t, pool, paidID) })
+	var paidEnd *time.Time
+	if err := pool.QueryRow(ctx, `SELECT beta_ends_at FROM projects WHERE id = $1`, paidID).Scan(&paidEnd); err != nil {
+		t.Fatal(err)
+	}
+	if paidEnd != nil {
+		t.Fatalf("paid Team project has beta_ends_at %v, want none", *paidEnd)
+	}
+
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", first.ID)
 	req := httptest.NewRequest(http.MethodDelete, "/platform/admin/projects/"+first.ID+"/suspend", nil)

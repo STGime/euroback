@@ -99,6 +99,7 @@ Shared login roles are created via the Scaleway console before their migrations 
 
 ## Mollie billing
 - Payment processor is Mollie (EU-headquartered). API keys in `eurobase-secrets` (`MOLLIE_API_KEY_TEST`/`_LIVE`, `MOLLIE_ENV`). Feature flag `BILLING_ENABLED` (handlers return 503 when off). Empty API key is legal (dev). Estonian VAT: below the threshold, invoices carry the §19 note, no VAT charged. Recurring flow: a first `sequenceType=first` payment establishes a mandate; the webhook then creates the subscription.
+- **A payment never moves a project between the shared cluster and a dedicated database.** The existing-project checkout (`CreateCheckout`) refuses a dedicated-database plan for a shared project and any other plan for a dedicated one (`checkPlanFitsProject`, 409); that move is the upgrade worker's (#685). New Team projects are bought through the new-project checkout, switched on with `TEAM_CHECKOUT_ENABLED=true` on the gateway (off by default: 503 `team_checkout_unavailable`; free beta Team projects are unaffected) and then only for accounts with Team beta access until Team launches (#1060): the webhook creates them with `Paid` set (no beta gates, no beta window, no `beta_grant` row). The webhook adopts a project left by a crashed attempt only when it is on the plan paid for, else it refunds.
 
 ## Auth
 - Custom auth in Go (email/password, magic links, OAuth). Anon key for public client access; service key for server-side only — never in client code.

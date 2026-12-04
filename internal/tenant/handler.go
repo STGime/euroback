@@ -48,6 +48,11 @@ type CreateProjectRequest struct {
 	// SSO-required org the session can't open — it would be unreachable
 	// the moment it's created.
 	Session *CreateSession `json:"-"`
+	// Paid: the project was paid for through the new-project checkout
+	// (set only by CreateProjectForBilling, never from a request body).
+	// A paid Team project skips the beta gates and gets no beta window
+	// or beta_grant row: its subscription is the one the webhook writes.
+	Paid bool `json:"-"`
 }
 
 // CreateSession is the part of the caller's session that decides which

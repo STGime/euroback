@@ -764,6 +764,8 @@ func main() {
 		ConsoleBaseURL: consoleBaseURL,
 		WebhookBaseURL: platformBaseURL,
 		Mode:           string(mollieEnv),
+		// Buying a Team project (#1060); off until Team launches.
+		TeamCheckoutEnabled: os.Getenv("TEAM_CHECKOUT_ENABLED") == "true",
 	}, billingEnabled).WithMetrics(metricsReg).WithStorage(s3Client).WithInvoiceMailer(emailService).WithDeveloperPool(developerPool)
 	if billingEnabled {
 		slog.Info("billing: enabled", "mollie_env", mollieEnv)

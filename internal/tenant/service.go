@@ -360,6 +360,7 @@ func (s *TenantService) CreateProjectForBilling(ctx context.Context, ownerID, em
 		Plan:          plan,
 		OrgID:         orgID,
 		OrgIDExplicit: orgIDExplicit,
+		Paid:          true,
 	})
 	// Two mid-payment races that both contradict option A's "user
 	// keeps their paid project; no lost money" promise unless we
@@ -395,6 +396,7 @@ func (s *TenantService) CreateProjectForBilling(ctx context.Context, ownerID, em
 			Plan:          plan,
 			OrgID:         nil,
 			OrgIDExplicit: true, // force personal
+			Paid:          true,
 		})
 	}
 	if err != nil {
@@ -485,7 +487,13 @@ func (s *TenantService) CreateProject(ctx context.Context, platformUserID, email
 	// exported *_BetaAccess helpers so the CreateProject path and the
 	// admin-lookup path can't drift on the query shape (M2 review
 	// minor #1 + M2b addition).
-	switch req.Plan {
+	// A paid project (checkout) was checked when the checkout started;
+	// the beta gates and the beta window are for free beta projects.
+	betaPlan := req.Plan
+	if req.Paid {
+		betaPlan = ""
+	}
+	switch betaPlan {
 	case "team":
 		granted, err := UserHasTeamBetaAccess(ctx, s.pool, platformUserID)
 		if err != nil {
@@ -503,7 +511,7 @@ func (s *TenantService) CreateProject(ctx context.Context, platformUserID, email
 			return nil, ErrLegalTeamBetaRequired
 		}
 	}
-	if req.Plan == "team" || req.Plan == "legal_team" {
+	if betaPlan == "team" || betaPlan == "legal_team" {
 		if ended, err := teamBetaEndedFor(ctx, s.pool, platformUserID); err != nil {
 			return nil, fmt.Errorf("check team beta window: %w", err)
 		} else if ended {
@@ -641,14 +649,14 @@ func (s *TenantService) CreateProject(ctx context.Context, platformUserID, email
 		         -- Team tiers are a free beta for TeamBetaDays (TeamBetaExpiry),
 		         -- one window per owner: a further Team project ends with
 		         -- the owner's earliest running window.
-		         CASE WHEN $7 IN ('team', 'legal_team') THEN LEAST(
+		         CASE WHEN $7 IN ('team', 'legal_team') AND NOT $10 THEN LEAST(
 		             now() + make_interval(days => $9),
 		             (SELECT min(o.beta_ends_at) FROM projects o
 		               WHERE o.owner_id = $1 AND o.beta_ends_at IS NOT NULL
 		                 AND o.status IN ('active', 'provisioning')))
 		         END)
 		 RETURNING id, created_at`,
-		ownerID, req.Name, slug, tempSchemaName, s3Bucket, req.Region, req.Plan, orgID, TeamBetaDays,
+		ownerID, req.Name, slug, tempSchemaName, s3Bucket, req.Region, req.Plan, orgID, TeamBetaDays, req.Paid,
 	).Scan(&projectID, &createdAt)
 	if err != nil {
 		// Auto-attach race: the org we looked up above was deleted
@@ -827,9 +835,10 @@ func (s *TenantService) CreateProject(ctx context.Context, platformUserID, email
 		}
 
 		// Record the closed-beta subscription so /billing shows a
-		// coherent state. Missing recorder or duplicate row (race)
+		// coherent state (free beta projects only: a paid project's
+		// subscription is written by the billing webhook). Missing recorder or duplicate row (race)
 		// is non-fatal; the project still provisions.
-		if s.betaGrants != nil {
+		if s.betaGrants != nil && !req.Paid {
 			_, err := s.betaGrants.RecordBetaGrant(ctx, projectID, req.Plan)
 			if err != nil {
 				slog.Warn("failed to record beta_grant subscription",

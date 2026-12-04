@@ -578,6 +578,20 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 		s.refundOrphanedPayment(ctx, payment, "price_resolve_failed")
 		return fmt.Errorf("resolve price for %s: %w", planCode, err)
 	}
+	// The recurring amount and the invoice use this price, so it must be
+	// what the customer was charged at checkout. A price changed in
+	// between (plan_limits for dedicated plans) refunds rather than
+	// billing a different amount than the one agreed to.
+	if want := mollie.AmountFromCents(priceCents, "EUR"); payment.Amount.Value != want.Value || payment.Amount.Currency != want.Currency {
+		slog.Error("billing.webhook.price_changed_since_checkout_will_refund",
+			"pending_project_id", pendingID,
+			"mollie_payment_id", payment.ID,
+			"paid", payment.Amount.Value,
+			"current_price", want.Value,
+		)
+		s.refundOrphanedPayment(ctx, payment, "price_changed_since_checkout")
+		return fmt.Errorf("plan %s price changed since checkout — payment %s refunded", planCode, payment.ID)
+	}
 
 	// Find-or-create the project. This is the crash-retry
 	// idempotency fix (#407 review 🟡 #2). CreateProject owns
@@ -592,11 +606,11 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 	// (should be extremely rare since we validate slug availability
 	// pre-Mollie, but defensive path exists).
 	var projectID string
-	var existingOwner string
+	var existingOwner, existingPlan string
 	err = s.pool.QueryRow(ctx,
-		`SELECT id, owner_id::text FROM public.projects WHERE slug = $1`,
+		`SELECT id, owner_id::text, plan FROM public.projects WHERE slug = $1`,
 		slug,
-	).Scan(&projectID, &existingOwner)
+	).Scan(&projectID, &existingOwner, &existingPlan)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		// Fresh path — no project yet, create one. Race-log for #610
@@ -656,6 +670,23 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 			)
 			s.refundOrphanedPayment(ctx, payment, "slug_conflict")
 			return fmt.Errorf("slug %q owned by different user", slug)
+		}
+		// A project left by a crashed earlier attempt was created on the
+		// plan paid for. Any other project under this slug (e.g. a Free
+		// one the owner created meanwhile) isn't that attempt: adopting it
+		// would bill a plan the project doesn't have (projects.plan isn't
+		// changed here, and for a dedicated plan its database doesn't exist).
+		if existingPlan != planCode {
+			slog.Error("billing.webhook.adopt_target_on_other_plan_will_refund",
+				"pending_project_id", pendingID,
+				"mollie_payment_id", payment.ID,
+				"slug", slug,
+				"project_id", projectID,
+				"project_plan", existingPlan,
+				"plan_code", planCode,
+			)
+			s.refundOrphanedPayment(ctx, payment, "adopt_target_other_plan")
+			return fmt.Errorf("adopt candidate %s is on plan %s, payment is for %s", projectID, existingPlan, planCode)
 		}
 		var existingSubCount int
 		if err := s.pool.QueryRow(ctx,

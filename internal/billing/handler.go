@@ -41,6 +41,7 @@ type checkoutResponse struct {
 //	ErrProjectNotFound     → 404 (not-found = not-owned; deliberate)
 //	ErrAlreadySubscribed   → 409 (also fired by the unique index race)
 //	ErrInvalidPlan         → 400
+//	ErrPlanNotForProject   → 409 (plan would move the data between databases)
 //	everything else        → 500 + slog.Error with the wrapped chain
 //
 // The 503 branch fires *before* JSON parsing so an accidental
@@ -88,6 +89,8 @@ func HandleCreateCheckout(svc *Service) http.HandlerFunc {
 				writeJSONError(w, http.StatusConflict, "billing_profile_required", "please add your billing details before continuing")
 			case errors.Is(err, ErrInvalidPlan):
 				writeJSONError(w, http.StatusBadRequest, "invalid_plan", err.Error())
+			case errors.Is(err, ErrPlanNotForProject):
+				writeJSONError(w, http.StatusConflict, "plan_not_for_project", "this project can't switch to that plan: to use it, create a new project on that plan")
 			default:
 				// Echo the chi request ID on the 500 body so a
 				// user reporting "checkout failed with error X"
@@ -229,6 +232,10 @@ func HandleNewProjectCheckout(svc *Service) http.HandlerFunc {
 				writeJSONError(w, http.StatusServiceUnavailable, "billing_disabled", "billing is not enabled in this environment")
 			case errors.Is(err, ErrInvalidPlan):
 				writeJSONError(w, http.StatusBadRequest, "invalid_plan", err.Error())
+			case errors.Is(err, ErrTeamBetaRequired):
+				writeJSONError(w, http.StatusForbidden, "team_beta_required", "Team projects are available to accounts with Team beta access")
+			case errors.Is(err, ErrTeamCheckoutDisabled):
+				writeJSONError(w, http.StatusServiceUnavailable, "team_checkout_unavailable", "Team projects can't be bought yet")
 			case errors.Is(err, ErrPlanNotPriced):
 				writeJSONError(w, http.StatusBadRequest, "plan_not_priced", "this plan is not available for direct checkout")
 			case errors.Is(err, ErrSlugTaken):
