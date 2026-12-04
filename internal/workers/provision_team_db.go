@@ -294,13 +294,15 @@ func (w *ProvisionTeamDatabaseWorker) Ensure(ctx context.Context, args jobs.Prov
 	defer cancel()
 
 	active, err := pollUntilActive(pollCtx, provider, inst.ProviderID, interval, logger)
+	stage := "poll"
 	if err == nil {
 		// Never used without encryption at rest (requested at create;
 		// switched on here if the provider didn't apply it).
+		stage = "encryption"
 		active, err = ensureEncrypted(ctx, provider, active, interval, logger)
 	}
 	if err != nil {
-		logger.Error("poll for active state failed", "error", err)
+		logger.Error("team database not usable", "stage", stage, "error", err)
 		// Tear down the provider-side instance and mark the row
 		// deleted_at=now() so the deprovision sweeper picks it up.
 		// (MarkFailed alone would leave a `failed`-state row invisible
@@ -310,11 +312,16 @@ func (w *ProvisionTeamDatabaseWorker) Ensure(ctx context.Context, args jobs.Prov
 		// with the same idempotency key, but at that point the
 		// instance is gone so Scaleway allocates a fresh one — that's
 		// the correct behaviour for a retry that follows a real failure.
-		bestEffortDelete(context.WithoutCancel(ctx), provider, inst.ProviderID, logger, "poll timeout")
+		bestEffortDelete(context.WithoutCancel(ctx), provider, inst.ProviderID, logger, stage+" failed")
 		if markErr := w.Repo.MarkDeleted(context.WithoutCancel(ctx), rec.ID); markErr != nil {
-			logger.Error("failed to mark row deleted after poll failure", "mark_error", markErr)
+			logger.Error("failed to mark row deleted after "+stage+" failure", "mark_error", markErr)
 		}
-		return nil, fmt.Errorf("poll: %w", err)
+		if isNonRetryable(err) {
+			// A refused request (auth, invalid) fails the same way on
+			// every attempt: don't create another instance per retry.
+			return nil, river.JobCancel(fmt.Errorf("%s: %w", stage, err))
+		}
+		return nil, fmt.Errorf("%s: %w", stage, err)
 	}
 
 	if err := w.Repo.UpdateState(ctx, rec.ID, dbprovider.StateActive, active.Host, active.Port); err != nil {
@@ -634,6 +641,12 @@ func ensureEncrypted(
 	}
 	encCtx, cancel := context.WithTimeout(ctx, defaultEncryptTimeout)
 	defer cancel()
+	// Scaleway reports encryption on as soon as the upgrade is accepted,
+	// while the instance still restarts a few times: only a run of
+	// settled ("ready") reads ends the wait, so the instance isn't
+	// handed out between two restarts.
+	const settledReadsNeeded = 3
+	settled := 0
 	for {
 		select {
 		case <-encCtx.Done():
@@ -651,7 +664,12 @@ func ensureEncrypted(
 		if cur.State == dbprovider.StateFailed {
 			return nil, errors.New("provider reports failed state while enabling encryption")
 		}
-		if cur.Encrypted && cur.State == dbprovider.StateActive && cur.Host != "" && cur.Port != 0 {
+		if cur.Encrypted && cur.Settled && cur.State == dbprovider.StateActive && cur.Host != "" && cur.Port != 0 {
+			settled++
+		} else {
+			settled = 0
+		}
+		if settled >= settledReadsNeeded {
 			logger.Info("encryption at rest on", "provider_instance_id", inst.ProviderID)
 			return cur, nil
 		}

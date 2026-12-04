@@ -60,6 +60,10 @@ type Instance struct {
 	// instance's storage. Every Team instance must have it
 	// (EnableEncryption when a provider created one without).
 	Encrypted bool
+	// Settled: the provider reports the instance idle and ready (Scaleway
+	// status "ready"), not restarting or reconfiguring. StateActive also
+	// covers a restart in progress.
+	Settled bool
 }
 
 // Snapshot is a point-in-time backup on the provider side. Retention
@@ -258,14 +262,14 @@ type Provider interface {
 	// error. Provider-side may schedule delayed deletion (Scaleway
 	// keeps deleted instances in cold storage for a short window);
 	// the Instance is gone from the caller's view immediately.
+	Delete(ctx context.Context, instanceID string) error
+
 	// EnableEncryption switches on encryption at rest for an instance
 	// that runs without it. Asynchronous on the provider side (the
 	// instance restarts briefly); callers poll Describe until
 	// Instance.Encrypted. Only for instances not yet serving a customer:
 	// on a live one it means short interruptions.
 	EnableEncryption(ctx context.Context, instanceID string) error
-
-	Delete(ctx context.Context, instanceID string) error
 
 	// Health reports current lifecycle state without side effects.
 	// Returns StateUnknown on unfamiliar provider states so callers

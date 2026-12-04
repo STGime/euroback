@@ -793,6 +793,7 @@ func mapScalewayInstance(in *scalewayInstance, region, username, password string
 	host, port := pickEndpoint(in.Endpoints)
 	return &Instance{
 		Encrypted:  in.Encryption != nil && in.Encryption.Enabled,
+		Settled:    strings.EqualFold(in.Status, "ready"),
 		ProviderID: in.ID,
 		Host:       host,
 		Port:       port,

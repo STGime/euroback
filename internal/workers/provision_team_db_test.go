@@ -327,7 +327,7 @@ func TestProvisionTeamDatabaseWorker_Timeout(t *testing.T) {
 	got := w.Timeout(stubJob(jobs.ProvisionTeamDatabaseArgs{}, 1))
 	want := defaultPollTimeout + defaultEncryptTimeout + provisionSlack
 	if got < want {
-		t.Fatalf("Timeout() = %v; want >= defaultPollTimeout + provisionSlack (%v) so outer River deadline outlasts pollUntilActive plus surrounding work",
+		t.Fatalf("Timeout() = %v; want >= defaultPollTimeout + defaultEncryptTimeout + provisionSlack (%v) so outer River deadline outlasts pollUntilActive plus surrounding work",
 			got, want)
 	}
 }
@@ -346,7 +346,7 @@ func testLogger() *slog.Logger {
 // instance must not be used).
 func TestEnsureEncrypted(t *testing.T) {
 	active := func(enc bool) *dbprovider.Instance {
-		return &dbprovider.Instance{ProviderID: "rdb-1", State: dbprovider.StateActive, Host: "h", Port: 5432, Encrypted: enc}
+		return &dbprovider.Instance{ProviderID: "rdb-1", State: dbprovider.StateActive, Host: "h", Port: 5432, Encrypted: enc, Settled: true}
 	}
 
 	t.Run("already encrypted", func(t *testing.T) {
@@ -360,14 +360,24 @@ func TestEnsureEncrypted(t *testing.T) {
 	t.Run("switched on", func(t *testing.T) {
 		var n atomic.Int32
 		m := &mockProvider{rawEncryption: true, describeFn: func(context.Context, string) (*dbprovider.Instance, error) {
-			if n.Add(1) < 3 {
-				return &dbprovider.Instance{ProviderID: "rdb-1", State: dbprovider.StateProvisioning}, nil
+			// Encrypted at once (as Scaleway reports it), then a restart
+			// in between ready reads: only three settled reads in a row count.
+			switch k := n.Add(1); {
+			case k == 1:
+				return &dbprovider.Instance{ProviderID: "rdb-1", State: dbprovider.StateProvisioning, Encrypted: true}, nil
+			case k == 3:
+				r := active(true)
+				r.Settled = false // "restarting" maps to StateActive
+				return r, nil
 			}
 			return active(true), nil
 		}}
 		inst, err := ensureEncrypted(context.Background(), m, active(false), time.Millisecond, testLogger())
 		if err != nil || !inst.Encrypted || m.enableEncryptCalls.Load() != 1 {
 			t.Fatalf("err %v, inst %+v, enable calls %d; want encrypted after one call", err, inst, m.enableEncryptCalls.Load())
+		}
+		if got := n.Load(); got < 6 { // 1 provisioning, 2 ready, 3 restarting, 4–6 ready
+			t.Errorf("returned after %d reads, want ≥ 6 (three settled reads after the restart)", got)
 		}
 	})
 
