@@ -323,8 +323,14 @@ func userIsProjectMember(ctx context.Context, pool *pgxpool.Pool, userID, projec
 }
 
 // userIsTeamProjectMember: the project is on a dedicated-database plan
-// (Team / Legal Team) and the user owns it or is a project member.
+// (Team / Legal Team) and the user owns it or is a project member (not
+// org-only access, like userIsProjectMember).
 func userIsTeamProjectMember(ctx context.Context, pool *pgxpool.Pool, userID, projectID string) (bool, error) {
+	// Canonical form only: uuid.Parse also accepts urn:uuid:… and braces,
+	// which the ::uuid cast below refuses.
+	if len(projectID) != 36 {
+		return false, nil
+	}
 	if _, err := uuid.Parse(projectID); err != nil {
 		return false, nil
 	}

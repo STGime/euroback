@@ -12,6 +12,7 @@
 		{ href: '/legal/sub-processors', title: 'Sub-processors', note: 'The current list, with location and purpose' },
 		{ href: '/legal/terms', title: 'Terms of Service', note: '' },
 		{ href: '/legal/sla', title: 'Service Level Agreement', note: '' },
+		{ href: '/legal/aup', title: 'Acceptable Use Policy', note: '' },
 		{ href: '/legal/privacy', title: 'Privacy Policy', note: '' },
 	];
 
@@ -64,13 +65,18 @@
 			});
 			sent = true;
 		} catch (err) {
-			errorMsg = err instanceof APIError ? err.message : 'The request could not be sent. Please try again, or write to dpo@eurobase.app.';
+			if (err instanceof APIError && err.status === 403) {
+				errorMsg = "Only the project's owner and its project members can request signed documents. Please ask the project owner.";
+			} else {
+				errorMsg = err instanceof APIError ? err.message : 'The request could not be sent. Please try again, or write to dpo@eurobase.app.';
+			}
 		} finally {
 			sending = false;
 		}
 	}
 
 	function close() {
+		if (sending) return;
 		open = false;
 		if (sent) {
 			sent = false;
@@ -84,7 +90,7 @@
 		<div>
 			<h2 class="text-lg font-semibold text-gray-900">Legal documents</h2>
 			<p class="mt-1 text-sm text-gray-500">
-				The agreements that apply to this project. You accepted them when you created your account.
+				The Terms and the Data Processing Agreement you accepted at signup, and the policies that go with them.
 			</p>
 		</div>
 		{#if isTeam}
@@ -116,7 +122,15 @@
 </div>
 
 {#if open}
-	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby="signed-docs-title">
+	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+	<div
+		class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+		role="dialog"
+		aria-modal="true"
+		aria-labelledby="signed-docs-title"
+		tabindex="-1"
+		onkeydown={(e) => { if (e.key === 'Escape') close(); }}
+	>
 		<div class="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg bg-white p-6 shadow-xl">
 			{#if sent}
 				<h3 id="signed-docs-title" class="text-lg font-semibold text-gray-900">Request sent</h3>
@@ -150,7 +164,8 @@
 
 				<label class="mt-4 block text-sm font-medium text-gray-700">
 					Company (legal name)
-					<input bind:value={company} maxlength="200" class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm" />
+					<!-- svelte-ignore a11y_autofocus -->
+					<input bind:value={company} maxlength="200" autofocus class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm" />
 				</label>
 				<label class="mt-3 block text-sm font-medium text-gray-700">
 					Registered address
@@ -168,7 +183,7 @@
 				{#if errorMsg}<p class="mt-3 text-sm text-red-600">{errorMsg}</p>{/if}
 
 				<div class="mt-6 flex justify-end gap-2">
-					<button onclick={close} class="cursor-pointer rounded-md border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Cancel</button>
+					<button onclick={close} disabled={sending} class="cursor-pointer rounded-md border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50">Cancel</button>
 					<button onclick={submit} disabled={!canSend} class="cursor-pointer rounded-md bg-eurobase-600 px-4 py-2 text-sm font-medium text-white hover:bg-eurobase-700 disabled:cursor-not-allowed disabled:opacity-50">
 						{sending ? 'Sending…' : 'Send request'}
 					</button>
