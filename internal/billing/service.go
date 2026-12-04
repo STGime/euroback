@@ -356,7 +356,6 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 	if !s.enabled {
 		return nil, ErrBillingDisabled
 	}
-
 	price, err := s.resolvePriceCents(ctx, planCode)
 	if err != nil {
 		return nil, err
@@ -365,9 +364,9 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 	// 1. Ownership check. Same query shape as tenant/context.go
 	// uses so error semantics match the rest of the platform.
 	var projectName, projectPlan string
-	var hasDedicatedDB bool
+	var hasDedicatedDB, billingSuspended bool
 	err = s.pool.QueryRow(ctx,
-		`SELECT p.name, p.plan,
+		`SELECT p.name, p.plan, p.billing_suspended_at IS NOT NULL,
 		        EXISTS (SELECT 1 FROM public.project_databases d
 		                 WHERE d.project_id = p.id AND d.deleted_at IS NULL
 		                   AND d.state IN ('provisioning', 'active', 'restoring'))
@@ -376,9 +375,13 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 		    AND (p.status = 'active'
 		         -- suspended because its subscription ended
 		         -- (dedicated_end.go): paying again brings it back
-		         OR (p.status = 'suspended' AND p.billing_suspended_at IS NOT NULL))`,
+		         OR (p.status = 'suspended' AND p.billing_suspended_at IS NOT NULL)
+		         -- suspended at the end of its Team beta window: paying
+		         -- for Team brings it back (endBetaOnPayment)
+		         OR (p.status = 'suspended' AND p.beta_expired_at IS NOT NULL
+		             AND p.plan IN ('team', 'legal_team')))`,
 		projectID, userID,
-	).Scan(&projectName, &projectPlan, &hasDedicatedDB)
+	).Scan(&projectName, &projectPlan, &billingSuspended, &hasDedicatedDB)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrProjectNotFound
 	}
@@ -394,6 +397,13 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 	// project that already has its database, on that same plan.
 	if err := checkPlanFitsProject(planCode, projectPlan, hasDedicatedDB); err != nil {
 		return nil, err
+	}
+	// Paying for a dedicated-database plan on a project (a beta project
+	// switching to paid) is switched on with new Team projects
+	// (Config.TeamCheckoutEnabled). A project whose paid subscription
+	// ended subscribes again regardless: it is being kept, not bought.
+	if isDedicatedPlan(planCode) && !s.config.TeamCheckoutEnabled && !billingSuspended {
+		return nil, ErrTeamCheckoutDisabled
 	}
 
 	// 1a. Require a billing profile BEFORE opening any Mollie work.
@@ -454,7 +464,9 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 		  WHERE EXISTS (SELECT 1 FROM public.projects
 		                 WHERE id = $1 AND owner_id = $5::uuid
 		                   AND (status = 'active'
-		                        OR (status = 'suspended' AND billing_suspended_at IS NOT NULL))
+		                        OR (status = 'suspended' AND billing_suspended_at IS NOT NULL)
+		                        OR (status = 'suspended' AND beta_expired_at IS NOT NULL
+		                            AND plan IN ('team', 'legal_team')))
 		                 -- serialises with the ended-project cleanup's claim
 		                 -- (tenant.TeamEndedCleanup), which locks the row
 		                 FOR SHARE)

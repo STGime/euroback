@@ -94,6 +94,40 @@ func reactivateAfterPlanEnd(ctx context.Context, tx pgx.Tx, projectID string) er
 	return nil
 }
 
+// endBetaOnPayment ends a Team beta when the project's first payment is
+// confirmed, inside the activation's transaction: the free beta record
+// (status 'beta_grant') is closed, the beta window cleared (end date,
+// reminder, expiry), and a project the window suspended is reactivated.
+// A suspension for any other reason stays. Returns whether it reactivated
+// the project. No-op for a project that never was in the beta.
+func endBetaOnPayment(ctx context.Context, tx pgx.Tx, projectID string) (bool, error) {
+	if _, err := tx.Exec(ctx,
+		`UPDATE public.subscriptions
+		    SET status = 'canceled', canceled_at = COALESCE(canceled_at, now())
+		  WHERE project_id = $1 AND status = 'beta_grant'`, projectID); err != nil {
+		return false, fmt.Errorf("close beta record: %w", err)
+	}
+	var reactivated bool
+	err := tx.QueryRow(ctx,
+		`UPDATE public.projects p
+		    SET status = CASE WHEN p.status = 'suspended' AND p.beta_expired_at IS NOT NULL
+		                           AND p.billing_suspended_at IS NULL
+		                      THEN 'active' ELSE p.status END,
+		        beta_ends_at = NULL, beta_reminded_at = NULL, beta_expired_at = NULL
+		   FROM (SELECT status, beta_expired_at, billing_suspended_at FROM public.projects WHERE id = $1) old
+		  WHERE p.id = $1
+		    AND (p.beta_ends_at IS NOT NULL OR p.beta_expired_at IS NOT NULL OR p.beta_reminded_at IS NOT NULL)
+		 RETURNING old.status = 'suspended' AND old.beta_expired_at IS NOT NULL AND old.billing_suspended_at IS NULL`,
+		projectID).Scan(&reactivated)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("end beta window: %w", err)
+	}
+	return reactivated, nil
+}
+
 // endedSubscriptionSQL matches a subscription still in the state it was
 // selected in ($2): past_due, or active with a cancel at period end.
 const endedSubscriptionSQL = `status = $2 AND (status <> 'active' OR canceled_at IS NOT NULL)`

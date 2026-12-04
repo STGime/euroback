@@ -2,6 +2,7 @@ package tenant
 
 import (
 	"context"
+	"fmt"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -247,5 +248,45 @@ func TestTeamBetaWindow_CreateTeam_DB(t *testing.T) {
 	AdminUnsuspendProject(pool)(rec, req)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "team_beta_ended") {
 		t.Fatalf("unsuspend of a window suspension: %d %s, want 409 team_beta_ended", rec.Code, rec.Body.String())
+	}
+}
+
+// An owner whose beta project switched to paid gets no further free beta
+// window: their next Team projects are bought.
+func TestTeamBetaEndedFor_ConvertedOwner_DB(t *testing.T) {
+	pool := setupTestDB(t)
+	ctx := context.Background()
+	uid := insertTestPlatformUser(t, pool, fmt.Sprintf("beta-converted-%d@test.eurobase.local", time.Now().UnixNano()))
+	slug := fmt.Sprintf("test-beta-conv-%d", time.Now().UnixNano())
+	var pid string
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO projects (owner_id, name, slug, schema_name, s3_bucket, region, plan, status)
+		 VALUES ($1, 'Conv', $2, $3, $4, 'fr-par', 'team', 'active') RETURNING id`,
+		uid, slug, "tenant_"+strings.ReplaceAll(slug, "-", "_"), "eurobase-"+slug).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM public.subscriptions WHERE project_id = $1`, pid)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, pid)
+	})
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO public.subscriptions (project_id, plan, price_cents, currency, billing_interval, status, started_at)
+		 VALUES ($1, 'team', 0, 'EUR', '1 month', 'beta_grant', now())`, pid); err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := teamBetaEndedFor(ctx, pool, uid); err != nil || ended {
+		t.Fatalf("running beta: ended = %v (%v), want false", ended, err)
+	}
+	// Switched to paid: beta record closed, a paid subscription.
+	if _, err := pool.Exec(ctx, `UPDATE public.subscriptions SET status = 'canceled', canceled_at = now() WHERE project_id = $1`, pid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO public.subscriptions (project_id, mollie_customer_id, mollie_subscription_id, plan, price_cents, currency, billing_interval, status, started_at)
+		 VALUES ($1, 'cst_conv', $2, 'team', 14900, 'EUR', '1 month', 'active', now())`, pid, "sub_conv_"+slug); err != nil {
+		t.Fatal(err)
+	}
+	if ended, err := teamBetaEndedFor(ctx, pool, uid); err != nil || !ended {
+		t.Fatalf("converted owner: ended = %v (%v), want true", ended, err)
 	}
 }

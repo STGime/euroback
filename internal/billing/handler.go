@@ -89,6 +89,8 @@ func HandleCreateCheckout(svc *Service) http.HandlerFunc {
 				writeJSONError(w, http.StatusConflict, "billing_profile_required", "please add your billing details before continuing")
 			case errors.Is(err, ErrInvalidPlan):
 				writeJSONError(w, http.StatusBadRequest, "invalid_plan", err.Error())
+			case errors.Is(err, ErrTeamCheckoutDisabled):
+				writeJSONError(w, http.StatusServiceUnavailable, "team_checkout_unavailable", "Team can't be paid for yet")
 			case errors.Is(err, ErrPlanNotForProject):
 				writeJSONError(w, http.StatusConflict, "plan_not_for_project", "this project can't switch to that plan: to use it, create a new project on that plan")
 			default:
@@ -283,6 +285,9 @@ func HandleNewProjectCheckout(svc *Service) http.HandlerFunc {
 type configResponse struct {
 	Enabled bool   `json:"enabled"`
 	Mode    string `json:"mode"`
+	// TeamCheckout: Team can be paid for (TEAM_CHECKOUT_ENABLED); the
+	// console shows the Team payment buttons only then.
+	TeamCheckout bool `json:"team_checkout"`
 }
 
 // HandleGetConfig is GET /platform/billing/config. Returns the
@@ -299,8 +304,9 @@ func HandleGetConfig(svc *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(configResponse{
-			Enabled: svc.Enabled(),
-			Mode:    svc.Mode(),
+			Enabled:      svc.Enabled(),
+			Mode:         svc.Mode(),
+			TeamCheckout: svc.Enabled() && svc.config.TeamCheckoutEnabled,
 		})
 	}
 }

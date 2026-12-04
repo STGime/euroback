@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/eurobase/euroback/internal/audit"
 	"github.com/eurobase/euroback/internal/billing/mollie"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -470,9 +471,19 @@ func (s *Service) activateFromFirstPayment(ctx context.Context, payment *mollie.
 	if err := reactivateAfterPlanEnd(ctx, tx, projectID); err != nil {
 		return err
 	}
+	// A Team beta project paying for itself: the beta ends here.
+	betaReactivated, err := endBetaOnPayment(ctx, tx, projectID)
+	if err != nil {
+		return err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit activation: %w", err)
+	}
+	if betaReactivated {
+		audit.NewService(s.pool).Log(ctx, projectID, "", "system", audit.ActionProjectUnsuspended,
+			audit.WithTarget("project", projectID),
+			audit.WithMetadata(map[string]interface{}{"reason": "Team beta converted to a paid subscription"}))
 	}
 
 	slog.Info("billing.webhook.activated",

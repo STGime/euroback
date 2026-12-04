@@ -47,7 +47,7 @@ func TestCreateCheckout_PlanMustFitProject(t *testing.T) {
 	pool := handoverTestDB(t)
 	ctx := context.Background()
 	fake, client := newFakeMollie(t)
-	svc := NewService(pool, client, Config{}, true)
+	svc := NewService(pool, client, Config{TeamCheckoutEnabled: true}, true)
 	setTeamPrice(t, pool)
 
 	u := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())

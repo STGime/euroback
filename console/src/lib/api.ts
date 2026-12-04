@@ -3708,6 +3708,8 @@ export interface FunctionMetrics {
 export interface BillingConfig {
 	enabled: boolean;
 	mode: 'test' | 'live' | '';
+	/** Team can be paid for (new projects and beta projects converting). */
+	team_checkout?: boolean;
 }
 
 /** Live subscription for a project, returned by
