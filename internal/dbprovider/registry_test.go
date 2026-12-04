@@ -24,6 +24,7 @@ func (s *stubProvider) Restore(context.Context, string, RestoreSource) (*Instanc
 	return nil, nil
 }
 func (s *stubProvider) Delete(context.Context, string) error         { return nil }
+func (s *stubProvider) EnableEncryption(context.Context, string) error { return nil }
 func (s *stubProvider) Health(context.Context, string) (State, error) { return StateActive, nil }
 func (s *stubProvider) Describe(context.Context, string) (*Instance, error) {
 	return &Instance{State: StateActive}, nil

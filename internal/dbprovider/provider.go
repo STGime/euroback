@@ -56,6 +56,14 @@ type Instance struct {
 	State      State
 	Region     string
 	CreatedAt  time.Time
+	// Encrypted: the provider reports encryption at rest on for the
+	// instance's storage. Every Team instance must have it
+	// (EnableEncryption when a provider created one without).
+	Encrypted bool
+	// Settled: the provider reports the instance idle and ready (Scaleway
+	// status "ready"), not restarting or reconfiguring. StateActive also
+	// covers a restart in progress.
+	Settled bool
 }
 
 // Snapshot is a point-in-time backup on the provider side. Retention
@@ -165,21 +173,25 @@ type SetBackupScheduleOpts struct {
 type Size string
 
 const (
-	SizeSmall  Size = "small"
-	SizeMedium Size = "medium"
-	SizeLarge  Size = "large"
+	SizeSmall Size = "small"
+	// SizeStandard is the Team default (#1055): a production node class
+	// (Scaleway db-play2-nano, 2 vCPU / 4 GB, HA-capable).
+	SizeStandard Size = "standard"
+	SizeMedium   Size = "medium"
+	SizeLarge    Size = "large"
 )
 
 // DefaultTeamSize is the instance size every Team / Legal-Team project gets
-// — at project creation and on a Pro→Team upgrade alike (#682). Small =
-// Scaleway db-dev-s: right-sized for the €149 / €89 Team price points (see
-// provision_team_db.go); no HA on that tier — a customer who needs it gets
-// an online resize to db-gp-s first.
-const DefaultTeamSize = SizeSmall
+// — at project creation and on a Pro→Team upgrade alike (#682). Standard =
+// Scaleway db-play2-nano (#1055): a production node class that can run HA,
+// unlike db-dev-s (SizeSmall, the development tier), which Team used
+// before. Existing instances keep their node until resized.
+const DefaultTeamSize = SizeStandard
 
 // Connection budget on a dedicated instance (#682). Scaleway's PostgreSQL
 // max_connections default is 100 on every engine version and node type
-// (not hot-configurable); we keep it — db-dev-s has 2 GB RAM.
+// (not hot-configurable on db-dev-s; db-play2-nano defaults to 150); the
+// budget below is sized for 100.
 const (
 	// ReadonlyConnLimit caps eurobase_readonly (the read-only URL on the
 	// console Connection page: BI tools, dashboards).
@@ -251,6 +263,13 @@ type Provider interface {
 	// keeps deleted instances in cold storage for a short window);
 	// the Instance is gone from the caller's view immediately.
 	Delete(ctx context.Context, instanceID string) error
+
+	// EnableEncryption switches on encryption at rest for an instance
+	// that runs without it. Asynchronous on the provider side (the
+	// instance restarts briefly); callers poll Describe until
+	// Instance.Encrypted. Only for instances not yet serving a customer:
+	// on a live one it means short interruptions.
+	EnableEncryption(ctx context.Context, instanceID string) error
 
 	// Health reports current lifecycle state without side effects.
 	// Returns StateUnknown on unfamiliar provider states so callers

@@ -80,6 +80,10 @@ const (
 	// slack (or vice versa) fails the test rather than silently
 	// re-introducing the bug fixed here.
 	provisionSlack = 5 * time.Minute
+	// defaultEncryptTimeout bounds ensureEncrypted's wait when an
+	// instance came up without encryption at rest and it is switched on
+	// before first use (about 7–10 min on Scaleway, measured 2026-12-03).
+	defaultEncryptTimeout = 20 * time.Minute
 )
 
 // Timeout overrides River's 1-minute default. pollUntilActive alone
@@ -94,7 +98,7 @@ const (
 // instance time to reach `ready`. Root cause of the myteam project
 // provisioning loop that never converged.
 func (w *ProvisionTeamDatabaseWorker) Timeout(*river.Job[jobs.ProvisionTeamDatabaseArgs]) time.Duration {
-	return defaultPollTimeout + provisionSlack
+	return defaultPollTimeout + defaultEncryptTimeout + provisionSlack
 }
 
 func (w *ProvisionTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[jobs.ProvisionTeamDatabaseArgs]) error {
@@ -213,33 +217,18 @@ func (w *ProvisionTeamDatabaseWorker) Ensure(ctx context.Context, args jobs.Prov
 
 	size := dbprovider.Size(args.Size)
 	if size == "" {
-		// SizeSmall = Scaleway db-dev-s (2 vCPU / 2 GB RAM) with a
-		// 50 GB `sbs_5k` volume (see dbprovider/scaleway.go —
-		// SizeSmall's volume is 50 GB, NOT 10 GB, to stay ≥ Team's
-		// plan_limits.db_size_mb=100 GB… wait, 50 < 100 — see below).
+		// DefaultTeamSize = SizeStandard = Scaleway db-play2-nano
+		// (2 vCPU / 4 GB RAM, production node class, HA-capable; #1055)
+		// with a 50 GB `sbs_5k` volume and encryption at rest requested
+		// at create (ensureEncrypted switches it on if the provider
+		// didn't apply it). Team ran on db-dev-s (SizeSmall, Scaleway's
+		// development tier, no HA) before; instances created then keep
+		// their node until resized.
 		//
-		// Right-sized for the €149/mo Team price point + the SMB
-		// buyer profile (<5k signed-up users, <10 GB active DB, <100
-		// req/s). Previous default (SizeMedium = db-gp-s, 8 vCPU /
-		// 32 GB RAM, 50 GB) was ~€115-136/mo of Scaleway spend on a
-		// €149/mo tier — near-zero gross margin once support + backup
-		// storage + fixed platform costs land. Compute downsize is
-		// the ~€60/mo win; storage delta 50→10 GB was only ~€4/mo
-		// and would have collided with plan_limits.db_size_mb (see
-		// the map comment). Keep compute down, keep storage at 50 GB.
-		//
-		// Note: 50 GB starter is still below the 100 GB db_size_mb
-		// plan cap, so a customer approaching their cap still needs
-		// an online volume resize (or a plan_limits bump). Follow-up
-		// #366 makes volume_type + volume_size env-configurable so
-		// ops can lift specific projects without a code change.
-		//
-		// HA note: Scaleway HA requires the gp compute tier. On
-		// db-dev-s (starter), IsHaCluster is unavailable — a Team
-		// customer who needs failover-on-primary-loss goes through
-		// an online compute upgrade to db-gp-s first, THEN enables
-		// HA. Marketing surfaces (DPA Annex 2, /security) must not
-		// promise HA as a starter-shape capability.
+		// The 50 GB starter is below Team's 100 GB db_size_mb plan cap,
+		// so a customer approaching it needs an online volume resize
+		// (#366). HA (Team HA) is a separate step: IsHaCluster stays
+		// false at create.
 		size = dbprovider.DefaultTeamSize
 	}
 
@@ -305,8 +294,15 @@ func (w *ProvisionTeamDatabaseWorker) Ensure(ctx context.Context, args jobs.Prov
 	defer cancel()
 
 	active, err := pollUntilActive(pollCtx, provider, inst.ProviderID, interval, logger)
+	stage := "poll"
+	if err == nil {
+		// Never used without encryption at rest (requested at create;
+		// switched on here if the provider didn't apply it).
+		stage = "encryption"
+		active, err = ensureEncrypted(ctx, provider, active, interval, logger)
+	}
 	if err != nil {
-		logger.Error("poll for active state failed", "error", err)
+		logger.Error("team database not usable", "stage", stage, "error", err)
 		// Tear down the provider-side instance and mark the row
 		// deleted_at=now() so the deprovision sweeper picks it up.
 		// (MarkFailed alone would leave a `failed`-state row invisible
@@ -316,11 +312,16 @@ func (w *ProvisionTeamDatabaseWorker) Ensure(ctx context.Context, args jobs.Prov
 		// with the same idempotency key, but at that point the
 		// instance is gone so Scaleway allocates a fresh one — that's
 		// the correct behaviour for a retry that follows a real failure.
-		bestEffortDelete(context.WithoutCancel(ctx), provider, inst.ProviderID, logger, "poll timeout")
+		bestEffortDelete(context.WithoutCancel(ctx), provider, inst.ProviderID, logger, stage+" failed")
 		if markErr := w.Repo.MarkDeleted(context.WithoutCancel(ctx), rec.ID); markErr != nil {
-			logger.Error("failed to mark row deleted after poll failure", "mark_error", markErr)
+			logger.Error("failed to mark row deleted after "+stage+" failure", "mark_error", markErr)
 		}
-		return nil, fmt.Errorf("poll: %w", err)
+		if isNonRetryable(err) {
+			// A refused request (auth, invalid) fails the same way on
+			// every attempt: don't create another instance per retry.
+			return nil, river.JobCancel(fmt.Errorf("%s: %w", stage, err))
+		}
+		return nil, fmt.Errorf("%s: %w", stage, err)
 	}
 
 	if err := w.Repo.UpdateState(ctx, rec.ID, dbprovider.StateActive, active.Host, active.Port); err != nil {
@@ -613,6 +614,64 @@ func pollUntilActive(
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(interval):
+		}
+	}
+}
+
+// ensureEncrypted returns inst when the provider reports encryption at rest
+// on; otherwise it switches encryption on and polls until the instance is
+// active and encrypted again (bounded by defaultEncryptTimeout). For
+// instances not yet serving a customer only (new or restored): enabling
+// encryption restarts the instance a few times. An error means the
+// instance must not be used.
+func ensureEncrypted(
+	ctx context.Context,
+	provider dbprovider.Provider,
+	inst *dbprovider.Instance,
+	interval time.Duration,
+	logger *slog.Logger,
+) (*dbprovider.Instance, error) {
+	if inst.Encrypted {
+		return inst, nil
+	}
+	logger.Warn("instance is ready without encryption at rest; enabling it before first use",
+		"provider_instance_id", inst.ProviderID)
+	if err := provider.EnableEncryption(ctx, inst.ProviderID); err != nil {
+		return nil, fmt.Errorf("enable encryption: %w", err)
+	}
+	encCtx, cancel := context.WithTimeout(ctx, defaultEncryptTimeout)
+	defer cancel()
+	// Scaleway reports encryption on as soon as the upgrade is accepted,
+	// while the instance still restarts a few times: only a run of
+	// settled ("ready") reads ends the wait, so the instance isn't
+	// handed out between two restarts.
+	const settledReadsNeeded = 3
+	settled := 0
+	for {
+		select {
+		case <-encCtx.Done():
+			return nil, fmt.Errorf("encryption at rest not on after %s: %w", defaultEncryptTimeout, encCtx.Err())
+		case <-time.After(interval):
+		}
+		cur, err := provider.Describe(encCtx, inst.ProviderID)
+		if err != nil {
+			if isNonRetryable(err) {
+				return nil, err
+			}
+			logger.Warn("describe errored while waiting for encryption", "error", err)
+			continue
+		}
+		if cur.State == dbprovider.StateFailed {
+			return nil, errors.New("provider reports failed state while enabling encryption")
+		}
+		if cur.Encrypted && cur.Settled && cur.State == dbprovider.StateActive && cur.Host != "" && cur.Port != 0 {
+			settled++
+		} else {
+			settled = 0
+		}
+		if settled >= settledReadsNeeded {
+			logger.Info("encryption at rest on", "provider_instance_id", inst.ProviderID)
+			return cur, nil
 		}
 	}
 }

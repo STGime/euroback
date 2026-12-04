@@ -120,7 +120,8 @@ const (
 // type. Node names below are Scaleway's SMB catalogue — check the
 // dashboard for the current list before adding new sizes.
 var scalewayNodeType = map[Size]string{
-	SizeSmall:  "db-dev-s",  // 2 vCPU / 2 GB RAM (Scaleway API, 2026-09-26) — Team default (DefaultTeamSize)
+	SizeSmall:    "db-dev-s",      // 2 vCPU / 2 GB RAM (Scaleway API, 2026-09-26) — development tier, no HA
+	SizeStandard: "db-play2-nano", // 2 vCPU / 4 GB RAM, HA-capable — Team default (DefaultTeamSize, #1055)
 	SizeMedium: "db-gp-s",   // 8 vCPU / 32 GB RAM (Scaleway API, 2026-09-26) — HA-capable
 	SizeLarge:  "db-gp-m",   // larger gp tier — high-traffic Team projects (check specs before use)
 }
@@ -137,8 +138,9 @@ var scalewayNodeType = map[Size]string{
 // future SizeXSmall or dev tier lands with a real 10 GB ceiling,
 // add it as a new Size, don't shrink SizeSmall.
 var scalewayVolumeSizeGB = map[Size]int{
-	SizeSmall:  50,
-	SizeMedium: 50,
+	SizeSmall:    50,
+	SizeStandard: 50,
+	SizeMedium:   50,
 	SizeLarge:  200,
 }
 
@@ -192,6 +194,13 @@ type scalewayInstance struct {
 	Engine     string                    `json:"engine"`
 	Tags       []string                  `json:"tags,omitempty"`
 	InitSets   []scalewayInstanceSetting `json:"init_settings,omitempty"`
+	Encryption *scalewayEncryption       `json:"encryption,omitempty"`
+}
+
+// scalewayEncryption is the instance's encryption at rest (RDB v1
+// `encryption.enabled`, on create and in the instance read back).
+type scalewayEncryption struct {
+	Enabled bool `json:"enabled"`
 }
 
 type scalewayEndpoint struct {
@@ -221,6 +230,9 @@ type scalewayCreateInstanceRequest struct {
 	VolumeType      string   `json:"volume_type"`
 	VolumeSize      int64    `json:"volume_size"` // bytes
 	BackupSameRegion bool     `json:"backup_same_region"`
+	// Encryption at rest, requested at create (the instance can't be
+	// read before it is on). Always on for Team instances.
+	Encryption *scalewayEncryption `json:"encryption,omitempty"`
 }
 
 type scalewayBackup struct {
@@ -280,7 +292,7 @@ func (s *Scaleway) Provision(ctx context.Context, opts ProvisionOpts) (*Instance
 	if size == "" {
 		// Provider-layer fallback for callers that don't pass a Size
 		// (test scripts, one-off tooling). The Team-tier worker
-		// (workers/provision_team_db.go) always passes SizeSmall
+		// (workers/provision_team_db.go) always passes DefaultTeamSize
 		// explicitly today; this default only matters if a new
 		// caller lands without setting Size. Kept at SizeMedium for
 		// backward compat with pre-team-tier callers.
@@ -335,6 +347,7 @@ func (s *Scaleway) Provision(ctx context.Context, opts ProvisionOpts) (*Instance
 		// sbs doesn't.
 		VolumeSize:       int64(volGB) * 1_000_000_000, // decimal GB → bytes
 		BackupSameRegion: true,
+		Encryption:       &scalewayEncryption{Enabled: true},
 	}
 
 	var out scalewayInstance
@@ -501,6 +514,21 @@ func (s *Scaleway) Restore(ctx context.Context, instanceID string, source Restor
 	// M1 we return the source's Username with an empty Password;
 	// the M4 rotation endpoint handles setting a fresh one.
 	return mapScalewayInstance(&out, region, "eurobase_owner", ""), nil
+}
+
+// EnableEncryption — see Provider. RDB v1 UpgradeInstance with
+// `enable_encryption` (POST …/instances/{id}/upgrade); the scw CLI's
+// `instance upgrade enable-encryption=true` doesn't send it (2.53 answers
+// "Nothing to do" client-side), so it goes through the API directly.
+func (s *Scaleway) EnableEncryption(ctx context.Context, instanceID string) error {
+	if instanceID == "" {
+		return fmt.Errorf("%w: instanceID required", ErrInvalidRequest)
+	}
+	path := fmt.Sprintf("/rdb/v1/regions/%s/instances/%s/upgrade", s.defaultRegion, instanceID)
+	body := struct {
+		EnableEncryption bool `json:"enable_encryption"`
+	}{true}
+	return s.do(ctx, http.MethodPost, path, body, nil)
 }
 
 // scalewaySetBackupScheduleRequest is the UpdateInstance body that sets
@@ -764,6 +792,8 @@ func mapScalewayStatus(status string) State {
 func mapScalewayInstance(in *scalewayInstance, region, username, password string) *Instance {
 	host, port := pickEndpoint(in.Endpoints)
 	return &Instance{
+		Encrypted:  in.Encryption != nil && in.Encryption.Enabled,
+		Settled:    strings.EqualFold(in.Status, "ready"),
 		ProviderID: in.ID,
 		Host:       host,
 		Port:       port,

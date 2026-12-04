@@ -14,9 +14,9 @@ import (
 func TestRestoreTeamDatabaseWorker_Timeout(t *testing.T) {
 	w := &RestoreTeamDatabaseWorker{}
 	got := w.Timeout(stubJob(jobs.RestoreTeamDatabaseArgs{}, 1))
-	want := defaultRestorePollTimeout + restoreSlack
+	want := defaultRestorePollTimeout + defaultEncryptTimeout + restoreSlack
 	if got < want {
-		t.Fatalf("Timeout() = %v; want >= defaultRestorePollTimeout + restoreSlack (%v) so outer River deadline outlasts pollUntilActive plus surrounding work",
+		t.Fatalf("Timeout() = %v; want >= defaultRestorePollTimeout + defaultEncryptTimeout + restoreSlack (%v) so outer River deadline outlasts pollUntilActive plus surrounding work",
 			got, want)
 	}
 }

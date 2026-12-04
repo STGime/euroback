@@ -43,6 +43,20 @@ type mockProvider struct {
 	healthFn            func(ctx context.Context, id string) (dbprovider.State, error)
 	setBackupScheduleFn func(ctx context.Context, id string, opts dbprovider.SetBackupScheduleOpts) error
 	describeHits        atomic.Int32
+	// rawEncryption: Describe returns describeFn's Encrypted as is.
+	// Otherwise every described instance reports encryption on, so
+	// tests that don't care about it never take the enable path.
+	rawEncryption      bool
+	enableEncryptionFn func(ctx context.Context, id string) error
+	enableEncryptCalls atomic.Int32
+}
+
+func (m *mockProvider) EnableEncryption(ctx context.Context, id string) error {
+	m.enableEncryptCalls.Add(1)
+	if m.enableEncryptionFn == nil {
+		return nil
+	}
+	return m.enableEncryptionFn(ctx, id)
 }
 
 func (m *mockProvider) Name() string { return m.name }
@@ -66,7 +80,13 @@ func (m *mockProvider) Health(ctx context.Context, id string) (dbprovider.State,
 }
 func (m *mockProvider) Describe(ctx context.Context, id string) (*dbprovider.Instance, error) {
 	m.describeHits.Add(1)
-	return m.describeFn(ctx, id)
+	inst, err := m.describeFn(ctx, id)
+	if err == nil && inst != nil && !m.rawEncryption {
+		c := *inst
+		c.Encrypted = true
+		inst = &c
+	}
+	return inst, err
 }
 func (m *mockProvider) SetBackupSchedule(ctx context.Context, id string, opts dbprovider.SetBackupScheduleOpts) error {
 	if m.setBackupScheduleFn == nil {
@@ -305,9 +325,9 @@ func TestProvisionTeamDatabaseWorker_CancelsOnMissingCipher(t *testing.T) {
 func TestProvisionTeamDatabaseWorker_Timeout(t *testing.T) {
 	w := &ProvisionTeamDatabaseWorker{}
 	got := w.Timeout(stubJob(jobs.ProvisionTeamDatabaseArgs{}, 1))
-	want := defaultPollTimeout + provisionSlack
+	want := defaultPollTimeout + defaultEncryptTimeout + provisionSlack
 	if got < want {
-		t.Fatalf("Timeout() = %v; want >= defaultPollTimeout + provisionSlack (%v) so outer River deadline outlasts pollUntilActive plus surrounding work",
+		t.Fatalf("Timeout() = %v; want >= defaultPollTimeout + defaultEncryptTimeout + provisionSlack (%v) so outer River deadline outlasts pollUntilActive plus surrounding work",
 			got, want)
 	}
 }
@@ -318,4 +338,66 @@ const testCipherKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" // 32 zero 
 // output doesn't clutter -v runs.
 func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// ensureEncrypted: an encrypted instance passes untouched; one without
+// encryption gets it switched on and is returned once the provider reports
+// it active and encrypted; one that never gets there is an error (the
+// instance must not be used).
+func TestEnsureEncrypted(t *testing.T) {
+	active := func(enc bool) *dbprovider.Instance {
+		return &dbprovider.Instance{ProviderID: "rdb-1", State: dbprovider.StateActive, Host: "h", Port: 5432, Encrypted: enc, Settled: true}
+	}
+
+	t.Run("already encrypted", func(t *testing.T) {
+		m := &mockProvider{rawEncryption: true}
+		inst, err := ensureEncrypted(context.Background(), m, active(true), time.Millisecond, testLogger())
+		if err != nil || inst == nil || m.enableEncryptCalls.Load() != 0 {
+			t.Fatalf("err %v, enable calls %d; want no call", err, m.enableEncryptCalls.Load())
+		}
+	})
+
+	t.Run("switched on", func(t *testing.T) {
+		var n atomic.Int32
+		m := &mockProvider{rawEncryption: true, describeFn: func(context.Context, string) (*dbprovider.Instance, error) {
+			// Encrypted at once (as Scaleway reports it), then a restart
+			// in between ready reads: only three settled reads in a row count.
+			switch k := n.Add(1); {
+			case k == 1:
+				return &dbprovider.Instance{ProviderID: "rdb-1", State: dbprovider.StateProvisioning, Encrypted: true}, nil
+			case k == 3:
+				r := active(true)
+				r.Settled = false // "restarting" maps to StateActive
+				return r, nil
+			}
+			return active(true), nil
+		}}
+		inst, err := ensureEncrypted(context.Background(), m, active(false), time.Millisecond, testLogger())
+		if err != nil || !inst.Encrypted || m.enableEncryptCalls.Load() != 1 {
+			t.Fatalf("err %v, inst %+v, enable calls %d; want encrypted after one call", err, inst, m.enableEncryptCalls.Load())
+		}
+		if got := n.Load(); got < 6 { // 1 provisioning, 2 ready, 3 restarting, 4–6 ready
+			t.Errorf("returned after %d reads, want ≥ 6 (three settled reads after the restart)", got)
+		}
+	})
+
+	t.Run("never encrypted", func(t *testing.T) {
+		m := &mockProvider{rawEncryption: true, describeFn: func(context.Context, string) (*dbprovider.Instance, error) {
+			return active(false), nil
+		}}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		if _, err := ensureEncrypted(ctx, m, active(false), time.Millisecond, testLogger()); err == nil {
+			t.Fatal("instance that never got encryption accepted")
+		}
+	})
+
+	t.Run("enable refused", func(t *testing.T) {
+		m := &mockProvider{rawEncryption: true, enableEncryptionFn: func(context.Context, string) error {
+			return dbprovider.ErrInvalidRequest
+		}}
+		if _, err := ensureEncrypted(context.Background(), m, active(false), time.Millisecond, testLogger()); err == nil {
+			t.Fatal("refused enable accepted")
+		}
+	})
 }
