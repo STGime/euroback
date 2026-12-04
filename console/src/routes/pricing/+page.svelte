@@ -342,7 +342,7 @@
 			<!--
 				Team card — closed-beta gate (Team-tier M2).
 				  * hasTeamBeta = true  → live "Create Team project" CTA,
-				                          "Free during closed beta" price.
+				                          "Closed beta, by invitation" note (no free trial).
 				  * hasTeamBeta = false → "Coming soon" pill, muted price,
 				                          no CTA (existing pre-M2 behaviour).
 				The card structure stays the same either way so the grid
@@ -358,7 +358,7 @@
 						<span class="text-4xl font-bold text-gray-900">€149</span>
 						<span class="text-sm text-gray-500">/mo per Team project</span>
 					</div>
-					<p class="mt-1 text-xs text-emerald-700 font-medium">Free during closed beta.</p>
+					<p class="mt-1 text-xs text-emerald-700 font-medium">Closed beta, by invitation. No free trial.</p>
 					<p class="mt-2 text-xs text-gray-500">Each Team project has its own dedicated Postgres. Your other projects keep their own plan: <strong>€25/mo</strong> Pro (shared cluster, plenty for internal tooling) or Free.</p>
 				</div>
 				{#if hasTeamBeta}

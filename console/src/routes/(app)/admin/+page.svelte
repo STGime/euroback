@@ -134,12 +134,12 @@
 	// invite is retired — the thing we now hand-invite people into is
 	// Team. Content tracks docs chapter 26 (Team tier) + 27 (Orgs & SSO):
 	// grant-first flow (ops flips team_beta_access, then this mail tells
-	// them), free during the beta window (14 days per project).
+	// them), free for invited beta testers only (14 days per project; no public trial).
 	const TEAM_INVITATION_TEMPLATE = {
 		subject: "You're in the Eurobase Team beta",
 		body: `<p>Hi,</p>
 <p>We've enabled <strong>Team-tier beta access</strong> on your Eurobase account. Team is for workloads that have outgrown the shared cluster and want production isolation — your own database, backups you control, and company-wide login.</p>
-<p style="background:#ecfdf5;border-left:3px solid #10b981;padding:10px 12px;margin:14px 0;color:#065f46;font-size:14px;"><strong>Free during the closed beta.</strong> Team isn't self-serve on the pricing page yet — grants are manual, and a Team project is free for 14 days from its creation. Post-beta pricing is €149/mo per Team project (dedicated Postgres, SSO, RBAC, priority support); your other projects keep their own plan (Pro €25/mo, or Free).</p>
+<p style="background:#ecfdf5;border-left:3px solid #10b981;padding:10px 12px;margin:14px 0;color:#065f46;font-size:14px;"><strong>Free for you as a beta tester.</strong> Team isn't self-serve yet and has no free trial; as an invited beta tester you can run a Team project free of charge for 14 days from its creation. Post-beta pricing is €149/mo per Team project (dedicated Postgres, SSO, RBAC, priority support); your other projects keep their own plan (Pro €25/mo, or Free).</p>
 <p><strong>What Team gives you, on top of Pro:</strong></p>
 <ul>
   <li><strong>A dedicated Postgres instance</strong> (Scaleway fr-par) per Team project — no shared cluster, no noisy neighbours.</li>

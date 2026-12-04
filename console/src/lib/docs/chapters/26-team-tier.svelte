@@ -5,11 +5,11 @@
 			</p>
 
 			<div class="rounded-md bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 mb-4">
-				<strong>Closed beta — a free 14-day evaluation.</strong> Team is not yet self-serve on the pricing page.
+				<strong>Closed beta, by invitation.</strong> Team is not yet self-serve, and there is no free trial: every Team project runs its own dedicated database.
 				Email <a href="mailto:contact@eurobase.app" class="underline hover:no-underline">contact@eurobase.app</a>
 				with a short description of the workload; grants are manual, and we may ask a few questions first.
-				A Team project is free for 14 days from its creation. We email the owner 4 days before the end; after it the
-				project is paused (nothing is deleted) until the evaluation is extended or the project moves to a paid plan.
+				Invited beta testers can run a Team project free of charge for 14 days from its creation. We email the owner 4 days before the end; after it the
+				project is paused (nothing is deleted) until it moves to the paid plan.
 			</div>
 
 			<div class="rounded-xl border border-emerald-200 bg-emerald-50/50 p-5 mb-4 space-y-2">
