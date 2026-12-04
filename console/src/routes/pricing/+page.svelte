@@ -171,7 +171,7 @@
 
 		{ category: 'Operations' },
 		{ label: 'Log retention', free: (freePlan?.log_retention_days ?? 1) + ' day', pro: (proPlan?.log_retention_days ?? 30) + ' days', team: (teamPlan?.log_retention_days ?? 90) + ' days', legal: (legalPlan?.log_retention_days ?? 90) + ' days' },
-		{ label: 'Projects per account', free: String(freePlan?.project_limit ?? 2), pro: limitOrUnlimited(proPlan?.project_limit, 'Unlimited'), team: limitOrUnlimited(teamPlan?.project_limit, 'Unlimited'), legal: limitOrUnlimited(legalPlan?.project_limit, 'Unlimited') },
+		{ label: 'Projects per account', free: String(freePlan?.project_limit ?? 2), pro: limitOrUnlimited(proPlan?.project_limit, 'Unlimited') + ' (+ 10 Free)', team: limitOrUnlimited(teamPlan?.project_limit, 'Unlimited') + ' (+ 10 Free)', legal: limitOrUnlimited(legalPlan?.project_limit, 'Unlimited') },
 		{ label: 'Priority email support (24 h SLA)', free: false, pro: false, team: 'Coming soon', legal: 'Coming soon' },
 		{ label: 'Uptime SLA (99.9 %)', free: false, pro: false, team: 'Coming soon', legal: 'Coming soon' },
 
@@ -428,7 +428,7 @@
 			<p class="mt-2 text-sm text-gray-600 max-w-3xl">
 				Every project has its own plan and is billed on its own. A <strong>Team project costs €149/mo</strong> and runs on its own dedicated Postgres;
 				the organisation features (SSO, invites, roles) come with it at no extra cost. Next to your Team projects you can run as many
-				<strong>Pro projects (€25/mo)</strong> as you need, and up to <strong>2 Free projects</strong> per account.
+				<strong>Pro projects (€25/mo)</strong> as you need, and up to <strong>10 Free projects</strong> (2 without a paid project).
 			</p>
 			<div class="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
 				<div class="rounded-xl border border-gray-200 bg-gray-50/60 p-5">

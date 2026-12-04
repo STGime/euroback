@@ -451,8 +451,7 @@
 			return `That project URL was taken. We've updated the name — click Create Project to try again, or edit it.`;
 		}
 		if ((err instanceof APIError && err.code === 'free_project_limit') || (msg.includes('limited to') && msg.includes('project'))) {
-			const limit = freePlan?.project_limit ?? 2;
-			return `You already have ${limit} Free projects, the most an account can have. Create this one as Pro — there's no limit on paid projects — or delete a Free project you no longer need.`;
+			return `You already have the most Free projects your account can have (${freePlan?.project_limit ?? 2}, or 10 while you also have a paid project). Create this one as Pro — there's no limit on paid projects — or delete a Free project you no longer need.`;
 		}
 		return msg;
 	}

@@ -55,11 +55,7 @@ func TestCheckProjectLimit_DB(t *testing.T) {
 		}
 	}
 
-	// Paid projects and a Team project don't use up Free slots.
-	add("team", "active")
-	for i := 0; i < 12; i++ {
-		add("pro", "active")
-	}
+	// Without a paid project: the Free limit.
 	for i := 0; i < free.ProjectLimit; i++ {
 		if err := svc.CheckProjectLimit(ctx, uid, "free", false); err != nil {
 			t.Fatalf("free project %d of %d refused: %v", i+1, free.ProjectLimit, err)
@@ -69,7 +65,7 @@ func TestCheckProjectLimit_DB(t *testing.T) {
 	if err := svc.CheckProjectLimit(ctx, uid, "free", false); !errors.Is(err, ErrFreeProjectLimit) {
 		t.Fatalf("free project over the limit: err = %v, want ErrFreeProjectLimit", err)
 	}
-	// Paid projects stay possible with the Free slots full.
+	// Paid projects are always possible.
 	for _, tc := range []struct {
 		plan string
 		paid bool
@@ -78,13 +74,45 @@ func TestCheckProjectLimit_DB(t *testing.T) {
 			t.Errorf("%s (paid=%v) refused: %v", tc.plan, tc.paid, err)
 		}
 	}
-	// A suspended Free project frees its slot.
+
+	// With a Pro project: up to FreeProjectsWithPaidPlan Free projects,
+	// and any number of paid ones.
+	add("pro", "active")
+	for i := 0; i < 12; i++ {
+		add("pro", "active")
+	}
+	for i := free.ProjectLimit; i < FreeProjectsWithPaidPlan; i++ {
+		if err := svc.CheckProjectLimit(ctx, uid, "free", false); err != nil {
+			t.Fatalf("paying account, free project %d refused: %v", i+1, err)
+		}
+		add("free", "active")
+	}
+	if err := svc.CheckProjectLimit(ctx, uid, "free", false); !errors.Is(err, ErrFreeProjectLimit) {
+		t.Fatalf("paying account over %d Free projects: err = %v, want ErrFreeProjectLimit", FreeProjectsWithPaidPlan, err)
+	}
+	if err := svc.CheckProjectLimit(ctx, uid, "pro", true); err != nil {
+		t.Errorf("pro with 13 pro + 10 free refused: %v", err)
+	}
+
+	// The account stops paying: its Free projects stay, new ones wait
+	// until it is under the Free limit. Suspended projects don't count.
+	if _, err := pool.Exec(ctx, `UPDATE projects SET status = 'suspended' WHERE owner_id = $1::uuid AND plan = 'pro'`, uid); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CheckProjectLimit(ctx, uid, "free", false); !errors.Is(err, ErrFreeProjectLimit) {
+		t.Fatalf("after the paid projects ended: err = %v, want ErrFreeProjectLimit", err)
+	}
+	var kept int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM projects WHERE owner_id = $1::uuid AND plan = 'free' AND status = 'active'`, uid).Scan(&kept)
+	if kept != FreeProjectsWithPaidPlan {
+		t.Errorf("free projects kept = %d, want %d", kept, FreeProjectsWithPaidPlan)
+	}
 	if _, err := pool.Exec(ctx,
-		`UPDATE projects SET status = 'suspended' WHERE id = (SELECT id FROM projects WHERE owner_id = $1::uuid AND plan = 'free' LIMIT 1)`,
-		uid); err != nil {
+		`UPDATE projects SET status = 'suspended' WHERE id IN (SELECT id FROM projects WHERE owner_id = $1::uuid AND plan = 'free' AND status = 'active' LIMIT $2)`,
+		uid, FreeProjectsWithPaidPlan-free.ProjectLimit+1); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.CheckProjectLimit(ctx, uid, "free", false); err != nil {
-		t.Errorf("free project after suspending one: %v", err)
+		t.Errorf("free project once under the Free limit again: %v", err)
 	}
 }

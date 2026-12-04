@@ -20,7 +20,7 @@
 				<ul class="list-disc pl-5 text-sm text-gray-700 space-y-1">
 					<li><strong>Team project — €149/mo</strong>: its own dedicated Postgres. The organisation features (SSO, invites, roles) come with it.</li>
 					<li><strong>Pro project — €25/mo</strong> (shared cluster): as many as you need next to your Team projects. 5 GB DB, 50 GB storage, 100k MAU. The right choice for most internal tooling.</li>
-					<li><strong>Free project — €0</strong>: up to 2 per account, for staging, scratch and demos. Free-tier limits apply.</li>
+					<li><strong>Free project — €0</strong>: up to 10 while the account has a paid project (2 otherwise), for staging, scratch and demos. Free-tier limits apply. If the paid projects end, the Free ones stay; new Free projects wait until there are fewer than 2.</li>
 					<li><strong>Sample bills.</strong> 1 Team + 3 Pro = <strong>€224/mo</strong>. 2 Team + 1 Pro = <strong>€323/mo</strong>. 1 Team + 2 Free = <strong>€149/mo</strong>.</li>
 				</ul>
 				<p class="text-xs text-gray-600">
