@@ -28,6 +28,7 @@ import (
 
 	"github.com/eurobase/euroback/internal/auth"
 	"github.com/eurobase/euroback/internal/ratelimit"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -96,19 +97,6 @@ func (h *SupportHandler) HandleSubmitSupportRequest() http.HandlerFunc {
 		userID := claims.Subject
 		callerEmail := strings.ToLower(strings.TrimSpace(claims.Email))
 
-		// Team-tier gate. Fresh DB read so revocation via
-		// AdminRevokeTeamBeta takes effect immediately.
-		granted, err := UserHasTeamBetaAccess(r.Context(), h.Pool, userID)
-		if err != nil {
-			slog.Error("support: tier check failed", "error", err, "user_id", userID)
-			writeJSONErr(w, http.StatusInternalServerError, "tier check failed")
-			return
-		}
-		if !granted {
-			writeJSONErr(w, http.StatusForbidden, "priority support is a Team-tier feature — upgrade to file a ticket")
-			return
-		}
-
 		// Cap body BEFORE parse so a malicious client can't push a
 		// 50 MB body (nginx ingress cap) into a runaway allocation.
 		r.Body = http.MaxBytesReader(w, r.Body, supportMaxRequestBytes)
@@ -130,6 +118,24 @@ func (h *SupportHandler) HandleSubmitSupportRequest() http.HandlerFunc {
 		}
 		if err := validateSupportRequest(&body); err != nil {
 			writeJSONErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
+		// Team-tier gate: an account with Team beta access, or a member
+		// of the Team project the ticket is about (a paid Team project's
+		// members don't need the beta flag). Fresh DB reads, so a
+		// revocation takes effect immediately.
+		granted, err := UserHasTeamBetaAccess(r.Context(), h.Pool, userID)
+		if err == nil && !granted && body.ProjectID != nil && *body.ProjectID != "" {
+			granted, err = userIsTeamProjectMember(r.Context(), h.Pool, userID, *body.ProjectID)
+		}
+		if err != nil {
+			slog.Error("support: tier check failed", "error", err, "user_id", userID)
+			writeJSONErr(w, http.StatusInternalServerError, "tier check failed")
+			return
+		}
+		if !granted {
+			writeJSONErr(w, http.StatusForbidden, "priority support is a Team-tier feature — upgrade to file a ticket")
 			return
 		}
 
@@ -314,4 +320,28 @@ func userIsProjectMember(ctx context.Context, pool *pgxpool.Pool, userID, projec
 		return false, err
 	}
 	return exists, nil
+}
+
+// userIsTeamProjectMember: the project is on a dedicated-database plan
+// (Team / Legal Team) and the user owns it or is a project member (not
+// org-only access, like userIsProjectMember).
+func userIsTeamProjectMember(ctx context.Context, pool *pgxpool.Pool, userID, projectID string) (bool, error) {
+	// Canonical form only: uuid.Parse also accepts urn:uuid:… and braces,
+	// which the ::uuid cast below refuses.
+	if len(projectID) != 36 {
+		return false, nil
+	}
+	if _, err := uuid.Parse(projectID); err != nil {
+		return false, nil
+	}
+	var ok bool
+	err := pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM public.projects p
+			 WHERE p.id = $1::uuid AND p.plan IN ('team', 'legal_team')
+			   AND (p.owner_id = $2::uuid
+			        OR EXISTS(SELECT 1 FROM public.project_members pm
+			                   WHERE pm.project_id = p.id AND pm.user_id = $2::uuid))
+		)`, projectID, userID).Scan(&ok)
+	return ok, err
 }

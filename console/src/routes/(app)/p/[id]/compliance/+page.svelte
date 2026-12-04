@@ -14,8 +14,22 @@
 		type AuditExportDestinationFormat,
 	} from '$lib/api.js';
 	import { onMount } from 'svelte';
+	import LegalDocumentsCard from '$lib/components/LegalDocumentsCard.svelte';
 
 	let projectId = $derived($page.params.id!);
+
+	// Name and plan for the legal documents card (signed copies on Team).
+	let projectName = $state('');
+	let projectPlan = $state('');
+	async function loadProject() {
+		try {
+			const p = await api.getProject(projectId);
+			projectName = p.name;
+			projectPlan = p.plan;
+		} catch {
+			// The card still shows the document links.
+		}
+	}
 
 	// Tab state
 	let activeTab = $state<'dpa' | 'audit' | 'export' | 'retention'>('dpa');
@@ -67,6 +81,7 @@
 	onMount(() => {
 		loadReport();
 		loadDsarGate();
+		loadProject();
 		// Stop the export poll loop when the page unmounts.
 		return () => {
 			if (pollTimer !== null) {
@@ -582,6 +597,8 @@
 </script>
 
 <div class="space-y-6">
+	<LegalDocumentsCard {projectId} {projectName} isTeam={projectPlan === 'team' || projectPlan === 'legal_team'} />
+
 	<!-- Tab Switcher -->
 	<div class="flex gap-1 rounded-lg bg-gray-100 p-1 w-fit">
 		<button
