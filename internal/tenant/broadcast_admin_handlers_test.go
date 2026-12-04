@@ -32,7 +32,7 @@ func setupBroadcastFixture(t *testing.T, pool *pgxpool.Pool) func() {
 	ctx := context.Background()
 
 	// Clean any stragglers.
-	_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE email LIKE '%@test.eurobase.local'`)
+	_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE lower(trim(email)) LIKE '%@test.eurobase.local'`)
 	_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE email LIKE '%@test.eurobase.local'`)
 
 	// Seed three provenance shapes + a case/whitespace edge case.
@@ -60,7 +60,7 @@ func setupBroadcastFixture(t *testing.T, pool *pgxpool.Pool) func() {
 	}
 
 	return func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE email LIKE '%@test.eurobase.local'`)
+		_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE lower(trim(email)) LIKE '%@test.eurobase.local'`)
 		_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE email LIKE '%@test.eurobase.local'`)
 	}
 }
@@ -238,10 +238,10 @@ func TestAdminListBroadcastAudience_DedupesWithinAllowlist(t *testing.T) {
 	// Clean + seed two case-variant allowlist rows for the same
 	// visual address. Bypass the shared fixture so we know exactly
 	// what's in the audience for the assertion.
-	_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE email LIKE '%@test.eurobase.local'`)
+	_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE lower(trim(email)) LIKE '%@test.eurobase.local'`)
 	_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE email LIKE '%@test.eurobase.local'`)
 	defer func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE email LIKE '%@test.eurobase.local'`)
+		_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE lower(trim(email)) LIKE '%@test.eurobase.local'`)
 		_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE email LIKE '%@test.eurobase.local'`)
 	}()
 
@@ -352,10 +352,10 @@ func TestAdminListBroadcastAudience_ExcludesReservedTLDs(t *testing.T) {
 	pool := setupTestDB(t)
 	ctx := context.Background()
 
-	_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE email LIKE '%@test.eurobase.local' OR email LIKE '%.invalid' OR email LIKE '%.test' OR email LIKE '%.example' OR email LIKE '%@localhost'`)
+	_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE lower(trim(email)) LIKE '%@test.eurobase.local' OR email LIKE '%.invalid' OR email LIKE '%.test' OR email LIKE '%.example' OR email LIKE '%@localhost'`)
 	_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE email LIKE '%@test.eurobase.local' OR email LIKE '%.invalid' OR email LIKE '%.test' OR email LIKE '%.example' OR email LIKE '%@localhost'`)
 	defer func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE email LIKE '%@test.eurobase.local' OR email LIKE '%.invalid' OR email LIKE '%.test' OR email LIKE '%.example' OR email LIKE '%@localhost'`)
+		_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE lower(trim(email)) LIKE '%@test.eurobase.local' OR email LIKE '%.invalid' OR email LIKE '%.test' OR email LIKE '%.example' OR email LIKE '%@localhost'`)
 		_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE email LIKE '%@test.eurobase.local' OR email LIKE '%.invalid' OR email LIKE '%.test' OR email LIKE '%.example' OR email LIKE '%@localhost'`)
 	}()
 
@@ -438,7 +438,7 @@ func TestAdminListBroadcastAudience_ExcludesExampleDomainsAndBounces(t *testing.
 	ctx := context.Background()
 	cleanup := func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM email_suppressions WHERE email LIKE '%@test.eurobase.local'`)
-		_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE email LIKE '%@test.eurobase.local' OR email LIKE 'probe-%@%example.%'`)
+		_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE lower(trim(email)) LIKE '%@test.eurobase.local' OR email LIKE 'probe-%@%example.%'`)
 		_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE email LIKE '%@test.eurobase.local' OR email LIKE 'probe-%@%example.%'`)
 	}
 	cleanup()
@@ -572,7 +572,7 @@ func TestAdminSendAllowlistEmail_ExcludesUnverifiedAndOptedOut(t *testing.T) {
 	pool := setupTestDB(t)
 	ctx := context.Background()
 	cleanup := func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE email LIKE '%@consent.test.eurobase.local'`)
+		_, _ = pool.Exec(ctx, `DELETE FROM platform_allowlist WHERE lower(trim(email)) LIKE '%@consent.test.eurobase.local'`)
 		_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE email LIKE '%@consent.test.eurobase.local'`)
 	}
 	cleanup()
