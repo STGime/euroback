@@ -38,6 +38,11 @@
 		return d.toISOString();
 	});
 
+	// Free projects: 10 next to a paid project, 2 otherwise
+	// (plans.CheckProjectLimit). Existing ones are never removed for it.
+	const freeProjectsNote =
+		'Your Free projects stay as they are. If this is your last paid project, you can create new Free projects again once you have fewer than 2.';
+
 	let submitting = $state(false);
 	let error: string | null = $state(null);
 
@@ -95,6 +100,7 @@
 					<li>On <strong>{formatDate(deleteOn)}</strong> the project is <strong>deleted</strong> with its database, storage, functions and users. We email you a week before.</li>
 				</ul>
 				<p class="mt-3 text-sm text-gray-700">Until the deletion you can subscribe again on this page to keep the project.</p>
+				<p class="mt-2 text-xs text-gray-500">{freeProjectsNote}</p>
 				<label class="mt-4 flex items-start gap-2 text-sm text-gray-800">
 					<input type="checkbox" class="mt-0.5" bind:checked={acknowledged} />
 					<span>I understand that the project and its data are deleted {RETENTION_DAYS} days after the subscription ends.</span>
@@ -108,6 +114,7 @@
 					bandwidth · auto-pauses after 30 days idle). Nothing is
 					deleted.
 				</p>
+				<p class="mt-2 text-xs text-gray-500">{freeProjectsNote}</p>
 			{/if}
 
 			{#if error}
