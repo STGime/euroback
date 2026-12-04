@@ -17,8 +17,9 @@ import (
 func TestBetaToPaid(t *testing.T) {
 	pool := handoverTestDB(t)
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `SELECT 1 FROM pg_indexes WHERE indexname = 'idx_subscriptions_project_beta_grant'`); err != nil {
-		t.Skipf("migration 000173: %v", err)
+	var migrated bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_subscriptions_project_beta_grant')`).Scan(&migrated); err != nil || !migrated {
+		t.Skipf("migration 000173 not applied (%v)", err)
 	}
 	price := setTeamPrice(t, pool)
 	fake, client := newFakeMollie(t)
@@ -117,6 +118,9 @@ func TestBetaToPaid(t *testing.T) {
 	running := betaProject("running", "active", false)
 	if _, err := off.CreateCheckout(ctx, owner, running, "team"); !errors.Is(err, ErrTeamCheckoutDisabled) {
 		t.Fatalf("Team checkout switched off: err = %v, want ErrTeamCheckoutDisabled", err)
+	}
+	if _, err := off.CreateCheckout(ctx, owner, running, "legal_team"); !errors.Is(err, ErrTeamCheckoutDisabled) && !errors.Is(err, ErrPlanNotPriced) && !errors.Is(err, ErrPlanNotForProject) {
+		t.Fatalf("Legal Team checkout switched off: err = %v, want refused", err)
 	}
 	co, err := svc.CreateCheckout(ctx, owner, running, "team")
 	if err != nil {

@@ -356,13 +356,6 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 	if !s.enabled {
 		return nil, ErrBillingDisabled
 	}
-	// Paying for Team on a project (a beta project converting to paid,
-	// or a Team project subscribing again) is switched with new Team
-	// projects: Config.TeamCheckoutEnabled.
-	if planCode == "team" && !s.config.TeamCheckoutEnabled {
-		return nil, ErrTeamCheckoutDisabled
-	}
-
 	price, err := s.resolvePriceCents(ctx, planCode)
 	if err != nil {
 		return nil, err
@@ -371,9 +364,9 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 	// 1. Ownership check. Same query shape as tenant/context.go
 	// uses so error semantics match the rest of the platform.
 	var projectName, projectPlan string
-	var hasDedicatedDB bool
+	var hasDedicatedDB, billingSuspended bool
 	err = s.pool.QueryRow(ctx,
-		`SELECT p.name, p.plan,
+		`SELECT p.name, p.plan, p.billing_suspended_at IS NOT NULL,
 		        EXISTS (SELECT 1 FROM public.project_databases d
 		                 WHERE d.project_id = p.id AND d.deleted_at IS NULL
 		                   AND d.state IN ('provisioning', 'active', 'restoring'))
@@ -388,7 +381,7 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 		         OR (p.status = 'suspended' AND p.beta_expired_at IS NOT NULL
 		             AND p.plan IN ('team', 'legal_team')))`,
 		projectID, userID,
-	).Scan(&projectName, &projectPlan, &hasDedicatedDB)
+	).Scan(&projectName, &projectPlan, &billingSuspended, &hasDedicatedDB)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrProjectNotFound
 	}
@@ -404,6 +397,13 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 	// project that already has its database, on that same plan.
 	if err := checkPlanFitsProject(planCode, projectPlan, hasDedicatedDB); err != nil {
 		return nil, err
+	}
+	// Paying for a dedicated-database plan on a project (a beta project
+	// switching to paid) is switched on with new Team projects
+	// (Config.TeamCheckoutEnabled). A project whose paid subscription
+	// ended subscribes again regardless: it is being kept, not bought.
+	if isDedicatedPlan(planCode) && !s.config.TeamCheckoutEnabled && !billingSuspended {
+		return nil, ErrTeamCheckoutDisabled
 	}
 
 	// 1a. Require a billing profile BEFORE opening any Mollie work.

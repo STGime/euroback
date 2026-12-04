@@ -354,7 +354,7 @@
 						{#if project.plan === 'pro'}
 							Pro (€25/mo)
 						{:else if project.plan === 'team'}
-							Team (closed beta)
+							{subscription ? 'Team (€149/mo)' : 'Team (closed beta)'}
 						{:else if project.plan === 'legal_team'}
 							Legal Team (closed beta)
 						{:else}
@@ -466,6 +466,23 @@
 						<p class="mt-2 text-sm text-gray-600">
 							1M MAU · 100 GB dedicated database · 500 GB file storage · never pauses.
 						</p>
+						{#if subscription?.status === 'past_due'}
+							<div class="mt-3 rounded-md border border-red-200 bg-red-50 p-3">
+								<p class="text-sm font-medium text-red-800">The last payment failed.</p>
+								<p class="mt-1 text-sm text-red-700">
+									If it stays unpaid, the project is suspended at the end of the grace period and deleted 30 days later. Pay now to keep it.
+								</p>
+								<button
+									type="button"
+									onclick={payNow}
+									disabled={payNowInFlight}
+									class="mt-2 rounded-md bg-red-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-800 disabled:opacity-50"
+								>
+									{payNowInFlight ? 'Redirecting…' : 'Pay now'}
+								</button>
+								{#if payNowError}<p class="mt-1 text-sm text-red-700">{payNowError}</p>{/if}
+							</div>
+						{/if}
 					{/if}
 				</div>
 				<div>
@@ -525,6 +542,8 @@
 						<div class="flex flex-col items-end gap-1">
 							{#if subscription?.status === 'past_due'}
 								<span class="inline-flex rounded-full bg-red-100 px-3 py-1 text-xs font-medium text-red-800">Payment failed</span>
+							{:else if subscription?.status === 'incomplete'}
+								<span class="inline-flex rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-800">Payment pending</span>
 							{:else}
 								<span class="inline-flex rounded-full bg-green-100 px-3 py-1 text-xs font-medium text-green-800">Active</span>
 							{/if}
