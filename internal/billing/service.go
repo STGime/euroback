@@ -501,7 +501,7 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 	// subscribed" error for the user on their next attempt.
 	payment, err := s.client.CreatePayment(ctx, mollie.PaymentCreateRequest{
 		Amount:       mollie.AmountFromCents(price, "EUR"),
-		Description:  fmt.Sprintf("Eurobase %s — %s", planCode, projectName),
+		Description:  fmt.Sprintf("Eurobase %s — %s", PlanDisplayName(planCode), projectName),
 		RedirectURL:  fmt.Sprintf("%s/p/%s/billing?status=success", s.config.ConsoleBaseURL, projectID),
 		WebhookURL:   fmt.Sprintf("%s/platform/billing/webhook", s.config.WebhookBaseURL),
 		CustomerID:   customerID,
@@ -927,7 +927,7 @@ func (s *Service) NewProjectCheckout(ctx context.Context, userID string, req New
 	// the newly-created project to appear.
 	payment, err := s.client.CreatePayment(ctx, mollie.PaymentCreateRequest{
 		Amount:       mollie.AmountFromCents(price, "EUR"),
-		Description:  fmt.Sprintf("Eurobase %s — %s (new project)", req.Plan, req.Name),
+		Description:  fmt.Sprintf("Eurobase %s — %s (new project)", PlanDisplayName(req.Plan), req.Name),
 		RedirectURL:  fmt.Sprintf("%s/projects?status=success&pending=%s", s.config.ConsoleBaseURL, pendingID),
 		WebhookURL:   fmt.Sprintf("%s/platform/billing/webhook", s.config.WebhookBaseURL),
 		CustomerID:   customerID,
@@ -1068,6 +1068,22 @@ func checkPlanFitsProject(planCode, projectPlan string, hasDedicatedDB bool) err
 		return fmt.Errorf("%w: the project has a dedicated database", ErrPlanNotForProject)
 	}
 	return nil
+}
+
+// PlanDisplayName is a plan's name as customers see it on payments and
+// invoices ("Eurobase Team — My Project"), not its code.
+func PlanDisplayName(code string) string {
+	switch code {
+	case "free":
+		return "Free"
+	case "pro":
+		return "Pro"
+	case "team":
+		return "Team"
+	case "legal_team":
+		return "Legal Team"
+	}
+	return code
 }
 
 // RecordBetaGrant writes a subscriptions row with status='beta_grant'

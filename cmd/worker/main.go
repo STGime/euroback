@@ -533,6 +533,8 @@ func main() {
 		RuntimePasswordSecret: runtimePwSecret,
 		FuncPasswordSecret:    funcPasswordSecretForTeam(),
 		Limits:                limitsService,
+		// Ops alert when a Team database can't be created for good.
+		OnFinalFailure: tenant.TeamDatabaseFailedAlert(pool, os.Getenv("DISCORD_ALERTS_WEBHOOK")),
 	}
 	river.AddWorker(riverWorkers, provisionTeamDBWorker)
 	river.AddWorker(riverWorkers, &workers.DeprovisionTeamDatabaseWorker{

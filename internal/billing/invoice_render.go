@@ -276,7 +276,7 @@ func (s *Service) loadInvoiceData(ctx context.Context, invoiceID string) (Invoic
 		SellerEmail:        "contact@eurobase.app",
 		BuyerEmail:         ownerEmail,
 		BuyerDisplayName:   displayName,
-		Description:        fmt.Sprintf("Eurobase %s subscription — %s", plan, projectName),
+		Description:        fmt.Sprintf("Eurobase %s subscription — %s", PlanDisplayName(plan), projectName),
 		PeriodFrom:         periodFrom,
 		PeriodTo:           periodTo,
 		AmountCents:        amountCents,

@@ -221,3 +221,36 @@ func renderTeamEndedMail(p betaProject, deleted bool) (subject, body string) {
 		"Until then its database stays reachable on its connection URL, so you can copy your data (for example with <code>pg_dump</code>). "+
 			`To keep the project, subscribe again on its billing page or write to <a href="mailto:contact@eurobase.app" style="color:#1d4ed8;">contact@eurobase.app</a>.`)
 }
+
+// TeamDatabaseFailedAlert returns the provision worker's OnFinalFailure
+// hook: a Discord alert with the project's slug and id, whether it is
+// paid for (a paying customer without a database: retry from Admin →
+// Projects or refund), and a short error.
+func TeamDatabaseFailedAlert(pool *pgxpool.Pool, webhookURL string) func(ctx context.Context, projectID string, err error) {
+	return func(ctx context.Context, projectID string, cause error) {
+		var slug string
+		var paid bool
+		qerr := pool.QueryRow(ctx,
+			`SELECT p.slug, EXISTS (SELECT 1 FROM public.subscriptions s
+			                        WHERE s.project_id = p.id AND s.price_cents > 0
+			                          AND s.status IN ('incomplete', 'active', 'past_due'))
+			   FROM public.projects p WHERE p.id = $1`, projectID).Scan(&slug, &paid)
+		if qerr != nil {
+			slug = "?"
+		}
+		msg := cause.Error()
+		if len(msg) > 200 {
+			msg = msg[:200] + "…"
+		}
+		slog.Error("team database: provisioning failed for good", "project_id", projectID, "slug", slug, "paid", paid, "error", cause)
+		what := "Beta project."
+		if paid {
+			what = "**Paid project**: retry from Admin → Projects, or refund the payment."
+		}
+		PostDiscordAlert(webhookURL, "team_db_failed", map[string]any{
+			"title":       "🔴 Team database could not be created",
+			"description": fmt.Sprintf("**%s** (`%s`)\n%s\n`%s`", slug, projectID, what, msg),
+			"color":       0xef4444,
+		})
+	}
+}

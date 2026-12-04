@@ -62,6 +62,11 @@ type ProvisionTeamDatabaseWorker struct {
 	// PollTimeout bounds the total wait for StateActive. Defaults
 	// to 10 minutes if zero.
 	PollTimeout time.Duration
+	// OnFinalFailure is called once when a project's database could not
+	// be provisioned and won't be retried (cancelled, or the last
+	// attempt failed): ops alert, so a paid project isn't left without
+	// its database unnoticed. Nil: no alert.
+	OnFinalFailure func(ctx context.Context, projectID string, err error)
 }
 
 const (
@@ -109,7 +114,20 @@ func (w *ProvisionTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[j
 	// stale reference to a torn-down instance — the #560 review
 	// regression).
 	_, err := w.Ensure(ctx, job.Args, job.Attempt, fmt.Sprintf("provision-%d", job.ID))
+	if err != nil && w.OnFinalFailure != nil && isFinalAttempt(err, job.Attempt, job.MaxAttempts) {
+		w.OnFinalFailure(context.WithoutCancel(ctx), job.Args.ProjectID, err)
+	}
 	return err
+}
+
+// isFinalAttempt: River won't run the job again (cancelled, or the
+// attempts are used up).
+func isFinalAttempt(err error, attempt, maxAttempts int) bool {
+	var cancel *river.JobCancelError
+	if errors.As(err, &cancel) {
+		return true
+	}
+	return maxAttempts > 0 && attempt >= maxAttempts
 }
 
 // Ensure runs the full "get a live, active project_databases row"

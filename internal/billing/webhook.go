@@ -526,11 +526,28 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 		return fmt.Errorf("new-project first-payment webhook has no mandateId (payment %s)", payment.ID)
 	}
 
+	// One activation per pending project at a time. Two deliveries for
+	// the same payment could otherwise both miss guard 1 below while the
+	// first is still creating the project, and the second would refund a
+	// payment whose project the first creates. The holder does the work;
+	// a concurrent delivery stops here (the webhook answers 200 either
+	// way, and the holder's result is what counts).
+	unlock, locked, err := s.lockPendingActivation(ctx, pendingID)
+	if err != nil {
+		return err
+	}
+	if !locked {
+		slog.Info("billing.webhook.new_project_activation_in_progress",
+			"pending_project_id", pendingID, "mollie_payment_id", payment.ID)
+		return nil
+	}
+	defer unlock()
+
 	// Idempotency guard 1: has a subscription already been created
 	// for this payment? Webhook retries after a successful
 	// activation should be no-ops.
 	var existingSubID string
-	err := s.pool.QueryRow(ctx,
+	err = s.pool.QueryRow(ctx,
 		`SELECT id FROM public.subscriptions WHERE mollie_payment_id = $1 LIMIT 1`,
 		payment.ID,
 	).Scan(&existingSubID)
@@ -1359,4 +1376,35 @@ func parseMollieDate(s string) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+// lockPendingActivation takes a session advisory lock for one pending
+// project on a connection held until unlock. locked=false: another
+// delivery holds it. A session lock needs a direct connection: if this
+// pool ever goes through the transaction-mode pooler, switch to a lock
+// row (e.g. a claimed_at column on pending_projects).
+func (s *Service) lockPendingActivation(ctx context.Context, pendingID string) (unlock func(), locked bool, err error) {
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("acquire connection for activation lock: %w", err)
+	}
+	const key = `SELECT %s(hashtext('billing.pending_project'), hashtext($1))`
+	if err := conn.QueryRow(ctx, fmt.Sprintf(key, "pg_try_advisory_lock"), pendingID).Scan(&locked); err != nil {
+		conn.Release()
+		return nil, false, fmt.Errorf("activation lock: %w", err)
+	}
+	if !locked {
+		conn.Release()
+		return nil, false, nil
+	}
+	return func() {
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		var released bool
+		if err := conn.QueryRow(uctx, fmt.Sprintf(key, "pg_advisory_unlock"), pendingID).Scan(&released); err != nil || !released {
+			// The connection's session reset on release drops it anyway.
+			slog.Warn("billing: activation unlock failed", "pending_project_id", pendingID, "error", err)
+		}
+		conn.Release()
+	}, true, nil
 }

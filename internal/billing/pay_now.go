@@ -69,7 +69,7 @@ func (s *Service) StartPayNow(ctx context.Context, userID, projectID string) (st
 	}
 	payment, err := s.client.CreatePayment(ctx, mollie.PaymentCreateRequest{
 		Amount:       mollie.AmountFromCents(*price, "EUR"),
-		Description:  fmt.Sprintf("Eurobase %s — %s", plan, ps.ProjectName),
+		Description:  fmt.Sprintf("Eurobase %s — %s", PlanDisplayName(plan), ps.ProjectName),
 		RedirectURL:  fmt.Sprintf("%s/p/%s/billing?status=pay_now", s.config.ConsoleBaseURL, projectID),
 		WebhookURL:   fmt.Sprintf("%s/platform/billing/webhook", s.config.WebhookBaseURL),
 		CustomerID:   ps.MollieCustID,
