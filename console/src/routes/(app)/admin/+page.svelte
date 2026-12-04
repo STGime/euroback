@@ -139,7 +139,7 @@
 		subject: "You're in the Eurobase Team beta",
 		body: `<p>Hi,</p>
 <p>We've enabled <strong>Team-tier beta access</strong> on your Eurobase account. Team is for workloads that have outgrown the shared cluster and want production isolation — your own database, backups you control, and company-wide login.</p>
-<p style="background:#ecfdf5;border-left:3px solid #10b981;padding:10px 12px;margin:14px 0;color:#065f46;font-size:14px;"><strong>Free during the closed beta.</strong> Team isn't self-serve on the pricing page yet — grants are manual, and we'll give you <strong>30 days' notice before any billing starts</strong>. Post-beta pricing is €149/mo per organisation (SSO, RBAC, priority support, and one bundled Team project), with extra projects at their per-project rate.</p>
+<p style="background:#ecfdf5;border-left:3px solid #10b981;padding:10px 12px;margin:14px 0;color:#065f46;font-size:14px;"><strong>Free during the closed beta.</strong> Team isn't self-serve on the pricing page yet — grants are manual, and we'll give you <strong>30 days' notice before any billing starts</strong>. Post-beta pricing is €149/mo per Team project (dedicated Postgres, SSO, RBAC, priority support); your other projects keep their own plan (Pro €25/mo, or Free).</p>
 <p><strong>What Team gives you, on top of Pro:</strong></p>
 <ul>
   <li><strong>A dedicated Postgres instance</strong> (Scaleway fr-par) per Team project — no shared cluster, no noisy neighbours.</li>
