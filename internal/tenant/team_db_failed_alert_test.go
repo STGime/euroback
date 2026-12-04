@@ -59,4 +59,30 @@ func TestTeamDatabaseFailedAlert_DB(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no alert posted")
 	}
+
+	// No subscription recorded yet: without a beta window it was bought
+	// (probably paid), with one it is a beta project.
+	for _, tc := range []struct {
+		betaEnds bool
+		want     string
+	}{{false, "Probably paid"}, {true, "Beta project"}} {
+		s2 := fmt.Sprintf("test-dbfail2-%d", time.Now().UnixNano())
+		var pid2 string
+		if err := pool.QueryRow(ctx,
+			`INSERT INTO projects (owner_id, name, slug, schema_name, s3_bucket, region, plan, status, beta_ends_at)
+			 VALUES ($1, 'Fail2', $2, $3, $4, 'fr-par', 'team', 'active', CASE WHEN $5 THEN now() + interval '14 days' END) RETURNING id`,
+			uid, s2, "tenant_"+strings.ReplaceAll(s2, "-", "_"), "eurobase-"+s2, tc.betaEnds).Scan(&pid2); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, pid2) })
+		TeamDatabaseFailedAlert(pool, srv.URL)(ctx, pid2, errors.New("cancelled"))
+		select {
+		case d := <-got:
+			if !strings.Contains(d, s2) || !strings.Contains(d, tc.want) {
+				t.Errorf("betaEnds=%v: alert = %q, want %q", tc.betaEnds, d, tc.want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no alert posted")
+		}
+	}
 }

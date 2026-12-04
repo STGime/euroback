@@ -228,13 +228,23 @@ func renderTeamEndedMail(p betaProject, deleted bool) (subject, body string) {
 // Projects or refund), and a short error.
 func TeamDatabaseFailedAlert(pool *pgxpool.Pool, webhookURL string) func(ctx context.Context, projectID string, err error) {
 	return func(ctx context.Context, projectID string, cause error) {
+		// Paid: a priced subscription exists. A project bought through
+		// the new-project checkout gets its subscription row only after
+		// its database job is queued, so a job failing at once (or a
+		// failed subscription write) finds none yet: a Team project
+		// without a beta window and without a beta grant was bought, or
+		// is an early beta project from before the window existed.
 		var slug string
-		var paid bool
+		var paid, noBeta bool
 		qerr := pool.QueryRow(ctx,
-			`SELECT p.slug, EXISTS (SELECT 1 FROM public.subscriptions s
-			                        WHERE s.project_id = p.id AND s.price_cents > 0
-			                          AND s.status IN ('incomplete', 'active', 'past_due'))
-			   FROM public.projects p WHERE p.id = $1`, projectID).Scan(&slug, &paid)
+			`SELECT p.slug,
+			        EXISTS (SELECT 1 FROM public.subscriptions s
+			                 WHERE s.project_id = p.id AND s.price_cents > 0
+			                   AND s.status IN ('incomplete', 'active', 'past_due')),
+			        p.beta_ends_at IS NULL AND NOT EXISTS (
+			            SELECT 1 FROM public.subscriptions s
+			             WHERE s.project_id = p.id AND s.status = 'beta_grant')
+			   FROM public.projects p WHERE p.id = $1`, projectID).Scan(&slug, &paid, &noBeta)
 		if qerr != nil {
 			slug = "?"
 		}
@@ -242,10 +252,15 @@ func TeamDatabaseFailedAlert(pool *pgxpool.Pool, webhookURL string) func(ctx con
 		if len(msg) > 200 {
 			msg = msg[:200] + "…"
 		}
-		slog.Error("team database: provisioning failed for good", "project_id", projectID, "slug", slug, "paid", paid, "error", cause)
+		slog.Error("team database: provisioning failed for good", "project_id", projectID, "slug", slug, "paid", paid, "no_beta", noBeta, "error", cause)
 		what := "Beta project."
-		if paid {
+		switch {
+		case qerr != nil:
+			what = "Project state unknown: check whether it is paid for."
+		case paid:
 			what = "**Paid project**: retry from Admin → Projects, or refund the payment."
+		case noBeta:
+			what = "**Probably paid** (no beta window; its subscription may not be recorded yet): check Mollie, then retry from Admin → Projects or refund."
 		}
 		PostDiscordAlert(webhookURL, "team_db_failed", map[string]any{
 			"title":       "🔴 Team database could not be created",

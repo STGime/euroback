@@ -531,7 +531,14 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 	// first is still creating the project, and the second would refund a
 	// payment whose project the first creates. The holder does the work;
 	// a concurrent delivery stops here (the webhook answers 200 either
-	// way, and the holder's result is what counts).
+	// way, and the holder's result is what counts). So the holder must
+	// not stop half-way when the request ends: Mollie disconnecting (its
+	// timeout, which is also what makes it send the duplicate) would
+	// cancel the request context between creating the project and
+	// recording the subscription, with nobody left to finish. The
+	// activation runs on its own context.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), activationTimeout)
+	defer cancel()
 	unlock, locked, err := s.lockPendingActivation(ctx, pendingID)
 	if err != nil {
 		return err
@@ -1378,6 +1385,10 @@ func parseMollieDate(s string) *time.Time {
 	return &t
 }
 
+// activationTimeout bounds a new-project activation that no longer
+// follows the webhook request's context.
+const activationTimeout = 2 * time.Minute
+
 // lockPendingActivation takes a session advisory lock for one pending
 // project on a connection held until unlock. locked=false: another
 // delivery holds it. A session lock needs a direct connection: if this
@@ -1388,7 +1399,7 @@ func (s *Service) lockPendingActivation(ctx context.Context, pendingID string) (
 	if err != nil {
 		return nil, false, fmt.Errorf("acquire connection for activation lock: %w", err)
 	}
-	const key = `SELECT %s(hashtext('billing.pending_project'), hashtext($1))`
+	const key = `SELECT %s(hashtextextended('billing.pending_project:' || $1, 0))`
 	if err := conn.QueryRow(ctx, fmt.Sprintf(key, "pg_try_advisory_lock"), pendingID).Scan(&locked); err != nil {
 		conn.Release()
 		return nil, false, fmt.Errorf("activation lock: %w", err)
