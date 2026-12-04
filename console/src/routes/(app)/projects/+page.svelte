@@ -6,6 +6,7 @@
 	import { projects, projectsLoading, projectsError, loadProjects, user } from '$lib/stores.js';
 	import { get } from 'svelte/store';
 	import { defaultProjectOwner } from '$lib/session';
+	import { teamOffer, TEAM_PRICE_LABEL, type TeamOffer } from '$lib/teamOffer.js';
 
 	// Modal state
 	let showNewModal = $state(false);
@@ -18,6 +19,12 @@
 	// the plan picker.
 	let hasTeamBeta = $state(false);
 	let hasLegalTeamBeta = $state(false);
+	// Which Team option the picker shows (free beta, paid checkout, or
+	// none): see $lib/teamOffer. Never an option the account can't use.
+	let teamChoice = $state<TeamOffer>('none');
+	let showTeam = $derived(teamChoice === 'beta' || teamChoice === 'paid');
+	// Plans bought through Mollie before the project exists.
+	let isPaidPlan = $derived(newPlan === 'pro' || (newPlan === 'team' && teamChoice === 'paid'));
 	// Owner picker: orgs the caller ADMINS (member-role orgs don't
 	// show up here — a plain member's project stays personal by
 	// default, matching the server-side auto-attach rule). Loaded on
@@ -204,15 +211,17 @@
 		// option + the owner picker are wired the moment the modal
 		// opens. Failures are non-fatal — hasTeamBeta stays false and
 		// the owner picker collapses to the "Personal" default.
-		const [_, profile, orgsRes] = await Promise.all([
+		const [_, profile, orgsRes, billingCfg] = await Promise.all([
 			loadProjects(),
 			api.getProfile().catch(() => null),
-			api.listOrgs().catch(() => null)
+			api.listOrgs().catch(() => null),
+			api.getBillingConfig().catch(() => null)
 		]);
 		if (profile) {
 			hasTeamBeta = !!profile.team_beta_access;
 			hasLegalTeamBeta = !!profile.legal_team_beta_access;
 		}
+		teamChoice = teamOffer(profile, billingCfg);
 		if (orgsRes?.orgs) {
 			// Admin orgs only — matches the server-side auto-attach
 			// rule (a plain member's project stays personal). Sorted
@@ -241,7 +250,7 @@
 		// has beta access — otherwise silently ignored. Same shape
 		// for legal_team.
 		const wantNew = $page.url.searchParams.get('new');
-		if (wantNew === 'team' && hasTeamBeta) {
+		if (wantNew === 'team' && showTeam) {
 			openModal('team');
 		} else if (wantNew === 'legal_team' && hasLegalTeamBeta) {
 			openModal('legal_team');
@@ -253,7 +262,7 @@
 		// Only accept preselects the user actually has access to;
 		// otherwise fall back to Free to avoid a silent 403 on submit.
 		const allowedPreselect =
-			preselectPlan === 'team' ? hasTeamBeta :
+			preselectPlan === 'team' ? showTeam :
 			preselectPlan === 'legal_team' ? hasLegalTeamBeta :
 			preselectPlan !== undefined;
 		newPlan = preselectPlan && allowedPreselect ? preselectPlan : 'free';
@@ -285,7 +294,7 @@
 				? (newOwner === 'personal' ? null : newOwner)
 				: undefined;
 
-			if (newPlan === 'pro') {
+			if (isPaidPlan) {
 				// Payment-first flow (#406). Start Mollie checkout;
 				// project is created by the webhook after payment.
 				// sessionStorage the intent so we can restore the
@@ -326,7 +335,7 @@
 					name: intent.name,
 					slug: intent.slug,
 					region: intent.region,
-					plan_code: 'pro',
+					plan_code: newPlan === 'team' ? 'team' : 'pro',
 				};
 				if (pickerRendered) {
 					checkoutReq.org_id = pickedOrgID as string | null;
@@ -385,6 +394,10 @@
 					return 'Another checkout is already in progress for your account. Complete it or wait a few minutes and try again.';
 				case 'billing_disabled':
 					return 'Paid plans are temporarily unavailable. Create a Free project or contact support.';
+				case 'team_checkout_unavailable':
+					return 'Team projects can\'t be bought right now. Please try again later or write to contact@eurobase.app.';
+				case 'team_beta_ended':
+					return 'Your Team evaluation has ended. Write to contact@eurobase.app to continue with Team.';
 				case 'billing_profile_required':
 					// Should be unreachable because the click handler
 					// gates on getBillingProfile() before hitting this
@@ -593,6 +606,11 @@
 								non-commercial
 							</span>
 						{/if}
+						{#if project.status === 'suspended' && project.data_delete_after}
+							<span class="text-[11px] font-medium text-red-700" title="Subscription ended; subscribe again on the Billing tab to keep it">
+								deleted on {formatDate(project.data_delete_after)}
+							</span>
+						{/if}
 						{#if project.owner_email}
 							<span
 								class="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-700 ring-1 ring-inset ring-violet-600/20"
@@ -716,8 +734,8 @@
 					<p class="text-xs text-gray-400 mt-0.5">Each project is billed independently</p>
 					<!-- 2×2 grid whenever both beta gates are on; flex row
 					     otherwise (up to 3 tiles fit comfortably). -->
-					<div class="mt-2 {hasTeamBeta && hasLegalTeamBeta ? 'grid grid-cols-2 gap-3' : 'flex gap-3'}">
-						<label class="{hasTeamBeta && hasLegalTeamBeta ? '' : 'flex-1'} cursor-pointer">
+					<div class="mt-2 {showTeam && hasLegalTeamBeta ? 'grid grid-cols-2 gap-3' : 'flex gap-3'}">
+						<label class="{showTeam && hasLegalTeamBeta ? '' : 'flex-1'} cursor-pointer">
 							<input type="radio" name="plan" value="free" bind:group={newPlan} class="peer sr-only" />
 							<div class="rounded-lg border-2 p-3 text-center transition-colors peer-checked:border-eurobase-600 peer-checked:bg-eurobase-50 border-gray-200 hover:border-gray-300">
 								<p class="text-sm font-semibold text-gray-900">Free</p>
@@ -725,7 +743,7 @@
 								<p class="mt-1 text-[10px] text-gray-500 leading-tight">Personal, learning &amp; development. Non-commercial only.</p>
 							</div>
 						</label>
-						<label class="{hasTeamBeta && hasLegalTeamBeta ? '' : 'flex-1'} cursor-pointer">
+						<label class="{showTeam && hasLegalTeamBeta ? '' : 'flex-1'} cursor-pointer">
 							<input type="radio" name="plan" value="pro" bind:group={newPlan} class="peer sr-only" />
 							<div class="rounded-lg border-2 p-3 text-center transition-colors peer-checked:border-eurobase-600 peer-checked:bg-eurobase-50 border-gray-200 hover:border-gray-300">
 								<p class="text-sm font-semibold text-gray-900">Pro</p>
@@ -733,15 +751,15 @@
 								<p class="mt-1 text-[10px] text-gray-500 leading-tight">Commercial use &mdash; production apps, agencies, internal tools.</p>
 							</div>
 						</label>
-						{#if hasTeamBeta}
-							<!-- Team-tier closed-beta option (M2). Only rendered
-							     for users with team_beta_access = true; everyone
-							     else keeps the two-option Free/Pro picker. -->
-							<label class="{hasTeamBeta && hasLegalTeamBeta ? '' : 'flex-1'} cursor-pointer">
+						{#if showTeam}
+							<!-- Team: a free beta project, or a paid one once the
+							     account's beta is over and Team can be bought
+							     (teamOffer). Not shown when neither applies. -->
+							<label class="{showTeam && hasLegalTeamBeta ? '' : 'flex-1'} cursor-pointer">
 								<input type="radio" name="plan" value="team" bind:group={newPlan} class="peer sr-only" />
 								<div class="rounded-lg border-2 p-3 text-center transition-colors peer-checked:border-emerald-600 peer-checked:bg-emerald-50 border-emerald-200 hover:border-emerald-300">
 									<p class="text-sm font-semibold text-gray-900">Team</p>
-									<p class="text-xs text-emerald-700 font-medium">Beta · free</p>
+									<p class="text-xs text-emerald-700 font-medium">{teamChoice === 'paid' ? TEAM_PRICE_LABEL : 'Beta · free'}</p>
 								</div>
 							</label>
 						{/if}
@@ -749,7 +767,7 @@
 							<!-- Legal-Team closed-beta option. Same shape as
 							     Team; amber styling matches the /pricing +
 							     /legal + onboarding surfaces. -->
-							<label class="{hasTeamBeta && hasLegalTeamBeta ? '' : 'flex-1'} cursor-pointer">
+							<label class="{showTeam && hasLegalTeamBeta ? '' : 'flex-1'} cursor-pointer">
 								<input type="radio" name="plan" value="legal_team" bind:group={newPlan} class="peer sr-only" />
 								<div class="rounded-lg border-2 p-3 text-center transition-colors peer-checked:border-amber-600 peer-checked:bg-amber-50 border-amber-200 hover:border-amber-300">
 									<p class="text-sm font-semibold text-gray-900">Legal Team</p>
@@ -762,6 +780,9 @@
 						<p class="mt-2 text-xs text-gray-500">
 							Provisions a dedicated Postgres instance in fr-par (Scaleway).
 							Takes 2–5 min after project creation to reach <code class="rounded bg-gray-100 px-1 py-0.5 text-[11px]">active</code>.
+							{#if newPlan === 'team' && teamChoice === 'paid'}
+								Billed monthly ({TEAM_PRICE_LABEL}, card or PayPal); the project is created once the first payment is confirmed.
+							{/if}
 							{#if newPlan === 'legal_team'}
 								Legal Team also enables WORM retention and legal-hold enforcement on storage + audit log.
 							{/if}
@@ -790,7 +811,7 @@
 							</svg>
 							Creating...
 						{:else}
-							Create Project
+							{isPaidPlan ? 'Continue to payment' : 'Create Project'}
 						{/if}
 					</button>
 				</div>

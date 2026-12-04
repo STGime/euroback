@@ -62,6 +62,13 @@ type Project struct {
 	// the caller doesn't own, so the console can show whose project it
 	// is. The caller can already see it under Settings → Members.
 	OwnerEmail *string `json:"owner_email,omitempty"`
+	// Why a project is suspended and what happens next, for the
+	// console's banner: its paid subscription ended (deleted after
+	// DataDeleteAfter, 000172) or its Team beta ran out (000159).
+	SubscriptionEndedAt *time.Time `json:"subscription_ended_at,omitempty"`
+	DataDeleteAfter     *time.Time `json:"data_delete_after,omitempty"`
+	BetaEndsAt          *time.Time `json:"beta_ends_at,omitempty"`
+	BetaExpiredAt       *time.Time `json:"beta_expired_at,omitempty"`
 }
 
 // SecretStore is the minimal interface the tenant package needs to persist
@@ -878,11 +885,13 @@ func (s *TenantService) GetProject(ctx context.Context, projectID string) (*Proj
 	err := s.pool.QueryRow(ctx,
 		`SELECT id, owner_id, name, slug, schema_name, s3_bucket, region, plan, status,
 		        auth_config, created_at, state, last_active_at, grandfathered_until,
-		        legacy_pro_grace_until, org_id::text
+		        legacy_pro_grace_until, org_id::text,
+		        subscription_ended_at, data_delete_after, beta_ends_at, beta_expired_at
 		 FROM projects WHERE id = $1`,
 		projectID,
 	).Scan(&p.ID, &p.OwnerID, &p.Name, &p.Slug, &p.SchemaName, &p.S3Bucket, &p.Region, &p.Plan, &p.Status,
-		&p.AuthConfig, &p.CreatedAt, &p.State, &p.LastActiveAt, &p.GrandfatheredUntil, &p.LegacyProGraceUntil, &p.OrgID)
+		&p.AuthConfig, &p.CreatedAt, &p.State, &p.LastActiveAt, &p.GrandfatheredUntil, &p.LegacyProGraceUntil, &p.OrgID,
+		&p.SubscriptionEndedAt, &p.DataDeleteAfter, &p.BetaEndsAt, &p.BetaExpiredAt)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, fmt.Errorf("project not found: %s", projectID)
@@ -1210,7 +1219,8 @@ func (s *TenantService) listDirectMemberProjects(ctx context.Context, platformUs
 		        p.region, p.plan, p.status, p.auth_config, p.created_at,
 		        p.state, p.last_active_at, p.grandfathered_until,
 		        p.legacy_pro_grace_until,
-		        p.org_id::text
+		        p.org_id::text,
+		        p.subscription_ended_at, p.data_delete_after, p.beta_ends_at, p.beta_expired_at
 		 FROM projects p
 		 JOIN project_members pm ON pm.project_id = p.id
 		 WHERE pm.user_id = $1::uuid
@@ -1227,7 +1237,7 @@ func (s *TenantService) listDirectMemberProjects(ctx context.Context, platformUs
 		var p Project
 		if err := rows.Scan(&p.ID, &p.OwnerID, &p.Name, &p.Slug, &p.SchemaName, &p.S3Bucket, &p.Region, &p.Plan, &p.Status,
 			&p.AuthConfig, &p.CreatedAt, &p.State, &p.LastActiveAt, &p.GrandfatheredUntil, &p.LegacyProGraceUntil,
-			&p.OrgID); err != nil {
+			&p.OrgID, &p.SubscriptionEndedAt, &p.DataDeleteAfter, &p.BetaEndsAt, &p.BetaExpiredAt); err != nil {
 			return nil, fmt.Errorf("scan project row: %w", err)
 		}
 		p.APIURL = fmt.Sprintf("https://%s.eurobase.app", p.Slug)
@@ -1304,7 +1314,8 @@ func (s *TenantService) listProjectsByIDs(ctx context.Context, ids []string) ([]
 		        p.region, p.plan, p.status, p.auth_config, p.created_at,
 		        p.state, p.last_active_at, p.grandfathered_until,
 		        p.legacy_pro_grace_until,
-		        p.org_id::text
+		        p.org_id::text,
+		        p.subscription_ended_at, p.data_delete_after, p.beta_ends_at, p.beta_expired_at
 		 FROM projects p
 		 WHERE p.id = ANY($1::uuid[])
 		 ORDER BY p.created_at DESC`,
@@ -1320,7 +1331,7 @@ func (s *TenantService) listProjectsByIDs(ctx context.Context, ids []string) ([]
 		var p Project
 		if err := rows.Scan(&p.ID, &p.OwnerID, &p.Name, &p.Slug, &p.SchemaName, &p.S3Bucket, &p.Region, &p.Plan, &p.Status,
 			&p.AuthConfig, &p.CreatedAt, &p.State, &p.LastActiveAt, &p.GrandfatheredUntil, &p.LegacyProGraceUntil,
-			&p.OrgID); err != nil {
+			&p.OrgID, &p.SubscriptionEndedAt, &p.DataDeleteAfter, &p.BetaEndsAt, &p.BetaExpiredAt); err != nil {
 			return nil, fmt.Errorf("scan org project row: %w", err)
 		}
 		p.APIURL = fmt.Sprintf("https://%s.eurobase.app", p.Slug)

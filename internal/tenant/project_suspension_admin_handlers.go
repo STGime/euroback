@@ -73,6 +73,32 @@ func ProjectSuspended(ctx context.Context, pool *pgxpool.Pool, projectID string)
 	return suspended
 }
 
+// SuspendedProjectRouteOpen reports whether a suspended project still
+// answers this request: a project suspended because its paid subscription
+// ended keeps its connection details (GET …/connection and
+// …/connection/state) until it is deleted, so the owner can copy the data
+// (the owner mails promise it). Everything else stays refused.
+func SuspendedProjectRouteOpen(ctx context.Context, pool *pgxpool.Pool, projectID string, r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	base := "/platform/projects/" + projectID
+	if r.URL.Path != base+"/connection" && r.URL.Path != base+"/connection/state" {
+		return false
+	}
+	id, err := uuid.Parse(projectID)
+	if err != nil {
+		return false
+	}
+	var ended bool
+	if err := pool.QueryRow(ctx,
+		`SELECT status = 'suspended' AND billing_suspended_at IS NOT NULL AND data_delete_after IS NOT NULL
+		   FROM public.projects WHERE id = $1`, id).Scan(&ended); err != nil {
+		return false
+	}
+	return ended
+}
+
 // RefuseSuspendedProject answers 403 project_suspended for a route whose
 // {id} is a suspended project.
 func RefuseSuspendedProject(pool *pgxpool.Pool) func(http.Handler) http.Handler {

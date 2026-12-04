@@ -250,6 +250,9 @@ export interface PlatformProfile {
 	// the Legal Team plan card; backend CreateProject enforces the
 	// same gate (ErrLegalTeamBetaRequired → 403 legal_team_beta_required).
 	legal_team_beta_access: boolean;
+	// The free Team beta of this account is over (a beta project ran out
+	// or switched to paid): further Team projects are bought.
+	team_beta_ended?: boolean;
 }
 
 export interface TeamBetaEntry {
@@ -543,6 +546,15 @@ export interface Project {
 	/** Set in project listings only for projects the signed-in user
 	 * doesn't own: whose project it is. */
 	owner_email?: string | null;
+	/** A dedicated-database (Team) project whose paid subscription
+	 * ended: suspended, and deleted after data_delete_after unless it
+	 * is paid for again (000172). */
+	subscription_ended_at?: string | null;
+	data_delete_after?: string | null;
+	/** Team beta window (000159): when it ends, and when it suspended
+	 * the project. */
+	beta_ends_at?: string | null;
+	beta_expired_at?: string | null;
 }
 
 export interface ForeignKeyInfo {
@@ -1150,7 +1162,8 @@ export class EurobaseAPI {
 			name: string;
 			slug: string;
 			region: string;
-			plan_code: 'pro';
+			/** 'team' only while billing config reports team_checkout. */
+			plan_code: 'pro' | 'team';
 			/**
 			 * Owner picker choice (#610). Three-state:
 			 *   - omitted → server auto-attaches to caller's admin org if any

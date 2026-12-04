@@ -12,8 +12,8 @@
 
 	let projectId = $derived($page.params.id as string);
 
-	let project: Project | null = $state(null);
-	let subscription: ProjectSubscription | null = $state(null);
+	let project = $state<Project | null>(null);
+	let subscription = $state<ProjectSubscription | null>(null);
 	let paymentMethod = $state<PaymentMethod | null>(null);
 	let pmInFlight = $state(false);
 	let pmError: string | null = $state(null);
@@ -95,9 +95,11 @@
 				$page.url.searchParams.get('plan') === 'team' &&
 				project &&
 				project.plan === 'team' &&
-				!sub &&
+				// no live subscription, or one that ends (resubscribe / set up)
+				(!sub || (sub.status === 'active' && (!sub.paid_by_you || !!sub.canceled_at) && !sub.scheduled)) &&
 				cfg?.enabled &&
-				cfg?.team_checkout &&
+				// subscribing again after the end doesn't need the switch
+				(cfg?.team_checkout || (project.status === 'suspended' && !!project.data_delete_after)) &&
 				cfg?.mode === 'live'
 			) {
 				await startCheckout('team');
@@ -116,7 +118,9 @@
 		// callback shape for a possible future re-enable of the
 		// immediate-cancel branch.
 		cancelModalOpen = false;
-		cancelSuccess = 'Your subscription will end at the end of the current period. You keep Pro features until then.';
+		cancelSuccess = isDedicated
+			? `Your subscription ends at the end of the current period. After that the project is suspended and deleted 30 days later, unless you subscribe again.`
+			: 'Your subscription will end at the end of the current period. You keep Pro features until then.';
 		// Reload state so the subscription's canceled_at + status
 		// flip are visible immediately.
 		void refresh();
@@ -235,6 +239,28 @@
 		return !sub.paid_by_you || sub.canceled_at ? sub : null;
 	});
 
+	// Team / Legal Team: a dedicated database, so the end of the
+	// subscription suspends the project and deletes it 30 days later
+	// instead of dropping it to Free.
+	let isDedicated = $derived(project?.plan === 'team' || project?.plan === 'legal_team');
+	let planName = $derived(project?.plan === 'legal_team' ? 'Legal Team' : project?.plan === 'team' ? 'Team' : 'Pro');
+	// The paid subscription ended: suspended until data_delete_after.
+	let subscriptionEnded = $derived(
+		!!project && isDedicated && project.status === 'suspended' && !!project.data_delete_after
+	);
+	// A checkout started here and not confirmed yet (Mollie closes it
+	// when the payment fails or expires). A beta or ended project stays
+	// in that state meanwhile; a new checkout would be refused.
+	let paymentPending = $derived(subscription?.status === 'incomplete');
+	// The subscription the Team states key off: an unconfirmed one
+	// doesn't turn a beta project into a paid one.
+	let teamSub = $derived(isDedicated && paymentPending ? null : subscription);
+	// Only a successor waiting for its start (the previous one ended).
+	let scheduledOnly = $derived(subscription?.status === 'scheduled' && !!subscription.scheduled);
+	// Team can be bought here: new subscriptions need the Team checkout
+	// switch, subscribing again after the end doesn't (the server exempts it).
+	let teamCheckout = $derived(project?.plan === 'team' && !!billingConfig?.team_checkout);
+
 	let cancelingScheduled = $state(false);
 	async function cancelScheduled(): Promise<void> {
 		if (!subscription?.scheduled) return;
@@ -309,9 +335,9 @@
 	{#if successBanner}
 		<div class="mb-6 rounded-md border border-green-200 bg-green-50 p-4">
 			<p class="text-sm font-medium text-green-800">
-				Thanks — your payment went through. It may take a minute
-				before Pro activates fully. Refresh this page if you
-				don't see Pro status yet.
+				Thanks — if you completed the payment, it may take a minute
+				before the plan is active. Refresh this page if you don't
+				see it yet.
 			</p>
 		</div>
 	{/if}
@@ -354,7 +380,7 @@
 						{#if project.plan === 'pro'}
 							Pro (€25/mo)
 						{:else if project.plan === 'team'}
-							{subscription ? 'Team (€149/mo)' : 'Team (closed beta)'}
+							{teamSub || subscriptionEnded ? 'Team (€149/mo)' : 'Team (beta)'}
 						{:else if project.plan === 'legal_team'}
 							Legal Team (closed beta)
 						{:else}
@@ -466,12 +492,71 @@
 						<p class="mt-2 text-sm text-gray-600">
 							1M MAU · 100 GB dedicated database · 500 GB file storage · never pauses.
 						</p>
+						{#if subscriptionEnded}
+							<div class="mt-3 max-w-xl rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+								<p class="font-medium">
+									The subscription ended{project.subscription_ended_at ? ` on ${formatDay(project.subscription_ended_at)}` : ''}. The project is suspended.
+								</p>
+								<p class="mt-1">
+									It will be deleted on <strong>{formatDay(project.data_delete_after)}</strong>, with its database, storage, functions and users.
+									Until then its database stays reachable on its connection URL
+									(<a href="/p/{projectId}/database/connection" class="underline">Database → Connection</a>), so you can copy your data.
+								</p>
+								{#if project.plan === 'team'}
+									<p class="mt-1">Subscribe again to keep the project: it is reactivated as soon as the payment is confirmed.</p>
+								{:else}
+									<p class="mt-1">To keep the project, write to <a href="mailto:contact@eurobase.app" class="underline">contact@eurobase.app</a>.</p>
+								{/if}
+							</div>
+						{:else if !teamSub && project.beta_expired_at}
+							<div class="mt-3 max-w-xl rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+								<p class="font-medium">The free beta of this project ended on {formatDay(project.beta_expired_at)}. The project is suspended.</p>
+								<p class="mt-1">
+									{#if teamCheckout}
+										Switch to paid Team to reactivate it; your data and database are kept.
+									{:else}
+										Your data and database are kept. To continue, write to <a href="mailto:contact@eurobase.app" class="underline">contact@eurobase.app</a>.
+									{/if}
+								</p>
+							</div>
+						{:else if !teamSub && project.beta_ends_at}
+							<p class="mt-2 text-sm text-gray-600">Free beta until {formatDay(project.beta_ends_at)}.</p>
+						{/if}
+						{#if endingSub}
+							{@const until = formatDay(endingSub.next_charge_at)}
+							{#if endingSub.scheduled}
+								<p class="mt-2 text-sm text-green-800">
+									{endingSub.paid_by_you ? 'Paid' : 'Paid by the previous owner'} until {until}. Your subscription takes over on {formatDay(endingSub.scheduled.starts_at)} — {formatEUR(endingSub.scheduled.price_cents, endingSub.scheduled.currency)}/month, first charged that day.
+								</p>
+							{:else if !endingSub.paid_by_you}
+								<p class="mt-2 max-w-xl text-sm font-medium text-amber-800">
+									Paid by the previous owner until {until}.
+									{#if teamCheckout}
+										Set up your subscription before then — you won't be charged until {until}.
+									{:else}
+										To keep the project after that, write to <a href="mailto:contact@eurobase.app" class="underline">contact@eurobase.app</a>.
+									{/if}
+									Without one, the project is suspended on {until} and deleted 30 days later.
+								</p>
+							{:else}
+								<p class="mt-2 max-w-xl text-sm text-amber-800">
+									Cancelled — {planName} until {until}. After that the project is suspended and deleted 30 days later.
+									{#if teamCheckout}
+										Subscribe again before {until} to keep it without a gap; you won't be charged until then.
+									{:else}
+										To keep it, write to <a href="mailto:contact@eurobase.app" class="underline">contact@eurobase.app</a>.
+									{/if}
+								</p>
+							{/if}
+						{/if}
 						{#if subscription?.status === 'past_due'}
 							<div class="mt-3 rounded-md border border-red-200 bg-red-50 p-3">
 								<p class="text-sm font-medium text-red-800">The last payment failed.</p>
 								<p class="mt-1 text-sm text-red-700">
-									If it stays unpaid, the project is suspended at the end of the grace period and deleted 30 days later. Pay now to keep it.
+									If it stays unpaid, the project is suspended at the end of the grace period and deleted 30 days later.
+									{subscription.paid_by_you && !subscription.canceled_at ? 'Pay now to keep it.' : ''}
 								</p>
+								{#if subscription.paid_by_you && !subscription.canceled_at}
 								<button
 									type="button"
 									onclick={payNow}
@@ -480,6 +565,7 @@
 								>
 									{payNowInFlight ? 'Redirecting…' : 'Pay now'}
 								</button>
+								{/if}
 								{#if payNowError}<p class="mt-1 text-sm text-red-700">{payNowError}</p>{/if}
 							</div>
 						{/if}
@@ -516,12 +602,49 @@
 						>
 							{checkoutInFlight ? 'Redirecting…' : 'Upgrade to Pro'}
 						</button>
-					{:else if (project.plan === 'team' || project.plan === 'legal_team') && !subscription}
+					{:else if isDedicated && scheduledOnly && subscription?.scheduled}
+						<!-- A successor subscription waits for its start. -->
+						<div class="flex flex-col items-end gap-1">
+							<span class="inline-flex rounded-full bg-green-100 px-3 py-1 text-xs font-medium text-green-800">Starts {formatDay(subscription.scheduled.starts_at)}</span>
+							<button
+								type="button"
+								onclick={cancelScheduled}
+								disabled={cancelingScheduled}
+								class="text-sm text-gray-600 hover:text-red-700 disabled:opacity-50"
+							>
+								{cancelingScheduled ? 'Cancelling…' : 'Cancel new subscription'}
+							</button>
+						</div>
+					{:else if isDedicated && paymentPending && (subscriptionEnded || project.beta_ends_at || project.beta_expired_at)}
+						<!-- Checkout started, not confirmed yet. -->
+						<div class="flex flex-col items-end gap-1">
+							<span class="inline-flex rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-800">Payment pending</span>
+							<p class="max-w-[16rem] text-right text-xs text-gray-500">If you completed the payment, refresh in a minute. If not, you can start it again once Mollie has closed the open one (usually within the hour).</p>
+						</div>
+					{:else if subscriptionEnded}
+						<!-- Subscription ended: suspended, deleted after
+						     data_delete_after. Subscribing again doesn't need
+						     the Team checkout switch (the server exempts it). -->
+						<div class="flex flex-col items-end gap-2">
+							<span class="inline-flex rounded-full bg-red-100 px-3 py-1 text-xs font-medium text-red-800">Suspended</span>
+							{#if project.plan === 'team'}
+								<button
+									type="button"
+									onclick={() => startCheckout('team')}
+									disabled={checkoutInFlight || !checkoutReady}
+									class="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+								>
+									{checkoutInFlight ? 'Redirecting…' : 'Subscribe again (€149/mo)'}
+								</button>
+								<p class="max-w-[16rem] text-right text-xs text-gray-500">Card or PayPal, monthly. Your data and database are kept.</p>
+							{/if}
+						</div>
+					{:else if (project.plan === 'team' || project.plan === 'legal_team') && !teamSub}
 						<!-- Team beta: badge, and a switch to the paid plan
 						     once Team can be paid for. -->
 						<div class="flex flex-col items-end gap-2">
 							<span class="inline-flex rounded-full bg-eurobase-100 px-3 py-1 text-xs font-medium text-eurobase-800">
-								Team beta
+								{project.beta_expired_at ? 'Beta ended' : 'Team beta'}
 							</span>
 							{#if project.plan === 'team' && billingConfig?.team_checkout}
 								<button
@@ -535,10 +658,36 @@
 								<p class="max-w-[16rem] text-right text-xs text-gray-500">Card or PayPal, monthly. Your project, data and database stay as they are; the beta end date no longer applies.</p>
 							{/if}
 						</div>
-					{:else if project.plan === 'team' || project.plan === 'legal_team'}
-						<!-- Paid Team: cancelling ends with suspension and
-						     deletion after 30 days, not a drop to Free, so it
-						     goes through support until the console explains it. -->
+					{:else if isDedicated && endingSub}
+						<!-- Paid Team that ends at the period end (cancelled,
+						     or paid by the previous owner after a transfer). -->
+						<div class="flex flex-col items-end gap-1">
+							<span class="inline-flex rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-800">Ends {formatDay(endingSub.next_charge_at)}</span>
+							{#if endingSub.scheduled}
+								<button
+									type="button"
+									onclick={cancelScheduled}
+									disabled={cancelingScheduled}
+									class="text-sm text-gray-600 hover:text-red-700 disabled:opacity-50"
+								>
+									{cancelingScheduled ? 'Cancelling…' : 'Cancel new subscription'}
+								</button>
+							{:else if teamCheckout}
+								<button
+									type="button"
+									onclick={() => startCheckout('team')}
+									disabled={checkoutInFlight || !checkoutReady}
+									class="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+								>
+									{checkoutInFlight ? 'Redirecting…' : endingSub.paid_by_you ? 'Subscribe again' : 'Set up subscription'}
+								</button>
+								<p class="mt-1 max-w-[16rem] text-right text-xs text-gray-500">Card or PayPal. €0 today; first charge {formatDay(endingSub.next_charge_at)}.</p>
+							{/if}
+						</div>
+					{:else if isDedicated}
+						<!-- Paid Team. Cancelling ends with suspension and
+						     deletion after 30 days, not a drop to Free: the
+						     dialog says so and asks for confirmation. -->
 						<div class="flex flex-col items-end gap-1">
 							{#if subscription?.status === 'past_due'}
 								<span class="inline-flex rounded-full bg-red-100 px-3 py-1 text-xs font-medium text-red-800">Payment failed</span>
@@ -547,7 +696,15 @@
 							{:else}
 								<span class="inline-flex rounded-full bg-green-100 px-3 py-1 text-xs font-medium text-green-800">Active</span>
 							{/if}
-							<p class="text-xs text-gray-500">To cancel, write to <a href="mailto:contact@eurobase.app" class="underline">contact@eurobase.app</a>.</p>
+							{#if subscription && subscription.status === 'active' && subscription.paid_by_you}
+								<button
+									type="button"
+									onclick={() => (cancelModalOpen = true)}
+									class="text-sm text-gray-600 hover:text-red-700"
+								>
+									Cancel {planName}
+								</button>
+							{/if}
 						</div>
 					{:else if endingSub}
 						{#if endingSub.scheduled}
@@ -684,6 +841,8 @@
 {#if cancelModalOpen && subscription}
 	<CancelSubscriptionModal
 		{subscription}
+		{planName}
+		dedicated={isDedicated}
 		onclose={() => (cancelModalOpen = false)}
 		oncomplete={onCancelComplete}
 	/>

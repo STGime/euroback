@@ -336,6 +336,8 @@
 					Read/Write
 				</button>
 			</div>
+			<!-- A suspended project only keeps reading its connection. -->
+			{#if project?.status !== 'suspended'}
 			<button
 				type="button"
 				onclick={() => {
@@ -347,6 +349,7 @@
 			>
 				Rotate password
 			</button>
+			{/if}
 		</div>
 
 		{#if conn || readonlyPending}
