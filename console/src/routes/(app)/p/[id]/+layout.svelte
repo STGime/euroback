@@ -103,7 +103,7 @@
 			if (dbState.state === '') emptyStateTicks++;
 			else emptyStateTicks = 0;
 		} catch (err) {
-			if (err instanceof APIError && err.status === 402) {
+			if (err instanceof APIError && (err.status === 402 || (err.status === 403 && err.code === 'project_suspended'))) {
 				// Free/Pro — no dedicated instance by design.
 				// Definitive answer; stop polling.
 				dbState = null;
@@ -454,7 +454,7 @@
 			<p class="mt-0.5 text-xs">
 				It will be deleted on <strong>{day(project.data_delete_after)}</strong> with its database, storage, functions and users.
 				Copy your data from <a href="/p/{projectId}/database/connection" class="underline">Database → Connection</a>,
-				or <a href="/p/{projectId}/billing" class="underline">subscribe again</a> to keep it.
+				{#if project.plan === 'team'}or <a href="/p/{projectId}/billing" class="underline">subscribe again</a> to keep it.{:else}or write to <a href="mailto:contact@eurobase.app" class="underline">contact@eurobase.app</a> to keep it.{/if}
 			</p>
 		</div>
 	{:else if project.beta_expired_at}
