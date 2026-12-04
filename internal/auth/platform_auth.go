@@ -142,7 +142,26 @@ type PlatformProfile struct {
 	// compliance pack. Separate flag from Team so ops can hand
 	// them out independently.
 	LegalTeamBetaAccess bool `json:"legal_team_beta_access"`
+	// TeamBetaEnded: the account's free Team beta is over
+	// (TeamBetaEndedSQL), so further Team projects are bought, not
+	// created free. The console offers Team only through checkout then.
+	TeamBetaEnded bool `json:"team_beta_ended"`
 }
+
+// TeamBetaEndedSQL ($1 = owner id) is true when one of the owner's Team
+// projects was suspended because its beta ended (and not extended
+// since), or a beta project of theirs switched to paid (its beta record
+// closed): further Team projects are bought, not another free window.
+// Project creation (tenant) and the profile use it.
+const TeamBetaEndedSQL = `SELECT EXISTS (SELECT 1 FROM public.projects
+	                 WHERE owner_id = $1::uuid AND beta_expired_at IS NOT NULL)
+	     OR EXISTS (SELECT 1 FROM public.subscriptions s
+	                  JOIN public.projects p ON p.id = s.project_id
+	                 WHERE p.owner_id = $1::uuid AND s.plan IN ('team', 'legal_team')
+	                   AND s.price_cents = 0 AND s.status = 'canceled'
+	                   AND s.mollie_subscription_id IS NULL AND s.mollie_customer_id IS NULL
+	                   AND EXISTS (SELECT 1 FROM public.subscriptions paid
+	                                WHERE paid.project_id = s.project_id AND paid.price_cents > 0))`
 
 // PlatformAuthResponse is returned after successful sign-up or sign-in.
 //
@@ -855,6 +874,11 @@ func (s *PlatformAuthService) GetProfile(ctx context.Context, userID string) (*P
 			return nil, fmt.Errorf("user not found")
 		}
 		return nil, fmt.Errorf("query profile: %w", err)
+	}
+	if p.TeamBetaAccess {
+		if err := s.pool.QueryRow(ctx, TeamBetaEndedSQL, userID).Scan(&p.TeamBetaEnded); err != nil {
+			return nil, fmt.Errorf("query team beta state: %w", err)
+		}
 	}
 	return &p, nil
 }

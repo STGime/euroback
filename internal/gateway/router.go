@@ -1977,7 +1977,10 @@ func projectMembershipMiddleware(pool, developerPool *pgxpool.Pool, isDev bool) 
 			// on its console / MCP / CLI routes. After the membership
 			// 404, so a non-member can't tell a suspended project from
 			// a missing one.
-			if tenant.ProjectSuspended(r.Context(), pool, projectID) {
+			// Exception: a project whose subscription ended keeps its
+			// connection details until it is deleted.
+			if tenant.ProjectSuspended(r.Context(), pool, projectID) &&
+				!tenant.SuspendedProjectRouteOpen(r.Context(), pool, projectID, r) {
 				http.Error(w, tenant.ErrProjectSuspendedJSON, http.StatusForbidden)
 				return
 			}

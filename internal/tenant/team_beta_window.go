@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/eurobase/euroback/internal/auth"
 	"html"
 	"log/slog"
 	"net/http"
@@ -306,24 +307,11 @@ func AdminExtendTeamBeta(pool *pgxpool.Pool) http.HandlerFunc {
 	}
 }
 
-// teamBetaEndedFor reports whether one of the owner's Team projects was
-// suspended because its beta ended (and not extended since).
+// teamBetaEndedFor reports whether the owner's free Team beta is over
+// (auth.TeamBetaEndedSQL).
 func teamBetaEndedFor(ctx context.Context, pool *pgxpool.Pool, ownerID string) (bool, error) {
 	var ended bool
-	err := pool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM public.projects
-		                 WHERE owner_id = $1::uuid AND beta_expired_at IS NOT NULL)
-		     -- or a beta project of theirs switched to paid (its beta
-		     -- record closed): further Team projects are bought, not
-		     -- another free window
-		     OR EXISTS (SELECT 1 FROM public.subscriptions s
-		                  JOIN public.projects p ON p.id = s.project_id
-		                 WHERE p.owner_id = $1::uuid AND s.plan IN ('team', 'legal_team')
-		                   AND s.price_cents = 0 AND s.status = 'canceled'
-		                   AND s.mollie_subscription_id IS NULL AND s.mollie_customer_id IS NULL
-		                   AND EXISTS (SELECT 1 FROM public.subscriptions paid
-		                                WHERE paid.project_id = s.project_id AND paid.price_cents > 0))`,
-		ownerID).Scan(&ended)
+	err := pool.QueryRow(ctx, auth.TeamBetaEndedSQL, ownerID).Scan(&ended)
 	return ended, err
 }
 

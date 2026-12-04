@@ -307,6 +307,7 @@
 			<span class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium
 				{project.status === 'active' ? 'bg-green-100 text-green-700' :
 				 project.status === 'provisioning' ? 'bg-amber-100 text-amber-700' :
+				 project.status === 'suspended' ? 'bg-red-100 text-red-700' :
 				 'bg-gray-100 text-gray-600'}">
 				{project.status}
 			</span>
@@ -438,6 +439,33 @@
 				<p class="mt-0.5 text-xs">Tables / SQL / SDK writes for this project will keep failing until the instance is up.</p>
 			</div>
 			<a href="/p/{projectId}/database/connection" class="shrink-0 rounded-md bg-red-100 px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-200">Fix</a>
+		</div>
+	{/if}
+{/if}
+
+<!-- Suspended project: why, and the way back. Every other tab answers
+     "suspended" until then; Billing (and, after the end of a paid
+     subscription, Database → Connection) keep working. -->
+{#if project && project.status === 'suspended'}
+	{@const day = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : '')}
+	{#if project.data_delete_after}
+		<div role="alert" class="mb-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">
+			<p class="font-semibold">This project is suspended: its subscription ended.</p>
+			<p class="mt-0.5 text-xs">
+				It will be deleted on <strong>{day(project.data_delete_after)}</strong> with its database, storage, functions and users.
+				Copy your data from <a href="/p/{projectId}/database/connection" class="underline">Database → Connection</a>,
+				or <a href="/p/{projectId}/billing" class="underline">subscribe again</a> to keep it.
+			</p>
+		</div>
+	{:else if project.beta_expired_at}
+		<div role="alert" class="mb-4 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+			<p class="font-semibold">This project is suspended: its free Team beta ended on {day(project.beta_expired_at)}.</p>
+			<p class="mt-0.5 text-xs">Your data is kept. See <a href="/p/{projectId}/billing" class="underline">Billing</a> for how to continue.</p>
+		</div>
+	{:else}
+		<div role="alert" class="mb-4 rounded-md border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-800">
+			<p class="font-semibold">This project is suspended.</p>
+			<p class="mt-0.5 text-xs">Your data is kept. Please write to <a href="mailto:contact@eurobase.app" class="underline">contact@eurobase.app</a>.</p>
 		</div>
 	{/if}
 {/if}

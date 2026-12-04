@@ -6,6 +6,7 @@
 	import { loadProjects, user } from '$lib/stores.js';
 	import { get } from 'svelte/store';
 	import { defaultProjectOwner } from '$lib/session';
+	import { teamOffer, TEAM_PRICE_LABEL, type TeamOffer } from '$lib/teamOffer.js';
 
 	// State
 	let projectName = $state('');
@@ -31,6 +32,11 @@
 	// UI visibility; a user without access sending the plan directly
 	// still gets a clean 403.
 	let hasLegalTeamBeta = $state(false);
+	// Which Team card to show ($lib/teamOffer): free beta, paid checkout,
+	// a request-access button, or none.
+	let teamChoice = $state<TeamOffer>('request');
+	// Plans bought through Mollie before the project exists.
+	let isPaidPlan = $derived(plan === 'pro' || (plan === 'team' && teamChoice === 'paid'));
 
 	// Owner picker: orgs the caller ADMINS. Only admin-role orgs
 	// appear because the server-side auto-attach rule keeps a plain
@@ -94,18 +100,20 @@
 
 	onMount(async () => {
 		try {
-			const [plans, profile, orgsRes] = await Promise.all([
+			const [plans, profile, orgsRes, billingCfg] = await Promise.all([
 				api.getPlans(),
 				api.getProfile().catch(() => null),
 				// listOrgs failure is non-fatal — the picker just
 				// collapses (no orgs → no picker), matching the
 				// pre-picker behaviour for org-less users.
 				api.listOrgs().catch(() => null),
+				api.getBillingConfig().catch(() => null),
 			]);
 			planData = plans;
 			if (profile) {
 				hasTeamBeta = !!profile.team_beta_access;
 				hasLegalTeamBeta = !!profile.legal_team_beta_access;
+				teamChoice = teamOffer(profile, billingCfg);
 			}
 			if (orgsRes?.orgs) {
 				adminOrgs = orgsRes.orgs
@@ -176,7 +184,7 @@
 				// success step, since we can't retrieve the
 				// server-generated keys. See isResumedPro doc
 				// comment.
-				isResumedPro = project.plan === 'pro';
+				isResumedPro = project.plan === 'pro' || project.plan === 'team';
 				step = 'auth';
 				// Tidy the URL — ?resume is a one-shot handoff, no
 				// value in leaving it in the address bar after the
@@ -313,7 +321,7 @@
 			name: intent.name,
 			slug: intent.slug,
 			region: intent.region,
-			plan_code: 'pro',
+			plan_code: intent.plan === 'team' ? 'team' : 'pro',
 		};
 		// Include org_id only when the picker rendered at intent-create
 		// time. Sending null unconditionally would silently convert an
@@ -348,7 +356,7 @@
 				? (newOwner === 'personal' ? null : newOwner)
 				: undefined;
 
-			if (plan === 'pro') {
+			if (isPaidPlan) {
 				// Payment-first flow (#406). Stash returnTo so the
 				// /projects Mollie return handler navigates BACK to
 				// the wizard instead of dashboard — user continues
@@ -436,6 +444,10 @@
 					return 'Another checkout is already in progress for your account. Complete it or wait a few minutes and try again.';
 				case 'billing_disabled':
 					return 'Paid plans are temporarily unavailable. Create a Free project or contact support.';
+				case 'team_checkout_unavailable':
+					return 'Team projects can\'t be bought right now. Please try again later or write to contact@eurobase.app.';
+				case 'team_beta_ended':
+					return 'Your Team evaluation has ended. Write to contact@eurobase.app to continue with Team.';
 				case 'billing_profile_required':
 					// Unreachable via the click handler (which gates on
 					// getBillingProfile first). Kept as a race backstop.
@@ -722,13 +734,13 @@ EUROBASE_SECRET_KEY=${secretKey}`);
 							000085). Divergence is a manual sync — flagged in
 							review whenever plan_limits changes.
 						-->
-						{#if hasTeamBeta}
+						{#if teamChoice === 'beta' || teamChoice === 'paid'}
 							<label class="cursor-pointer">
 								<input type="radio" name="onb-plan" value="team" bind:group={plan} class="peer sr-only" />
 								<div class="rounded-xl border-2 p-4 transition-all peer-checked:border-emerald-600 peer-checked:bg-emerald-50/50 peer-checked:shadow-sm border-emerald-200 hover:border-emerald-300">
 									<div class="flex items-center justify-between">
 										<p class="text-sm font-semibold text-gray-900">Team</p>
-										<span class="text-xs font-semibold text-emerald-700">Beta · free</span>
+										<span class="text-xs font-semibold text-emerald-700">{teamChoice === 'paid' ? TEAM_PRICE_LABEL : 'Beta · free'}</span>
 									</div>
 									<p class="mt-1.5 text-xs text-gray-500">Dedicated Postgres, direct <code class="rounded bg-gray-100 px-1 text-[10px]">DATABASE_URL</code>, daily backups + on-demand snapshots.</p>
 									<ul class="mt-2.5 space-y-1 text-xs text-gray-500">
@@ -752,10 +764,16 @@ EUROBASE_SECRET_KEY=${secretKey}`);
 											<svg class="h-3.5 w-3.5 text-emerald-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
 											Provisioning takes 2–5 min after Create
 										</li>
+										{#if teamChoice === 'paid'}
+											<li class="flex items-center gap-1.5">
+												<svg class="h-3.5 w-3.5 text-emerald-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
+												Billed monthly, card or PayPal; created once the first payment is confirmed
+											</li>
+										{/if}
 									</ul>
 								</div>
 							</label>
-						{:else}
+						{:else if teamChoice === 'request'}
 							<button type="button" onclick={openTeamBetaRequest} class="text-left cursor-pointer">
 								<div class="rounded-xl border-2 border-emerald-200 bg-emerald-50/30 hover:border-emerald-400 hover:bg-emerald-50/60 transition-all p-4">
 									<div class="flex items-center justify-between">
@@ -848,7 +866,7 @@ EUROBASE_SECRET_KEY=${secretKey}`);
 						</svg>
 						Creating project...
 					{:else}
-						Create Project
+						{isPaidPlan ? 'Continue to payment' : 'Create Project'}
 					{/if}
 				</button>
 			</div>
