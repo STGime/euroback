@@ -171,7 +171,7 @@
 
 		{ category: 'Operations' },
 		{ label: 'Log retention', free: (freePlan?.log_retention_days ?? 1) + ' day', pro: (proPlan?.log_retention_days ?? 30) + ' days', team: (teamPlan?.log_retention_days ?? 90) + ' days', legal: (legalPlan?.log_retention_days ?? 90) + ' days' },
-		{ label: 'Projects per organisation', free: String(freePlan?.project_limit ?? 2), pro: String(proPlan?.project_limit ?? 10), team: limitOrUnlimited(teamPlan?.project_limit, '50'), legal: limitOrUnlimited(legalPlan?.project_limit, '50') },
+		{ label: 'Projects per account', free: String(freePlan?.project_limit ?? 2), pro: limitOrUnlimited(proPlan?.project_limit, 'Unlimited'), team: limitOrUnlimited(teamPlan?.project_limit, 'Unlimited'), legal: limitOrUnlimited(legalPlan?.project_limit, 'Unlimited') },
 		{ label: 'Priority email support (24 h SLA)', free: false, pro: false, team: 'Coming soon', legal: 'Coming soon' },
 		{ label: 'Uptime SLA (99.9 %)', free: false, pro: false, team: 'Coming soon', legal: 'Coming soon' },
 
@@ -311,7 +311,7 @@
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{kmau(freePlan?.mau_limit, '5k')} monthly active users</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.ws_connections ?? 50} realtime connections</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.edge_function_limit ?? 50} edge functions, {freePlan?.webhook_limit ?? 3} webhooks</span></li>
-					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.project_limit ?? 2} projects per organisation</span></li>
+					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.project_limit ?? 2} Free projects per account</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>EU-hosted, GDPR-by-design</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span class="text-xs italic text-amber-600">Projects auto-pause after 30 days idle</span></li>
 				</ul>

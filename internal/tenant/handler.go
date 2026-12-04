@@ -194,16 +194,6 @@ func HandleCreateProject(pool *pgxpool.Pool, svc *TenantService, limitsSvc ...*p
 			return
 		}
 
-		// Check project limit for the user's plan.
-		if len(limitsSvc) > 0 && limitsSvc[0] != nil {
-			if err := limitsSvc[0].CheckProjectLimit(r.Context(), claims.Subject); err != nil {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-				return
-			}
-		}
-
 		// Cap body at 16 KB. Legitimate CreateProjectRequest fits in
 		// well under 1 KB (name + slug + region + plan + org_id);
 		// bounding here matches the per-handler pattern used elsewhere
@@ -291,6 +281,21 @@ func HandleCreateProject(pool *pgxpool.Pool, svc *TenantService, limitsSvc ...*p
 		if status, msg := createPlanAllowed(req.Plan); status != 0 {
 			http.Error(w, msg, status)
 			return
+		}
+		// Project limit for the plan asked for: Free projects are
+		// limited per account, a beta Team project by the beta cap
+		// (projects created here are never paid for).
+		if len(limitsSvc) > 0 && limitsSvc[0] != nil {
+			if err := limitsSvc[0].CheckProjectLimit(r.Context(), claims.Subject, req.Plan, false); err != nil {
+				code := "project_limit_reached"
+				if errors.Is(err, plans.ErrFreeProjectLimit) {
+					code = "free_project_limit"
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error(), "code": code})
+				return
+			}
 		}
 
 		// #70 diagnostic: log right before the INSERT so we can see if

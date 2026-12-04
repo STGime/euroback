@@ -394,8 +394,8 @@
 			}
 		}
 		const msg = err instanceof Error ? err.message : 'Failed to create project';
-		if (msg.includes('limited to') && msg.includes('project')) {
-			return "You've reached the project limit on your current plan. Upgrade to Pro for more projects.";
+		if ((err instanceof APIError && err.code === 'free_project_limit') || (msg.includes('limited to') && msg.includes('project'))) {
+			return "You already have the most Free projects an account can have. Create this one as Pro — there's no limit on paid projects — or delete a Free project you no longer need.";
 		}
 		return msg;
 	}

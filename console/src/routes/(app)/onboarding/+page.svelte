@@ -450,9 +450,9 @@
 			applyAutoRenameOnSlugClash();
 			return `That project URL was taken. We've updated the name — click Create Project to try again, or edit it.`;
 		}
-		if (msg.includes('limited to') && msg.includes('project')) {
+		if ((err instanceof APIError && err.code === 'free_project_limit') || (msg.includes('limited to') && msg.includes('project'))) {
 			const limit = freePlan?.project_limit ?? 2;
-			return `You've reached the maximum of ${limit} projects on the Free plan. Upgrade to Pro to create up to ${proPlan?.project_limit ?? 10} projects.`;
+			return `You already have ${limit} Free projects, the most an account can have. Create this one as Pro — there's no limit on paid projects — or delete a Free project you no longer need.`;
 		}
 		return msg;
 	}
