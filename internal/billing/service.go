@@ -356,6 +356,12 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 	if !s.enabled {
 		return nil, ErrBillingDisabled
 	}
+	// Paying for Team on a project (a beta project converting to paid,
+	// or a Team project subscribing again) is switched with new Team
+	// projects: Config.TeamCheckoutEnabled.
+	if planCode == "team" && !s.config.TeamCheckoutEnabled {
+		return nil, ErrTeamCheckoutDisabled
+	}
 
 	price, err := s.resolvePriceCents(ctx, planCode)
 	if err != nil {
@@ -376,7 +382,11 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 		    AND (p.status = 'active'
 		         -- suspended because its subscription ended
 		         -- (dedicated_end.go): paying again brings it back
-		         OR (p.status = 'suspended' AND p.billing_suspended_at IS NOT NULL))`,
+		         OR (p.status = 'suspended' AND p.billing_suspended_at IS NOT NULL)
+		         -- suspended at the end of its Team beta window: paying
+		         -- for Team brings it back (endBetaOnPayment)
+		         OR (p.status = 'suspended' AND p.beta_expired_at IS NOT NULL
+		             AND p.plan IN ('team', 'legal_team')))`,
 		projectID, userID,
 	).Scan(&projectName, &projectPlan, &hasDedicatedDB)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -454,7 +464,9 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 		  WHERE EXISTS (SELECT 1 FROM public.projects
 		                 WHERE id = $1 AND owner_id = $5::uuid
 		                   AND (status = 'active'
-		                        OR (status = 'suspended' AND billing_suspended_at IS NOT NULL))
+		                        OR (status = 'suspended' AND billing_suspended_at IS NOT NULL)
+		                        OR (status = 'suspended' AND beta_expired_at IS NOT NULL
+		                            AND plan IN ('team', 'legal_team')))
 		                 -- serialises with the ended-project cleanup's claim
 		                 -- (tenant.TeamEndedCleanup), which locks the row
 		                 FOR SHARE)

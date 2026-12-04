@@ -256,7 +256,7 @@ func TestResubscribe_ReactivatesEndedTeamProject(t *testing.T) {
 	}
 	price := setTeamPrice(t, pool)
 	fake, client := newFakeMollie(t)
-	svc := NewService(pool, client, Config{}, true)
+	svc := NewService(pool, client, Config{TeamCheckoutEnabled: true}, true)
 
 	fx := seedDedicatedEnd(t, pool, "team", "past_due", false)
 	if _, err := pool.Exec(ctx,

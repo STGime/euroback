@@ -90,6 +90,17 @@
 				cfg?.mode === 'live'
 			) {
 				await startCheckout();
+			} else if (
+				// Back from the billing-profile form on the Team switch.
+				$page.url.searchParams.get('plan') === 'team' &&
+				project &&
+				project.plan === 'team' &&
+				!sub &&
+				cfg?.enabled &&
+				cfg?.team_checkout &&
+				cfg?.mode === 'live'
+			) {
+				await startCheckout('team');
 			}
 		} catch (err) {
 			error = err instanceof Error ? err.message : String(err);
@@ -178,7 +189,7 @@
 		return false;
 	}
 
-	async function startCheckout(): Promise<void> {
+	async function startCheckout(plan: 'pro' | 'team' = 'pro'): Promise<void> {
 		if (checkoutInFlight) return;
 		checkoutInFlight = true;
 		checkoutError = null;
@@ -189,10 +200,10 @@
 			// stale tab can't skip the form.
 			const profile = await api.getBillingProfile();
 			if (!profile) {
-				await goto('/billing/profile?next=' + encodeURIComponent(`/p/${projectId}/billing?plan=pro`));
+				await goto('/billing/profile?next=' + encodeURIComponent(`/p/${projectId}/billing?plan=${plan}`));
 				return;
 			}
-			const res = await api.startBillingCheckout(projectId, 'pro');
+			const res = await api.startBillingCheckout(projectId, plan);
 			// Full-page redirect to Mollie — DO NOT open in a new
 			// tab. Mollie's success/cancel handling relies on us
 			// controlling the parent window's location.
@@ -202,7 +213,7 @@
 			// gate above raced with a profile deletion. Route to the
 			// form the same way.
 			if (err instanceof APIError && err.code === 'billing_profile_required') {
-				await goto('/billing/profile?next=' + encodeURIComponent(`/p/${projectId}/billing?plan=pro`));
+				await goto('/billing/profile?next=' + encodeURIComponent(`/p/${projectId}/billing?plan=${plan}`));
 				return;
 			}
 			checkoutError = err instanceof Error ? err.message : String(err);
@@ -462,7 +473,7 @@
 						<!-- Legacy-Pro pending payment: primary CTA is add-a-card. -->
 						<button
 							type="button"
-							onclick={startCheckout}
+							onclick={() => startCheckout()}
 							disabled={checkoutInFlight || !checkoutReady}
 							title={!checkoutReady ? 'Payments unavailable — please refresh' : undefined}
 							class="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
@@ -481,21 +492,44 @@
 					{:else if project.plan === 'free'}
 						<button
 							type="button"
-							onclick={startCheckout}
+							onclick={() => startCheckout()}
 							disabled={checkoutInFlight || !checkoutReady}
 							title={!checkoutReady ? 'Payments unavailable — please refresh' : undefined}
 							class="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
 						>
 							{checkoutInFlight ? 'Redirecting…' : 'Upgrade to Pro'}
 						</button>
+					{:else if (project.plan === 'team' || project.plan === 'legal_team') && !subscription}
+						<!-- Team beta: badge, and a switch to the paid plan
+						     once Team can be paid for. -->
+						<div class="flex flex-col items-end gap-2">
+							<span class="inline-flex rounded-full bg-eurobase-100 px-3 py-1 text-xs font-medium text-eurobase-800">
+								Team beta
+							</span>
+							{#if project.plan === 'team' && billingConfig?.team_checkout}
+								<button
+									type="button"
+									onclick={() => startCheckout('team')}
+									disabled={checkoutInFlight || !checkoutReady}
+									class="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+								>
+									{checkoutInFlight ? 'Redirecting…' : 'Switch to paid Team (€149/mo)'}
+								</button>
+								<p class="max-w-[16rem] text-right text-xs text-gray-500">Card or PayPal, monthly. Your project, data and database stay as they are; the beta end date no longer applies.</p>
+							{/if}
+						</div>
 					{:else if project.plan === 'team' || project.plan === 'legal_team'}
-						<!-- Team / Legal Team run on beta grants — no
-						     self-serve upgrade or cancel; ops manages
-						     these via the admin panel. Just show the
-						     status badge. -->
-						<span class="inline-flex rounded-full bg-eurobase-100 px-3 py-1 text-xs font-medium text-eurobase-800">
-							Beta grant · active
-						</span>
+						<!-- Paid Team: cancelling ends with suspension and
+						     deletion after 30 days, not a drop to Free, so it
+						     goes through support until the console explains it. -->
+						<div class="flex flex-col items-end gap-1">
+							{#if subscription?.status === 'past_due'}
+								<span class="inline-flex rounded-full bg-red-100 px-3 py-1 text-xs font-medium text-red-800">Payment failed</span>
+							{:else}
+								<span class="inline-flex rounded-full bg-green-100 px-3 py-1 text-xs font-medium text-green-800">Active</span>
+							{/if}
+							<p class="text-xs text-gray-500">To cancel, write to <a href="mailto:contact@eurobase.app" class="underline">contact@eurobase.app</a>.</p>
+						</div>
 					{:else if endingSub}
 						{#if endingSub.scheduled}
 							<button
@@ -509,7 +543,7 @@
 						{:else}
 							<button
 								type="button"
-								onclick={startCheckout}
+								onclick={() => startCheckout()}
 								disabled={checkoutInFlight || !checkoutReady}
 								title={!checkoutReady ? 'Payments unavailable — please refresh' : undefined}
 								class="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
