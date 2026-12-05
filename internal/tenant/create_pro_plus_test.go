@@ -2,6 +2,7 @@ package tenant
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestCreateProject_ProPlusPaid_DB(t *testing.T) {
 	}
 
 	// Without payment it is refused.
-	if _, err := svc.CreateProject(ctx, uid, email, CreateProjectRequest{Name: "Free PP", Slug: slug + "-x", Region: "fr-par", Plan: "pro_plus"}); err != ErrCheckoutRequired {
+	if _, err := svc.CreateProject(ctx, uid, email, CreateProjectRequest{Name: "Free PP", Slug: slug + "-x", Region: "fr-par", Plan: "pro_plus"}); !errors.Is(err, ErrCheckoutRequired) {
 		t.Fatalf("unpaid Pro+ project: err %v, want ErrCheckoutRequired", err)
 	}
 }

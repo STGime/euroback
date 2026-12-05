@@ -341,7 +341,8 @@ func (s *Service) ProPlusCheckoutOpen() bool {
 }
 
 // checkoutClosedFor is the error for paying for plan while its checkout
-// is switched off, or nil. Pro+ and Team have flags of their own.
+// is switched off, or nil. Pro+ and Team have flags of their own. Callers
+// have already refused when billing itself is off (ErrBillingDisabled).
 func (s *Service) checkoutClosedFor(plan string) error {
 	switch {
 	case plan == "pro_plus" && !s.config.ProPlusCheckoutEnabled:
