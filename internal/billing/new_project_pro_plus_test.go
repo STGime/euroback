@@ -22,7 +22,7 @@ func TestNewProjectCheckout_ProPlus(t *testing.T) {
 	svc := NewService(pool, client, Config{ProPlusCheckoutEnabled: true}, true).WithProjectCreator(creator)
 	var price int
 	if err := pool.QueryRow(ctx, `SELECT price_cents FROM public.plan_limits WHERE plan = 'pro_plus'`).Scan(&price); err != nil {
-		t.Skipf("plan_limits pro_plus: %v", err)
+		t.Fatalf("plan_limits pro_plus (migration 000177): %v", err)
 	}
 
 	u := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
@@ -66,6 +66,11 @@ func TestNewProjectCheckout_ProPlus(t *testing.T) {
 	if !svc.ProPlusCheckoutOpen() {
 		t.Fatal("ProPlusCheckoutOpen = false with the flag on")
 	}
+	// The Pro+ flag doesn't open Team.
+	teamReq := NewProjectCheckoutRequest{Name: "T", Slug: slug + "-t", Region: "fr-par", Plan: "team"}
+	if _, err := svc.NewProjectCheckout(ctx, owner, teamReq); !errors.Is(err, ErrTeamCheckoutDisabled) {
+		t.Fatalf("Team checkout with only the Pro+ flag: err = %v, want ErrTeamCheckoutDisabled", err)
+	}
 
 	// No Team beta access needed.
 	res, err := svc.NewProjectCheckout(ctx, owner, req)
@@ -108,8 +113,8 @@ func TestNewProjectCheckout_ProPlus(t *testing.T) {
 	}
 
 	// An existing Pro+ project with its database: paying for Pro+ again
-	// is refused while the checkout is off (it is open here, so the live
-	// subscription answers first).
+	// is refused while the Pro+ checkout is off, also with the Team flag
+	// on (the flag is checked before the live subscription).
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO public.project_databases
 		    (project_id, provider, provider_instance_id, host, port, database_name, username,
@@ -118,8 +123,10 @@ func TestNewProjectCheckout_ProPlus(t *testing.T) {
 		creator.ids[0]); err != nil {
 		t.Fatal(err)
 	}
-	off := NewService(pool, client, Config{}, true)
-	if _, err := off.CreateCheckout(ctx, owner, creator.ids[0], "pro_plus"); !errors.Is(err, ErrProPlusCheckoutDisabled) {
-		t.Errorf("Pro+ checkout on a Pro+ project, flag off: err = %v, want ErrProPlusCheckoutDisabled", err)
+	for name, cfg := range map[string]Config{"off": {}, "team flag only": {TeamCheckoutEnabled: true}} {
+		off := NewService(pool, client, cfg, true)
+		if _, err := off.CreateCheckout(ctx, owner, creator.ids[0], "pro_plus"); !errors.Is(err, ErrProPlusCheckoutDisabled) {
+			t.Errorf("Pro+ checkout on a Pro+ project (%s): err = %v, want ErrProPlusCheckoutDisabled", name, err)
+		}
 	}
 }

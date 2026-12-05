@@ -157,7 +157,8 @@ type newProjectCheckoutResponse struct {
 // Error → status mapping:
 //
 //	ErrBillingDisabled  → 503
-//	ErrInvalidPlan      → 400 (also: missing fields, plan != 'pro')
+//	ErrInvalidPlan      → 400 (also: missing fields, plan not pro / pro_plus / team)
+//	ErrProPlusCheckoutDisabled / ErrTeamCheckoutDisabled → 503
 //	ErrPlanNotPriced    → 400 (plan_limits.price_cents is NULL)
 //	everything else     → 500 + slog.Error with the wrapped chain
 //
