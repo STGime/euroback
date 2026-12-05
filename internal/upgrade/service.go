@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/eurobase/euroback/internal/jobs"
+	"github.com/eurobase/euroback/internal/plans"
 	"github.com/eurobase/euroback/internal/tenant"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -82,7 +83,8 @@ func NewService(pool *pgxpool.Pool, rc *river.Client[pgx.Tx]) *Service {
 //   - Project's current plan must be free or pro (Team → higher
 //     isn't a supported delta here; use tenant/service.go's
 //     create-time path instead).
-//   - toPlan must be team or legal_team. Anything else 4xx.
+//   - toPlan must be a plan with its own database (plans.IsDedicatedPlan).
+//     Anything else 4xx.
 //   - Owner must have team_beta_access = true. Same gate as
 //     CreateProject(plan='team') — matches beta posture.
 //   - No prior upgrade row for this project may be in a non-terminal
@@ -90,7 +92,7 @@ func NewService(pool *pgxpool.Pool, rc *river.Client[pgx.Tx]) *Service {
 //     enforces this at write time; we pre-check to return a nicer
 //     error than "unique violation".
 func (s *Service) RequestUpgrade(ctx context.Context, projectID, adminID, toPlan string) (upgradeID string, err error) {
-	if toPlan != "team" && toPlan != "legal_team" {
+	if !plans.IsDedicatedPlan(toPlan) {
 		return "", ErrUnsupportedPlan
 	}
 

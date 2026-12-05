@@ -2,6 +2,7 @@ package plans
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -87,4 +88,36 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestIsDedicatedPlan(t *testing.T) {
+	for _, p := range []string{"team", "legal_team"} {
+		if !IsDedicatedPlan(p) {
+			t.Errorf("IsDedicatedPlan(%q) = false, want true", p)
+		}
+	}
+	for _, p := range []string{"free", "pro", "", "TEAM", "enterprise"} {
+		if IsDedicatedPlan(p) {
+			t.Errorf("IsDedicatedPlan(%q) = true, want false", p)
+		}
+	}
+}
+
+// TestDedicatedPlansSQL keeps the SQL list in step with IsDedicatedPlan.
+func TestDedicatedPlansSQL(t *testing.T) {
+	parts := make([]string, len(dedicatedPlans))
+	for i, p := range dedicatedPlans {
+		parts[i] = "'" + p + "'"
+	}
+	if want := "(" + strings.Join(parts, ", ") + ")"; DedicatedPlansSQL != want {
+		t.Fatalf("DedicatedPlansSQL = %s, want %s", DedicatedPlansSQL, want)
+	}
+}
+
+func TestIsTeamTier(t *testing.T) {
+	for p, want := range map[string]bool{"team": true, "legal_team": true, "pro": false, "free": false, "": false} {
+		if got := IsTeamTier(p); got != want {
+			t.Errorf("IsTeamTier(%q) = %v, want %v", p, got, want)
+		}
+	}
 }

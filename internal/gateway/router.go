@@ -1622,6 +1622,9 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 		var authorize realtime.Authorize
 		if !isDev {
 			authorize = buildRealtimeAuthorize(pool, developerPool, platformAuth)
+			if limitsSvc != nil {
+				authorize = withRealtimeConnectionLimit(authorize, limitsSvc)
+			}
 		}
 		wsHandler := realtime.HandleWebSocket(hub, authorize, BuildOriginChecker(allowedOrigins), isDev)
 		// MaintenanceModeMiddleware intentionally not applied here.
@@ -2150,6 +2153,22 @@ func sdkDDLAdapter(ownerPoolFor func(context.Context, string) *pgxpool.Pool, rou
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
+	}
+}
+
+// withRealtimeConnectionLimit adds the plan's realtime connection limit
+// (plan_limits.ws_connections, cached per plan) to an authorized client.
+// A failed lookup leaves it 0: the handler's built-in limit applies.
+func withRealtimeConnectionLimit(authorize realtime.Authorize, limitsSvc *plans.LimitsService) realtime.Authorize {
+	return func(ctx context.Context, token, requestedProjectID string) (realtime.AuthorizedClient, error) {
+		ac, err := authorize(ctx, token, requestedProjectID)
+		if err != nil || ac.Plan == "" {
+			return ac, err
+		}
+		if l, lerr := limitsSvc.GetLimits(ctx, ac.Plan); lerr == nil {
+			ac.ConnectionLimit = l.WSConnections
+		}
+		return ac, nil
 	}
 }
 

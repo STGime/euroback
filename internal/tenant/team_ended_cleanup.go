@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/eurobase/euroback/internal/audit"
+	"github.com/eurobase/euroback/internal/plans"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -41,7 +42,7 @@ const teamEndedDueSQL = `
 	   AND p.data_delete_after <= $1
 	   AND p.billing_suspended_at IS NOT NULL
 	   AND p.status IN ('suspended', 'deleting')
-	   AND p.plan IN ('team', 'legal_team')
+	   AND p.plan IN ` + plans.DedicatedPlansSQL + `
 	   AND (p.comped_until IS NULL OR p.comped_until < now())
 	   AND NOT EXISTS (
 	        SELECT 1 FROM public.subscriptions s

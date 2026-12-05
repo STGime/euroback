@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/stores';
+	import { isDedicatedPlan } from '$lib/plans';
 	import { onMount } from 'svelte';
 	import { api } from '$lib/api.js';
 
@@ -24,7 +25,7 @@
 		if (!projectId) return;
 		try {
 			const p = await api.getProject(projectId);
-			showTeamTabs = p.plan === 'team' || p.plan === 'legal_team';
+			showTeamTabs = isDedicatedPlan(p.plan);
 		} catch {
 			showTeamTabs = false;
 		}

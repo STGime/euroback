@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/stores';
+	import { isTeamTier } from '$lib/plans';
 	import {
 		api,
 		APIError,
@@ -597,7 +598,7 @@
 </script>
 
 <div class="space-y-6">
-	<LegalDocumentsCard {projectId} {projectName} isTeam={projectPlan === 'team' || projectPlan === 'legal_team'} />
+	<LegalDocumentsCard {projectId} {projectName} isTeam={isTeamTier(projectPlan)} />
 
 	<!-- Tab Switcher -->
 	<div class="flex gap-1 rounded-lg bg-gray-100 p-1 w-fit">

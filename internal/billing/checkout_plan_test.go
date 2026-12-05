@@ -137,3 +137,17 @@ func setTeamPrice(t *testing.T, pool *pgxpool.Pool) int {
 	})
 	return 14900
 }
+
+// The dedicated check must not follow the priced-plan list: a plan priced
+// from plan_limits that isn't dedicated is a shared-cluster plan, and a
+// dedicated plan stays refused for a shared project however it's priced.
+func TestCheckPlanFitsProject_NotPricedPlans(t *testing.T) {
+	dbPricedPlans["priced_shared_test"] = struct{}{}
+	t.Cleanup(func() { delete(dbPricedPlans, "priced_shared_test") })
+	if err := checkPlanFitsProject("priced_shared_test", "free", false); err != nil {
+		t.Fatalf("priced, non-dedicated plan on a shared project: %v, want nil", err)
+	}
+	if err := checkPlanFitsProject("priced_shared_test", "team", true); !errors.Is(err, ErrPlanNotForProject) {
+		t.Fatalf("priced, non-dedicated plan on a Team project: %v, want ErrPlanNotForProject", err)
+	}
+}

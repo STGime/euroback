@@ -113,7 +113,11 @@ func (s *ComplianceService) GenerateReport(ctx context.Context, projectID string
 	for _, f := range features {
 		featureSet[f] = true
 	}
-	activities := buildProcessingActivities(featureSet, pc.Plan)
+	logRetentionDays, err := s.requestLogRetentionDays(ctx, pc.Plan)
+	if err != nil {
+		return nil, err
+	}
+	activities := buildProcessingActivities(featureSet, logRetentionDays)
 
 	// 6. Calculate summary.
 	euOnly := !hasCrossBorder
@@ -181,9 +185,26 @@ func BuildDataFlowInfo(residency ResidencyConfig, crossBorder bool) DataFlowInfo
 	}
 }
 
+// requestLogRetentionDays is how long request logs are kept for the plan:
+// plan_limits.log_retention_days, the value the log cleanup uses
+// (gateway/logging.go). It fails when the value can't be read: the report
+// must not understate how long logs are kept.
+func (s *ComplianceService) requestLogRetentionDays(ctx context.Context, plan string) (int, error) {
+	if s.pool == nil {
+		return 1, nil
+	}
+	var days int
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(log_retention_days, 1) FROM public.plan_limits WHERE plan = $1`, plan,
+	).Scan(&days); err != nil {
+		return 0, fmt.Errorf("read request log retention for plan %q: %w", plan, err)
+	}
+	return days, nil
+}
+
 // buildProcessingActivities returns the standard set of GDPR Article 30
 // processing activities, filtered to only those relevant for the project.
-func buildProcessingActivities(features map[string]bool, plan string) []ProcessingActivity {
+func buildProcessingActivities(features map[string]bool, logRetentionDays int) []ProcessingActivity {
 	var activities []ProcessingActivity
 
 	// User authentication — always present (database is always on).
@@ -223,14 +244,9 @@ func buildProcessingActivities(features map[string]bool, plan string) []Processi
 	}
 
 	// Request logging — always present (compute is always on).
-	var logRetention string
-	switch plan {
-	case "pro":
-		logRetention = "7 days"
-	case "business":
-		logRetention = "30 days"
-	default:
-		logRetention = "1 day"
+	logRetention := "1 day"
+	if logRetentionDays > 1 {
+		logRetention = fmt.Sprintf("%d days", logRetentionDays)
 	}
 	activities = append(activities, ProcessingActivity{
 		Activity:       "Request logging",

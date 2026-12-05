@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/eurobase/euroback/internal/billing/mollie"
+	"github.com/eurobase/euroback/internal/plans"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -462,7 +463,7 @@ func promoteScheduled(ctx context.Context, pool *pgxpool.Pool, client *mollie.Cl
 	if _, err := tx.Exec(ctx,
 		`UPDATE public.projects
 		    SET plan = $1, legacy_pro_grace_until = NULL
-		  WHERE id = $2 AND plan NOT IN ('team', 'legal_team')`,
+		  WHERE id = $2 AND plan NOT IN `+plans.DedicatedPlansSQL,
 		plan, projectID,
 	); err != nil {
 		return false, fmt.Errorf("set project plan: %w", err)
