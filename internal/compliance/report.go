@@ -113,7 +113,11 @@ func (s *ComplianceService) GenerateReport(ctx context.Context, projectID string
 	for _, f := range features {
 		featureSet[f] = true
 	}
-	activities := buildProcessingActivities(featureSet, s.requestLogRetentionDays(ctx, pc.Plan))
+	logRetentionDays, err := s.requestLogRetentionDays(ctx, pc.Plan)
+	if err != nil {
+		return nil, err
+	}
+	activities := buildProcessingActivities(featureSet, logRetentionDays)
 
 	// 6. Calculate summary.
 	euOnly := !hasCrossBorder
@@ -183,18 +187,19 @@ func BuildDataFlowInfo(residency ResidencyConfig, crossBorder bool) DataFlowInfo
 
 // requestLogRetentionDays is how long request logs are kept for the plan:
 // plan_limits.log_retention_days, the value the log cleanup uses
-// (gateway/logging.go), 1 when the plan has no row or the lookup fails.
-func (s *ComplianceService) requestLogRetentionDays(ctx context.Context, plan string) int {
-	days := 1
+// (gateway/logging.go). It fails when the value can't be read: the report
+// must not understate how long logs are kept.
+func (s *ComplianceService) requestLogRetentionDays(ctx context.Context, plan string) (int, error) {
 	if s.pool == nil {
-		return days
+		return 1, nil
 	}
+	var days int
 	if err := s.pool.QueryRow(ctx,
 		`SELECT COALESCE(log_retention_days, 1) FROM public.plan_limits WHERE plan = $1`, plan,
 	).Scan(&days); err != nil {
-		return 1
+		return 0, fmt.Errorf("read request log retention for plan %q: %w", plan, err)
 	}
-	return days
+	return days, nil
 }
 
 // buildProcessingActivities returns the standard set of GDPR Article 30

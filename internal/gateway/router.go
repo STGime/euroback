@@ -2136,6 +2136,22 @@ func sdkDDLAdapter(ownerPoolFor func(context.Context, string) *pgxpool.Pool, rou
 	}
 }
 
+// withRealtimeConnectionLimit adds the plan's realtime connection limit
+// (plan_limits.ws_connections, cached per plan) to an authorized client.
+// A failed lookup leaves it 0: the handler's built-in limit applies.
+func withRealtimeConnectionLimit(authorize realtime.Authorize, limitsSvc *plans.LimitsService) realtime.Authorize {
+	return func(ctx context.Context, token, requestedProjectID string) (realtime.AuthorizedClient, error) {
+		ac, err := authorize(ctx, token, requestedProjectID)
+		if err != nil || ac.Plan == "" {
+			return ac, err
+		}
+		if l, lerr := limitsSvc.GetLimits(ctx, ac.Plan); lerr == nil {
+			ac.ConnectionLimit = l.WSConnections
+		}
+		return ac, nil
+	}
+}
+
 // buildRealtimeAuthorize returns a realtime.Authorize closure that
 // validates the WebSocket token. Closes #62 (project routing) and
 // extends per #108 to attach the per-row filter identity.
@@ -2158,22 +2174,6 @@ func sdkDDLAdapter(ownerPoolFor func(context.Context, string) *pgxpool.Pool, rou
 //
 // Returns ErrUnauthorized for a bad token, ErrForbidden for a valid
 // token without access.
-// withRealtimeConnectionLimit adds the plan's realtime connection limit
-// (plan_limits.ws_connections, cached per plan) to an authorized client.
-// A failed lookup leaves it 0: the handler's built-in limit applies.
-func withRealtimeConnectionLimit(authorize realtime.Authorize, limitsSvc *plans.LimitsService) realtime.Authorize {
-	return func(ctx context.Context, token, requestedProjectID string) (realtime.AuthorizedClient, error) {
-		ac, err := authorize(ctx, token, requestedProjectID)
-		if err != nil || ac.Plan == "" {
-			return ac, err
-		}
-		if l, lerr := limitsSvc.GetLimits(ctx, ac.Plan); lerr == nil {
-			ac.ConnectionLimit = l.WSConnections
-		}
-		return ac, nil
-	}
-}
-
 func buildRealtimeAuthorize(pool, developerPool *pgxpool.Pool, platformAuth *auth.PlatformAuthMiddleware) realtime.Authorize {
 	return func(ctx context.Context, token, requestedProjectID string) (realtime.AuthorizedClient, error) {
 		// 1. API key path — covers the SDK realtime use case.

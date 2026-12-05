@@ -233,6 +233,7 @@ func (s *LimitsService) CheckQuotaAlerts(ctx context.Context, projectID string) 
 // backup / PITR / restore endpoints, direct DATABASE_URL exposure (M4),
 // and the M2b Legal-Team compliance surface. Returns nil for any plan
 // with `dedicated_db = true` in plan_limits (currently Team + Legal-Team).
+// Keep that column in step with dedicatedPlans (IsDedicatedPlan).
 //
 // Callers should surface this as HTTP 402 (payment required) so the
 // console can render an upgrade prompt.

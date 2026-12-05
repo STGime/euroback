@@ -107,7 +107,7 @@
 	let isOwner = $derived(members.some(m => m.role === 'owner' && m.email === $user?.email));
 	// The server refuses transfers of projects with a dedicated database;
 	// don't offer the button.
-	let isTeamPlan = $derived(isDedicatedPlan(projectCtx.project?.plan));
+	let hasDedicatedDB = $derived(isDedicatedPlan(projectCtx.project?.plan));
 
 	// ── Ownership transfer (#846) ──
 	let pendingTransfer: PendingTransfer | null = $state(null);
@@ -452,9 +452,9 @@
 							<p class="w-full text-sm text-red-700">{cancelTransferError}</p>
 						{/if}
 					</div>
-				{:else if isTeamPlan}
+				{:else if hasDedicatedDB}
 					<p class="mt-4 rounded-lg bg-gray-50 px-3 py-2 text-sm text-gray-600">
-						Team projects can't be transferred yet. <a href="/support" class="underline hover:text-gray-800">Contact support</a> if you need to move one.
+						Projects with a dedicated database can't be transferred yet. <a href="/support" class="underline hover:text-gray-800">Contact support</a> if you need to move one.
 					</p>
 				{:else}
 					<div class="mt-4">

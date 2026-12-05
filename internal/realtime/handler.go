@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/eurobase/euroback/internal/plans"
 	"github.com/gorilla/websocket"
 )
 
@@ -24,8 +25,7 @@ const (
 // was read.
 func connectionLimit(plan string, planLimit int) int {
 	limit := freeConnectionLimit
-	switch plan {
-	case "pro", "team", "legal_team", "enterprise":
+	if plans.IsPaidPlan(plan) {
 		limit = proConnectionLimit
 	}
 	if planLimit > limit {
