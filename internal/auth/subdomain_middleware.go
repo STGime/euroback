@@ -2,15 +2,27 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// VerifiedHostChecker reports whether a host is a verified custom domain
+// (satisfied by *customdomain.Resolver). It gates the per-request DB lookup
+// for custom hosts so a bogus Host header can't force a query; a nil checker
+// disables custom-host routing entirely. Defined here (rather than imported)
+// to avoid an auth→customdomain import cycle.
+type VerifiedHostChecker interface {
+	IsVerified(host string) bool
+}
 
 // SubdomainMiddleware extracts the project slug from the Host header
 // (e.g. "my-app.eurobase.app" → "my-app") and resolves the project context.
@@ -30,6 +42,11 @@ type SubdomainMiddleware struct {
 	//
 	// Key: project ID (string). Value: unix nanos of the last bump.
 	lastActiveBump sync.Map
+
+	// verifiedHost gates custom-domain routing (#15). nil = disabled
+	// (the non-suffix branch falls straight through, preserving the
+	// pre-custom-domain behaviour).
+	verifiedHost VerifiedHostChecker
 }
 
 // lastActiveBumpInterval is the coalescing window for last_active_at
@@ -44,6 +61,14 @@ func NewSubdomainMiddleware(pool *pgxpool.Pool, suffix string) *SubdomainMiddlew
 		suffix = "." + suffix
 	}
 	return &SubdomainMiddleware{pool: pool, suffix: suffix}
+}
+
+// WithVerifiedHostChecker wires the verified-custom-domain gate (#15) and
+// returns the middleware for chaining. Until it's set, custom hosts pass
+// through unchanged.
+func (m *SubdomainMiddleware) WithVerifiedHostChecker(c VerifiedHostChecker) *SubdomainMiddleware {
+	m.verifiedHost = c
+	return m
 }
 
 // wakeSleepBase + wakeSleepJitter make up the artificial ~30 s pause
@@ -81,7 +106,26 @@ func (m *SubdomainMiddleware) Handler(next http.Handler) http.Handler {
 		}
 
 		if !strings.HasSuffix(host, m.suffix) {
-			// Not a subdomain request — pass through (handled by other routes).
+			// Not a *.eurobase.app subdomain. It may be a verified
+			// custom domain (#15): resolve it to its project, else
+			// pass through (handled by other routes).
+			//
+			// The globally-mounted middleware runs on every request —
+			// health probes, bogus Host headers, everything — so the
+			// in-memory IsVerified gate (O(1), refreshed ~30 s) comes
+			// first: only a host already known-verified reaches the
+			// DB. The DB query is still the authority (verified +
+			// active), so a briefly-stale cache is fail-safe. Custom
+			// domains are Team-only and Team projects don't idle-pause,
+			// so the wake/bump lifecycle is deliberately skipped here.
+			lhost := strings.ToLower(host)
+			if m.verifiedHost != nil && plausibleCustomHost(lhost) && m.verifiedHost.IsVerified(lhost) {
+				if pc, ok := m.resolveCustomHost(r.Context(), lhost); ok {
+					ctx := ContextWithProject(r.Context(), pc)
+					next.ServeHTTP(w, r.WithContext(ctx))
+					return
+				}
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -193,6 +237,61 @@ func (m *SubdomainMiddleware) Handler(next http.Handler) http.Handler {
 		ctx := ContextWithProject(r.Context(), &pc)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// plausibleCustomHost rejects hosts that can never be a registered custom
+// domain before the in-memory gate / DB lookup: empty, single-label (no
+// dot), bare IP literals, and "localhost". customdomain.validateHostname
+// enforces the real rules at registration; this is just a cheap pre-filter
+// so obviously-bogus Host headers don't even hit the map lookup.
+func plausibleCustomHost(host string) bool {
+	if host == "" || host == "localhost" {
+		return false
+	}
+	if net.ParseIP(host) != nil {
+		return false // bare IP, never a custom domain
+	}
+	return strings.Contains(host, ".")
+}
+
+// resolveCustomHost loads the project for a verified custom domain. It is
+// the authority behind the in-memory gate: it routes only a domain whose
+// row is still status='verified' on an active project, mirroring the slug
+// query (plus p.slug, which becomes the ProjectContext slug — the real
+// project slug, never the custom host). A missing row (cache raced a
+// delete/unverify) returns false and the request passes through; a real DB
+// error is logged and also passes through (fail-safe — custom-domain
+// traffic is additive and inert until ingress exists).
+func (m *SubdomainMiddleware) resolveCustomHost(ctx context.Context, host string) (*ProjectContext, bool) {
+	pc := ProjectContext{}
+	var state string
+	var pdID *string
+	err := m.pool.QueryRow(ctx,
+		`SELECT p.id, p.slug, p.schema_name, p.jwt_secret, p.auth_config, p.state,
+		        COALESCE(p.maintenance_mode, false), pd.id
+		   FROM public.project_domains d
+		   JOIN public.projects p ON p.id = d.project_id
+		   LEFT JOIN public.project_databases pd
+		          ON pd.project_id = p.id
+		         AND pd.state IN ('provisioning','active','restoring')
+		         AND pd.deleted_at IS NULL
+		  WHERE d.hostname = $1 AND d.status = 'verified' AND p.status = 'active'
+		  ORDER BY (pd.state = 'active') DESC NULLS LAST, pd.created_at DESC NULLS LAST
+		  LIMIT 1`,
+		host,
+	).Scan(&pc.ProjectID, &pc.Slug, &pc.SchemaName, &pc.JWTSecret, &pc.AuthConfig, &state,
+		&pc.MaintenanceMode, &pdID)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("custom-host resolve failed", "host", host, "error", err)
+		}
+		return nil, false
+	}
+	if pdID != nil {
+		pc.ProjectDatabaseID = pdID
+		pc.HasDedicatedDB = true
+	}
+	return &pc, true
 }
 
 // timeoutCtx returns a background context with the given timeout. Used
