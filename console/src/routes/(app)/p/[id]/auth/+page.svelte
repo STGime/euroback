@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { getContext, onMount } from 'svelte';
+	import { isPaidPlan } from '$lib/plans';
 	import { api, DEFAULT_RATE_LIMITS, MAX_RATE_LIMITS, type AuthConfig, type EmailLogEntry, type EmailTemplate, type ProjectEmailSender, type RateLimits } from '$lib/api.js';
 
 	const projectCtx: { id: string; project: import('$lib/api.js').Project | null; updateProject: (p: import('$lib/api.js').Project) => void } = getContext('projectId');
@@ -51,11 +52,7 @@
 	// grayed out with an "available on paid plans" note; the backend
 	// mirrors the gate at PATCH-time (402 paid_plan_required) so a
 	// direct API call can't bypass the UI.
-	let phonePaidGate = $derived(
-		projectCtx.project?.plan !== 'pro' &&
-		projectCtx.project?.plan !== 'team' &&
-		projectCtx.project?.plan !== 'legal_team'
-	);
+	let phonePaidGate = $derived(!isPaidPlan(projectCtx.project?.plan));
 	let requireEmailConfirmation = $state(false);
 	let allowSignups = $state(true);
 	let passwordMinLength = $state(8);
@@ -485,10 +482,7 @@
 			// true in its stored auth_config; save() strips it on the
 			// next save.
 			const storedPhoneEnabled = cfg.providers?.phone?.enabled ?? false;
-			const isGated =
-				projectCtx.project.plan !== 'pro' &&
-				projectCtx.project.plan !== 'team' &&
-				projectCtx.project.plan !== 'legal_team';
+			const isGated = !isPaidPlan(projectCtx.project.plan);
 			phoneEnabled = isGated ? false : storedPhoneEnabled;
 			requireEmailConfirmation = cfg.require_email_confirmation;
 			allowSignups = !projectCtx.project?.auth_config?.disable_signup;

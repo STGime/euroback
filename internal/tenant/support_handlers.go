@@ -322,8 +322,9 @@ func userIsProjectMember(ctx context.Context, pool *pgxpool.Pool, userID, projec
 	return exists, nil
 }
 
-// userIsTeamProjectMember: the project is on a dedicated-database plan
-// (Team / Legal Team) and the user owns it or is a project member (not
+// userIsTeamProjectMember: the project is on Team / Legal Team (support
+// tickets are a Team feature, plans.IsTeamTier — not every plan with a
+// dedicated database) and the user owns it or is a project member (not
 // org-only access, like userIsProjectMember).
 func userIsTeamProjectMember(ctx context.Context, pool *pgxpool.Pool, userID, projectID string) (bool, error) {
 	// Canonical form only: uuid.Parse also accepts urn:uuid:… and braces,

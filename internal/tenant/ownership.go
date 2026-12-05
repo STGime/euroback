@@ -14,6 +14,7 @@ import (
 	"github.com/eurobase/euroback/internal/audit"
 	"github.com/eurobase/euroback/internal/auth"
 	"github.com/eurobase/euroback/internal/mailaddr"
+	"github.com/eurobase/euroback/internal/plans"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -164,8 +165,8 @@ func HandleInitiateTransfer(pool *pgxpool.Pool, reauth ReauthFunc, checkTransfer
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "projects attached to an organization can't be transferred this way yet — detach it first or contact support"})
 			return
 		}
-		if plan == "team" || plan == "legal_team" {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "Team-tier projects can't be transferred yet — contact support"})
+		if plans.IsDedicatedPlan(plan) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "projects with a dedicated database can't be transferred yet — contact support"})
 			return
 		}
 		if !transferBillingOK(w, r, checkTransferable, projectID) {
@@ -401,7 +402,7 @@ func HandleAcceptTransfer(pool *pgxpool.Pool, handover BillingHandover, checkTra
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not load project"})
 			return
 		}
-		if orgID != nil || plan == "team" || plan == "legal_team" || projectStatus != "active" || ownerSuspended {
+		if orgID != nil || plans.IsDedicatedPlan(plan) || projectStatus != "active" || ownerSuspended {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "this project can no longer be transferred this way — contact support"})
 			return
 		}
@@ -502,7 +503,7 @@ func HandleAcceptTransfer(pool *pgxpool.Pool, handover BillingHandover, checkTra
 			tag, err = tx.Exec(r.Context(),
 				`UPDATE public.projects SET owner_id = $1
 				  WHERE id = $2 AND owner_id = $3 AND status = 'active'
-				    AND org_id IS NULL AND plan NOT IN ('team', 'legal_team')`,
+				    AND org_id IS NULL AND plan NOT IN `+plans.DedicatedPlansSQL,
 				claims.Subject, projectID, oldOwnerID,
 			)
 			if err != nil {

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/stores';
+	import { isDedicatedPlan } from '$lib/plans';
 	import { goto } from '$app/navigation';
 	import { api, APIError, type ConnectionState, type Project } from '$lib/api.js';
 	import { onDestroy, setContext } from 'svelte';
@@ -33,11 +34,11 @@
 	// column gets renamed, etc.), but the primary control is now
 	// "don't ask a question whose answer is always the same."
 	//
-	// Team-tier (dedicated_db=true per plan_limits) is currently
-	// only 'team' and 'legal_team'; the check tracks those two
-	// values explicitly rather than pulling the flag from
-	// plan_limits so a fresh page load doesn't need to await a
-	// second network round-trip before it can start polling.
+	// Plans with a database of their own (dedicated_db=true per
+	// plan_limits): checked by plan name (isDedicatedPlan) rather than
+	// pulling the flag from plan_limits so a fresh page load doesn't
+	// need to await a second network round-trip before it can start
+	// polling.
 	//
 	// state === '' is the "row not yet inserted" case: CreateProject
 	// commits + enqueues the worker job BEFORE the worker's
@@ -76,7 +77,7 @@
 	// project resolves and passes the check.
 	function planUsesConnectionState(p: Project | null): boolean {
 		if (!p) return false;
-		return p.plan === 'team' || p.plan === 'legal_team';
+		return isDedicatedPlan(p.plan);
 	}
 
 	function armDbStatePoll() {

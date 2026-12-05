@@ -10,6 +10,7 @@ import (
 
 	"github.com/eurobase/euroback/internal/audit"
 	"github.com/eurobase/euroback/internal/auth"
+	"github.com/eurobase/euroback/internal/plans"
 	"github.com/eurobase/euroback/internal/query"
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -410,12 +411,12 @@ func checkVaultLimit(ctx context.Context, svc *VaultService, pool *pgxpool.Pool,
 	}
 
 	limit := freeVaultLimit
-	if plan == "pro" {
+	if plans.IsPaidPlan(plan) {
 		limit = proVaultLimit
 	}
 
 	if count >= limit {
-		return fmt.Errorf("%s plan is limited to %d vault secrets — upgrade to pro for more", plan, limit)
+		return fmt.Errorf("%s plan is limited to %d vault secrets — upgrade to a paid plan for more", plan, limit)
 	}
 	return nil
 }

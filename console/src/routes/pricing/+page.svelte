@@ -193,7 +193,7 @@
 		{ label: 'WORM per-prefix retention (S3 Object Lock)', free: false, pro: false, team: false, legal: 'Beta' },
 		{ label: 'Ad-hoc retention holds (row / object)', free: false, pro: false, team: false, legal: 'Beta' },
 		{ label: 'DSAR erasure respects legal holds', free: false, pro: false, team: false, legal: 'Beta' },
-		{ label: 'Audit-log retention', free: '90 days', pro: '90 days', team: '90 days', legal: '10 years' },
+		{ label: 'Audit-log retention', free: '90 days', pro: '90 days', team: '1 year', legal: '10 years' },
 		{ label: '§50 BRAO / §257 HGB / §147 AO ready', free: false, pro: false, team: false, legal: 'Beta' },
 	]);
 </script>

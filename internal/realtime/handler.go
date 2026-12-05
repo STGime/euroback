@@ -17,6 +17,23 @@ const (
 	proConnectionLimit  = 10000
 )
 
+// connectionLimit is the per-project realtime connection limit: the
+// plan's own limit from plan_limits when it is higher than the built-in
+// floor for the plan (100 for Free, 10,000 for paid plans), else the
+// floor. Projects never get fewer connections than before plan_limits
+// was read.
+func connectionLimit(plan string, planLimit int) int {
+	limit := freeConnectionLimit
+	switch plan {
+	case "pro", "team", "legal_team", "enterprise":
+		limit = proConnectionLimit
+	}
+	if planLimit > limit {
+		limit = planLimit
+	}
+	return limit
+}
+
 // ErrUnauthorized is returned by an Authorize callback when the token
 // is missing or invalid. The realtime handler maps it to HTTP 401.
 var ErrUnauthorized = errors.New("realtime: unauthorized")
@@ -48,6 +65,10 @@ type AuthorizedClient struct {
 	// with, "" for JWTs. The hub closes the connection once that key no
 	// longer exists (SweepRevokedKeys).
 	APIKeyHash string
+	// ConnectionLimit is the plan's realtime connection limit
+	// (plan_limits.ws_connections), 0 when unknown. It only ever raises
+	// the built-in limit for the plan (connectionLimit), never lowers it.
+	ConnectionLimit int
 }
 
 // Authorize validates the caller's token for the requested project and
@@ -165,11 +186,7 @@ func HandleWebSocket(hub *Hub, authorize Authorize, originChecker func(*http.Req
 		plan := ac.Plan
 
 		// Enforce per-project connection limit.
-		limit := freeConnectionLimit
-		switch plan {
-		case "pro", "team", "legal_team", "enterprise":
-			limit = proConnectionLimit
-		}
+		limit := connectionLimit(plan, ac.ConnectionLimit)
 		if hub.ConnectionCount(projectID) >= limit {
 			slog.Warn("realtime connection limit reached",
 				"project_id", projectID,

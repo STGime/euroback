@@ -113,7 +113,7 @@ func (s *ComplianceService) GenerateReport(ctx context.Context, projectID string
 	for _, f := range features {
 		featureSet[f] = true
 	}
-	activities := buildProcessingActivities(featureSet, pc.Plan)
+	activities := buildProcessingActivities(featureSet, s.requestLogRetentionDays(ctx, pc.Plan))
 
 	// 6. Calculate summary.
 	euOnly := !hasCrossBorder
@@ -181,9 +181,25 @@ func BuildDataFlowInfo(residency ResidencyConfig, crossBorder bool) DataFlowInfo
 	}
 }
 
+// requestLogRetentionDays is how long request logs are kept for the plan:
+// plan_limits.log_retention_days, the value the log cleanup uses
+// (gateway/logging.go), 1 when the plan has no row or the lookup fails.
+func (s *ComplianceService) requestLogRetentionDays(ctx context.Context, plan string) int {
+	days := 1
+	if s.pool == nil {
+		return days
+	}
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(log_retention_days, 1) FROM public.plan_limits WHERE plan = $1`, plan,
+	).Scan(&days); err != nil {
+		return 1
+	}
+	return days
+}
+
 // buildProcessingActivities returns the standard set of GDPR Article 30
 // processing activities, filtered to only those relevant for the project.
-func buildProcessingActivities(features map[string]bool, plan string) []ProcessingActivity {
+func buildProcessingActivities(features map[string]bool, logRetentionDays int) []ProcessingActivity {
 	var activities []ProcessingActivity
 
 	// User authentication — always present (database is always on).
@@ -223,14 +239,9 @@ func buildProcessingActivities(features map[string]bool, plan string) []Processi
 	}
 
 	// Request logging — always present (compute is always on).
-	var logRetention string
-	switch plan {
-	case "pro":
-		logRetention = "7 days"
-	case "business":
-		logRetention = "30 days"
-	default:
-		logRetention = "1 day"
+	logRetention := "1 day"
+	if logRetentionDays > 1 {
+		logRetention = fmt.Sprintf("%d days", logRetentionDays)
 	}
 	activities = append(activities, ProcessingActivity{
 		Activity:       "Request logging",

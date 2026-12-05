@@ -1055,9 +1055,13 @@ func (s *Service) resolvePriceCents(ctx context.Context, planCode string) (int, 
 // (the same rule routing uses) or its plan is a dedicated-database plan
 // (a Team project whose database failed to provision has no live row,
 // and must not be bought down to Pro on the shared cluster either).
+//
+// Uses the dedicated-plan list, never dbPricedPlans: a plan priced from
+// plan_limits isn't necessarily dedicated, and a dedicated plan priced
+// another way must still be refused for a shared project.
 func checkPlanFitsProject(planCode, projectPlan string, hasDedicatedDB bool) error {
-	_, dedicatedPlan := dbPricedPlans[planCode]
-	_, onDedicatedPlan := dbPricedPlans[projectPlan]
+	dedicatedPlan := isDedicatedPlan(planCode)
+	onDedicatedPlan := isDedicatedPlan(projectPlan)
 	dedicatedProject := hasDedicatedDB || onDedicatedPlan
 	switch {
 	case dedicatedPlan && !hasDedicatedDB:

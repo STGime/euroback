@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/stores';
+	import { isDedicatedPlan } from '$lib/plans';
 	import { goto } from '$app/navigation';
 	import { getContext, onMount } from 'svelte';
 	import { api, APIError, type Project, type APIKey, type ProjectMember, type ProjectInvitation, type PendingTransfer } from '$lib/api.js';
@@ -104,8 +105,9 @@
 	let inviteError = $state('');
 	let resending: string | null = $state(null);
 	let isOwner = $derived(members.some(m => m.role === 'owner' && m.email === $user?.email));
-	// The server refuses Team / Legal Team transfers; don't offer the button.
-	let isTeamPlan = $derived(projectCtx.project?.plan === 'team' || projectCtx.project?.plan === 'legal_team');
+	// The server refuses transfers of projects with a dedicated database;
+	// don't offer the button.
+	let isTeamPlan = $derived(isDedicatedPlan(projectCtx.project?.plan));
 
 	// ── Ownership transfer (#846) ──
 	let pendingTransfer: PendingTransfer | null = $state(null);

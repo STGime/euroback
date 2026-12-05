@@ -21,6 +21,7 @@ import (
 
 	"github.com/eurobase/euroback/internal/audit"
 	"github.com/eurobase/euroback/internal/billing/mollie"
+	"github.com/eurobase/euroback/internal/plans"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -28,11 +29,11 @@ import (
 // after its subscription ended.
 const DedicatedRetention = 30 * 24 * time.Hour
 
-// isDedicatedPlan: plans whose project has its own database. An explicit
-// list, not the priced-plan list: a priced plan on the shared cluster
-// drops to Free like Pro.
+// isDedicatedPlan: plans whose project has its own database
+// (plans.IsDedicatedPlan). Not the priced-plan list: a priced plan on the
+// shared cluster drops to Free like Pro.
 func isDedicatedPlan(plan string) bool {
-	return plan == "team" || plan == "legal_team"
+	return plans.IsDedicatedPlan(plan)
 }
 
 // endDedicatedPlan suspends a dedicated-plan project whose subscription
@@ -52,7 +53,7 @@ func endDedicatedPlan(ctx context.Context, tx pgx.Tx, projectID string) (*time.T
 		        subscription_ended_at = COALESCE(subscription_ended_at, now()),
 		        data_delete_after     = COALESCE(data_delete_after, now() + make_interval(secs => $2))
 		  WHERE id = $1
-		    AND plan IN ('team', 'legal_team')
+		    AND plan IN `+plans.DedicatedPlansSQL+`
 		    AND (status = 'active' OR (status = 'suspended' AND billing_suspended_at IS NOT NULL))
 		    AND (comped_until IS NULL OR comped_until < now())
 		    AND NOT EXISTS (

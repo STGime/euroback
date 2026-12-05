@@ -14,6 +14,7 @@ import (
 	"github.com/eurobase/euroback/internal/auth"
 	"github.com/eurobase/euroback/internal/dbprovider"
 	"github.com/eurobase/euroback/internal/jobs"
+	"github.com/eurobase/euroback/internal/plans"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -689,7 +690,7 @@ func (s *TenantService) CreateProject(ctx context.Context, platformUserID, email
 	// up. Creating a duplicate schema on the platform DB here would
 	// diverge from the dedicated copy the moment SDK / console traffic
 	// routes there — silent data loss.
-	skipPlatformSchema := req.Plan == "team" || req.Plan == "legal_team"
+	skipPlatformSchema := plans.IsDedicatedPlan(req.Plan)
 
 	if !skipPlatformSchema {
 		// Call provision_tenant to create the isolated tenant schema on
@@ -826,7 +827,7 @@ func (s *TenantService) CreateProject(ctx context.Context, platformUserID, email
 	// features that differentiate Legal-Team from Team are gated at
 	// endpoint time via plans.CheckLegalTeamTier, not at provision
 	// time.
-	if status == "active" && (req.Plan == "team" || req.Plan == "legal_team") && s.riverClient != nil {
+	if status == "active" && plans.IsDedicatedPlan(req.Plan) && s.riverClient != nil {
 		_, err := s.riverClient.Insert(ctx, jobs.ProvisionTeamDatabaseArgs{
 			ProjectID: projectID,
 			Slug:      slug,

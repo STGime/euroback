@@ -4,6 +4,7 @@
 	// LegacyProModal.svelte via `?plan=pro` (grepped — no other
 	// producer today).
 	import { goto } from '$app/navigation';
+	import { isDedicatedPlan } from '$lib/plans';
 	import { page } from '$app/stores';
 	import { api, APIError, type BillingConfig, type Invoice, type PaymentMethod, type Project, type ProjectSubscription } from '$lib/api.js';
 	import { onMount } from 'svelte';
@@ -242,7 +243,7 @@
 	// Team / Legal Team: a dedicated database, so the end of the
 	// subscription suspends the project and deletes it 30 days later
 	// instead of dropping it to Free.
-	let isDedicated = $derived(project?.plan === 'team' || project?.plan === 'legal_team');
+	let isDedicated = $derived(isDedicatedPlan(project?.plan));
 	let planName = $derived(project?.plan === 'legal_team' ? 'Legal Team' : project?.plan === 'team' ? 'Team' : 'Pro');
 	// The paid subscription ended: suspended until data_delete_after.
 	let subscriptionEnded = $derived(
@@ -488,7 +489,7 @@
 								</p>
 							{/if}
 						{/if}
-					{:else if project.plan === 'team' || project.plan === 'legal_team'}
+					{:else if isDedicatedPlan(project.plan)}
 						<p class="mt-2 text-sm text-gray-600">
 							1M MAU · 100 GB dedicated database · 500 GB file storage · never pauses.
 						</p>
@@ -639,7 +640,7 @@
 								<p class="max-w-[16rem] text-right text-xs text-gray-500">Card or PayPal, monthly. Your data and database are kept.</p>
 							{/if}
 						</div>
-					{:else if (project.plan === 'team' || project.plan === 'legal_team') && !teamSub}
+					{:else if isDedicatedPlan(project.plan) && !teamSub}
 						<!-- Team beta: badge, and a switch to the paid plan
 						     once Team can be paid for. -->
 						<div class="flex flex-col items-end gap-2">

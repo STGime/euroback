@@ -273,3 +273,36 @@ func IsPaidPlan(plan string) bool {
 		return false
 	}
 }
+
+// dedicatedPlans are the plans whose projects get a database of their
+// own (a project_databases row) instead of a schema on the shared
+// cluster. Keep DedicatedPlansSQL in step (TestDedicatedPlansSQL).
+var dedicatedPlans = []string{"team", "legal_team"}
+
+// DedicatedPlansSQL is dedicatedPlans as a SQL list, for queries:
+// `plan IN ` + DedicatedPlansSQL. A constant, never caller input.
+const DedicatedPlansSQL = "('team', 'legal_team')"
+
+// IsDedicatedPlan reports whether a project on this plan has a database
+// of its own: created without a shared-cluster schema, provisioned by the
+// worker, never moved to the shared cluster by billing, suspended and
+// later deleted when its subscription ends, not transferable. Use it for
+// anything that depends on where the project's data lives. Features sold
+// only with Team (support tickets, beta window, signed documents) use
+// IsTeamTier instead.
+func IsDedicatedPlan(plan string) bool {
+	for _, p := range dedicatedPlans {
+		if plan == p {
+			return true
+		}
+	}
+	return false
+}
+
+// IsTeamTier reports whether the plan is Team or Legal Team: the plans
+// that come with Team-only features (support tickets from the console,
+// the Team beta window, signed legal documents). Not the same as
+// IsDedicatedPlan, even while the two lists are equal.
+func IsTeamTier(plan string) bool {
+	return plan == "team" || plan == "legal_team"
+}
