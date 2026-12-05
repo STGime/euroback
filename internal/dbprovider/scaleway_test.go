@@ -589,3 +589,27 @@ func TestScaleway_EnableEncryption(t *testing.T) {
 		t.Errorf("empty id: %v, want ErrInvalidRequest", err)
 	}
 }
+
+// TestSizeForPlan: Pro+ gets db-dev-s with a volume that holds its plan's
+// database size (plan_limits.db_size_mb 25 GB, migration 000177); every
+// other plan keeps the Team default.
+func TestSizeForPlan(t *testing.T) {
+	t.Parallel()
+	for plan, want := range map[string]Size{
+		"pro_plus":   SizeDev,
+		"team":       DefaultTeamSize,
+		"legal_team": DefaultTeamSize,
+		"":           DefaultTeamSize,
+	} {
+		if got := SizeForPlan(plan); got != want {
+			t.Errorf("SizeForPlan(%q) = %q, want %q", plan, got, want)
+		}
+	}
+	if got := scalewayNodeType[SizeDev]; got != "db-dev-s" {
+		t.Errorf("scalewayNodeType[SizeDev] = %q, want db-dev-s", got)
+	}
+	gb := scalewayVolumeSizeGB[SizeDev]
+	if gb < 25 || gb%5 != 0 {
+		t.Errorf("scalewayVolumeSizeGB[SizeDev] = %d GB, want ≥ 25 and a multiple of 5 (sbs step)", gb)
+	}
+}

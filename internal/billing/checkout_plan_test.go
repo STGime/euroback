@@ -95,7 +95,9 @@ func TestCreateCheckout_PlanMustFitProject(t *testing.T) {
 		_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE id = $1`, owner)
 	})
 
-	for _, c := range []struct{ project, plan string }{{free, "team"}, {team, "pro"}} {
+	// Pro+ has its own database: never on a shared project, never on a
+	// Team project.
+	for _, c := range []struct{ project, plan string }{{free, "team"}, {team, "pro"}, {free, "pro_plus"}, {team, "pro_plus"}} {
 		if _, err := svc.CreateCheckout(ctx, owner, c.project, c.plan); !errors.Is(err, ErrPlanNotForProject) {
 			t.Errorf("checkout %s on project %s: err = %v, want ErrPlanNotForProject", c.plan, c.project, err)
 		}
