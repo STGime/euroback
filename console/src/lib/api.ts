@@ -3723,6 +3723,8 @@ export interface BillingConfig {
 	mode: 'test' | 'live' | '';
 	/** Team can be paid for (new projects and beta projects converting). */
 	team_checkout?: boolean;
+	/** Pro+ can be bought (PRO_PLUS_CHECKOUT_ENABLED). */
+	pro_plus_checkout?: boolean;
 }
 
 /** Live subscription for a project, returned by

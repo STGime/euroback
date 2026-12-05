@@ -210,7 +210,7 @@ jobs:
           DATABASE_URL: postgres://postgres:export-ci-ephemeral@localhost:5432/eurobase?sslmode=disable
         run: |
           go test -count=1 -v ./internal/billing/
-          go test -count=1 -v ./internal/plans/ -run 'TestDedicatedPlans_MatchPlanLimits_DB'
+          go test -count=1 -v ./internal/plans/ -run 'TestDedicatedPlans_MatchPlanLimits_DB|TestHandleGetPlans_ProPlusBehindFlag_DB'
 
       # Tenant-table ownership convergence (000136): reassigns to _ddl.
       - name: Converge tenant ownership (000136)

@@ -59,12 +59,16 @@ func HandleGetUsage(svc *LimitsService, pool *pgxpool.Pool) http.HandlerFunc {
 }
 
 // HandleGetPlans returns an HTTP handler that responds with all available
-// plan limits as a JSON array. Pro+ is left out until it can be bought
-// (the Pro+ checkout change lists it behind its flag).
-func HandleGetPlans(svc *LimitsService) http.HandlerFunc {
+// plan limits as a JSON array. Pro+ is listed only while it can be bought
+// (listProPlus: PRO_PLUS_CHECKOUT_ENABLED); nil means never.
+func HandleGetPlans(svc *LimitsService, listProPlus func() bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		hide := "pro_plus"
+		if listProPlus != nil && listProPlus() {
+			hide = ""
+		}
 		rows, err := svc.pool.Query(r.Context(),
-			`SELECT `+planLimitsColumns+` FROM plan_limits WHERE plan <> 'pro_plus' ORDER BY plan`)
+			`SELECT `+planLimitsColumns+` FROM plan_limits WHERE plan <> $1 ORDER BY plan`, hide)
 		if err != nil {
 			slog.Error("get plans: query failed", "error", err)
 			jsonError(w, "failed to retrieve plans", http.StatusInternalServerError)
