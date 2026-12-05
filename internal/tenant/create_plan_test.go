@@ -1,6 +1,8 @@
 package tenant
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"testing"
 )
@@ -16,5 +18,15 @@ func TestCreatePlanAllowed(t *testing.T) {
 		if got, _ := createPlanAllowed(plan); got != want {
 			t.Errorf("createPlanAllowed(%q) = %d, want %d", plan, got, want)
 		}
+	}
+}
+
+// CreateProject itself refuses an unpaid Pro+ project, whoever calls it
+// (before any database access).
+func TestCreateProject_ProPlusNeedsPayment(t *testing.T) {
+	svc := &TenantService{}
+	_, err := svc.CreateProject(context.Background(), "u", "u@example.test", CreateProjectRequest{Name: "x", Plan: "pro_plus"})
+	if !errors.Is(err, ErrCheckoutRequired) {
+		t.Fatalf("err = %v, want ErrCheckoutRequired", err)
 	}
 }

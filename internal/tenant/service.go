@@ -439,6 +439,10 @@ func (s *TenantService) SetBetaGrantRecorder(r BetaGrantRecorder) {
 // with a code the console can map to a "join the waitlist" prompt.
 var ErrTeamBetaRequired = errors.New("team plan requires closed-beta access")
 
+// ErrCheckoutRequired is returned by CreateProject for a plan that is only
+// ever bought (Pro+) when the request isn't a paid one from checkout.
+var ErrCheckoutRequired = errors.New("this plan is bought through checkout")
+
 // ErrTeamBetaEnded: the caller's Team evaluation ended (a Team project of
 // theirs was suspended by the beta window), so no new Team project until
 // it is extended (team_beta_window.go).
@@ -473,6 +477,11 @@ var ErrLegalTeamBetaRequired = errors.New("legal team plan requires closed-beta 
 //     so the console's /billing screen shows the "Team (closed beta)"
 //     status instead of "no active subscription."
 func (s *TenantService) CreateProject(ctx context.Context, platformUserID, email string, req CreateProjectRequest) (*Project, error) {
+	// Pro+ only exists paid: created by the billing webhook (Paid), never
+	// as a free project.
+	if req.Plan == "pro_plus" && !req.Paid {
+		return nil, ErrCheckoutRequired
+	}
 	// A suspended account can't create a project (closes the re-plant gap
 	// even on a still-valid session). Fail closed on a lookup error.
 	var suspended bool
