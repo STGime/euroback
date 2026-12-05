@@ -191,7 +191,7 @@ func (s *LimitsService) CheckCustomDomain(ctx context.Context, projectID string)
 	}
 	if !limits.CustomDomain {
 		slog.Warn("custom domain not available", "project_id", projectID, "plan", limits.Plan)
-		return fmt.Errorf("custom domains are not available on the %s plan, upgrade to pro", limits.Plan)
+		return fmt.Errorf("%w: custom domains are not available on the %s plan", ErrNotOnPlan, limits.Plan)
 	}
 	return nil
 }
