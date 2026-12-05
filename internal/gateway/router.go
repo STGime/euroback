@@ -22,6 +22,7 @@ import (
 	"github.com/eurobase/euroback/internal/clientip"
 	"github.com/eurobase/euroback/internal/compliance"
 	"github.com/eurobase/euroback/internal/cron"
+	"github.com/eurobase/euroback/internal/customdomain"
 	"github.com/eurobase/euroback/internal/dbprovider"
 	"github.com/eurobase/euroback/internal/email"
 	"github.com/eurobase/euroback/internal/enduser"
@@ -1196,6 +1197,25 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				r.With(tenant.RequireMinRole("admin")).Delete("/email-sender", email.HandleDeleteSender(senderSvc))
 				r.With(tenant.RequireMinRole("admin")).Post("/email-sender/test", email.HandleTestSender(senderSvc, smtpGate))
 				r.With(tenant.RequireMinRole("admin")).Get("/email-sender/status", email.HandleSenderStatus())
+			}
+
+			// Custom domains (#15) — plan-gated (custom_domain; Team). Control
+			// plane only: register a hostname, verify ownership via a DNS TXT
+			// record, list and delete. Routing a verified host to the project
+			// and per-domain TLS are follow-up PRs.
+			{
+				// Guard like the SMTP block: a nil *plans.LimitsService
+				// would become a non-nil PlanGate interface and panic in
+				// refuseOffPlan. nil gate = no enforcement.
+				var cdGate customdomain.PlanGate
+				if limitsSvc != nil {
+					cdGate = limitsSvc
+				}
+				domainSvc := customdomain.NewService(pool)
+				r.With(tenant.RequireMinRole("viewer")).Get("/domains", customdomain.HandleList(domainSvc))
+				r.With(tenant.RequireMinRole("admin")).Post("/domains", customdomain.HandleRegister(domainSvc, cdGate))
+				r.With(tenant.RequireMinRole("admin")).Post("/domains/{domainID}/verify", customdomain.HandleVerify(domainSvc, cdGate))
+				r.With(tenant.RequireMinRole("admin")).Delete("/domains/{domainID}", customdomain.HandleDelete(domainSvc))
 			}
 
 			// Auth email log (000135): what happened to each verification /
