@@ -1012,6 +1012,7 @@ func (s *Service) rollbackSubscription(ctx context.Context, subscriptionID strin
 // fast without a pool round-trip (see TestHandler_InvalidPlanReturns400
 // which passes a nil pool to check the branch).
 var dbPricedPlans = map[string]struct{}{
+	"pro_plus":   {}, // Pro+: plan_limits.price_cents (migration 000177)
 	"team":       {},
 	"legal_team": {}, // M2b — reserved so the same code path works when the tier ships
 }
@@ -1082,6 +1083,8 @@ func PlanDisplayName(code string) string {
 		return "Free"
 	case "pro":
 		return "Pro"
+	case "pro_plus":
+		return "Pro+"
 	case "team":
 		return "Team"
 	case "legal_team":

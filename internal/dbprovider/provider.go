@@ -174,6 +174,9 @@ type Size string
 
 const (
 	SizeSmall Size = "small"
+	// SizeDev is Pro+'s instance (Scaleway db-dev-s, 2 vCPU / 2 GB, no HA)
+	// with a 30 GB volume.
+	SizeDev Size = "dev"
 	// SizeStandard is the Team default (#1055): a production node class
 	// (Scaleway db-play2-nano, 2 vCPU / 4 GB, HA-capable).
 	SizeStandard Size = "standard"
@@ -187,6 +190,15 @@ const (
 // unlike db-dev-s (SizeSmall, the development tier), which Team used
 // before. Existing instances keep their node until resized.
 const DefaultTeamSize = SizeStandard
+
+// SizeForPlan is the instance size a new project on plan gets (create
+// and provisioning retry): SizeDev for Pro+, DefaultTeamSize otherwise.
+func SizeForPlan(plan string) Size {
+	if plan == "pro_plus" {
+		return SizeDev
+	}
+	return DefaultTeamSize
+}
 
 // Connection budget on a dedicated instance (#682). Scaleway's PostgreSQL
 // max_connections default is 100 on every engine version and node type

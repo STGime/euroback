@@ -67,7 +67,7 @@ func TestPlanLimits_FreeDefault(t *testing.T) {
 // must be treated as unpaid so a hypothetical Free-tier project
 // with a corrupted `plan` column can't accidentally unlock SMS.
 func TestIsPaidPlan(t *testing.T) {
-	paid := []string{"pro", "team", "legal_team"}
+	paid := []string{"pro", "pro_plus", "team", "legal_team"}
 	unpaid := []string{"free", "", "PRO", "trial", "enterprise", "unknown"}
 	for _, p := range paid {
 		if !IsPaidPlan(p) {
@@ -91,7 +91,7 @@ func contains(s, sub string) bool {
 }
 
 func TestIsDedicatedPlan(t *testing.T) {
-	for _, p := range []string{"team", "legal_team"} {
+	for _, p := range []string{"pro_plus", "team", "legal_team"} {
 		if !IsDedicatedPlan(p) {
 			t.Errorf("IsDedicatedPlan(%q) = false, want true", p)
 		}
@@ -115,7 +115,7 @@ func TestDedicatedPlansSQL(t *testing.T) {
 }
 
 func TestIsTeamTier(t *testing.T) {
-	for p, want := range map[string]bool{"team": true, "legal_team": true, "pro": false, "free": false, "": false} {
+	for p, want := range map[string]bool{"team": true, "legal_team": true, "pro_plus": false, "pro": false, "free": false, "": false} {
 		if got := IsTeamTier(p); got != want {
 			t.Errorf("IsTeamTier(%q) = %v, want %v", p, got, want)
 		}

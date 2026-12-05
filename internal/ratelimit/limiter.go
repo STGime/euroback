@@ -16,6 +16,7 @@ import (
 var PlanLimits = map[string]int{
 	"free":       100,
 	"pro":        1000,
+	"pro_plus":   1000,
 	"team":       5000,
 	"legal_team": 5000,
 }

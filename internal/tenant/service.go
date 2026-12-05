@@ -833,7 +833,7 @@ func (s *TenantService) CreateProject(ctx context.Context, platformUserID, email
 			Slug:      slug,
 			Provider:  "scaleway",
 			Region:    "fr-par",
-			Size:      string(dbprovider.DefaultTeamSize), // same as upgrades (#682)
+			Size:      string(dbprovider.SizeForPlan(req.Plan)),
 		}, nil)
 		if err != nil {
 			slog.Error("failed to enqueue team-database provision job",
@@ -846,7 +846,7 @@ func (s *TenantService) CreateProject(ctx context.Context, platformUserID, email
 		// coherent state (free beta projects only: a paid project's
 		// subscription is written by the billing webhook). Missing recorder or duplicate row (race)
 		// is non-fatal; the project still provisions.
-		if s.betaGrants != nil && !req.Paid {
+		if s.betaGrants != nil && !req.Paid && plans.IsTeamTier(req.Plan) {
 			_, err := s.betaGrants.RecordBetaGrant(ctx, projectID, req.Plan)
 			if err != nil {
 				slog.Warn("failed to record beta_grant subscription",

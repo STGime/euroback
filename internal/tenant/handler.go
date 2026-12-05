@@ -784,6 +784,8 @@ func createPlanAllowed(plan string) (int, string) {
 		return 0, ""
 	case "pro":
 		return http.StatusPaymentRequired, `{"error":"Pro projects are created through checkout","code":"checkout_required"}`
+	case "pro_plus":
+		return http.StatusPaymentRequired, `{"error":"Pro+ projects are created through checkout","code":"checkout_required"}`
 	default:
 		return http.StatusBadRequest, `{"error":"unknown plan"}`
 	}

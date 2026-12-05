@@ -82,19 +82,22 @@ tail -1 "$MIGLOG"; rm -f "$MIGLOG"
 # a superuser (CREATEROLE + CREATEDB) and does NOT own the databases (the
 # superuser does, like _rdb_superadmin); PUBLIC has no CONNECT, so the
 # runtime roles only get in through the test's SetPrivilege stand-in. One
-# database per scenario (fresh / upgraded).
+# database per scenario (fresh / upgraded / proplus).
 docker exec -i "$DED" psql -U postgres -q -v ON_ERROR_STOP=1 <<'SQL'
 CREATE ROLE eurobase_owner LOGIN PASSWORD 'ownerpw' CREATEROLE CREATEDB;
 CREATE DATABASE eb_fresh;
 CREATE DATABASE eb_upgraded;
-REVOKE CONNECT ON DATABASE eb_fresh, eb_upgraded FROM PUBLIC;
-GRANT ALL ON DATABASE eb_fresh, eb_upgraded TO eurobase_owner;
+CREATE DATABASE eb_proplus;
+REVOKE CONNECT ON DATABASE eb_fresh, eb_upgraded, eb_proplus FROM PUBLIC;
+GRANT ALL ON DATABASE eb_fresh, eb_upgraded, eb_proplus TO eurobase_owner;
 \c eb_fresh
 GRANT ALL ON SCHEMA public TO eurobase_owner;
 \c eb_upgraded
 GRANT ALL ON SCHEMA public TO eurobase_owner;
+\c eb_proplus
+GRANT ALL ON SCHEMA public TO eurobase_owner;
 SQL
-echo "dedicated: eurobase_owner + databases eb_fresh, eb_upgraded ready"
+echo "dedicated: eurobase_owner + databases eb_fresh, eb_upgraded, eb_proplus ready"
 
 cd "$REPO_ROOT"
 TEAM_TEST_SHARED_ADMIN="postgres://postgres:postgres@localhost:$SH_PORT/eurobase?sslmode=disable" \

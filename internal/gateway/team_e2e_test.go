@@ -58,14 +58,17 @@ import (
 // whose tenant data lives on its own "dedicated" Postgres, and checks every
 // feature reaches that database — and never the shared cluster.
 //
-// Two scenarios, each on its own dedicated database:
+// Three scenarios on a dedicated database (and a Free one on the shared
+// cluster):
 //   - fresh:    a project created as Team — the shared cluster has no
 //     tenant schema, so a misrouted request errors;
 //   - upgraded: a Pro project upgraded to Team — the shared cluster still
 //     holds a stale copy of the schema with a decoy row, so a misrouted
 //     request *succeeds* against the wrong database (the realistic prod
 //     failure). Assertions read the dedicated DB directly and the decoy
-//     schema must stay exactly as it was.
+//     schema must stay exactly as it was;
+//   - proplus:  a project created as Pro+ — like fresh, on the other plan
+//     with a database of its own.
 //
 // Run via scripts/test-team.sh. Known routing gaps are listed in
 // teamKnownGaps with the error they fail with today: such a check SKIPs
@@ -100,6 +103,8 @@ func TestTeamEndToEnd(t *testing.T) {
 	}{
 		{"fresh", "eb_fresh", false},
 		{"upgraded", "eb_upgraded", true},
+		// Pro+: created on its own database like a fresh Team project.
+		{"proplus", "eb_proplus", false},
 		// Free / Pro: the same checks on the shared cluster (no dedicated
 		// database) — every change for Team must keep these working.
 		{"free", "eurobase", false},
@@ -3758,8 +3763,12 @@ func setupTeamProject(t *testing.T, cfg teamTestConfig, scenario, dedDB string, 
 			t.Fatal(err)
 		}
 	} else {
+		plan := "team"
+		if scenario == "proplus" {
+			plan = "pro_plus"
+		}
 		mustExecT(t, admin, `INSERT INTO projects (id, owner_id, name, slug, schema_name, s3_bucket, region, plan, status)
-			VALUES ($1, $2, 'team e2e', $3, $4, $5, 'fr-par', 'team', 'active')`, projectID, ownerUser, slug, schema, "b-"+slug)
+			VALUES ($1, $2, 'team e2e', $3, $4, $5, 'fr-par', $6, 'active')`, projectID, ownerUser, slug, schema, "b-"+slug, plan)
 	}
 	mustExecT(t, admin, `INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'owner')
 		ON CONFLICT DO NOTHING`, projectID, ownerUser)

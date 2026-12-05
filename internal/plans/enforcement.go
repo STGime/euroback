@@ -39,7 +39,7 @@ const TeamBetaProjectLimit = 50
 // are kept; only new ones are refused.
 func (s *LimitsService) CheckProjectLimit(ctx context.Context, ownerID, plan string, paid bool) error {
 	switch {
-	case plan == "pro":
+	case plan == "pro", plan == "pro_plus":
 		return nil
 	case (plan == "team" || plan == "legal_team") && paid:
 		return nil

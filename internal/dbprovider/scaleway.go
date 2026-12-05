@@ -85,7 +85,7 @@ const (
 	//
 	// Issue #382 tracks moving this to a self-updating runtime
 	// lookup once Team-tier volume justifies the code.
-	scalewayEngine         = "PostgreSQL-16"
+	scalewayEngine = "PostgreSQL-16"
 	// scalewayVolumeType — Scaleway Block Storage IOPS-suffixed
 	// class. Accepted values per the RDB v1 API docs:
 	//   * lssd     — local SSD (per-node, no snapshots)
@@ -121,9 +121,10 @@ const (
 // dashboard for the current list before adding new sizes.
 var scalewayNodeType = map[Size]string{
 	SizeSmall:    "db-dev-s",      // 2 vCPU / 2 GB RAM (Scaleway API, 2026-09-26) — development tier, no HA
+	SizeDev:      "db-dev-s",      // Pro+ (SizeForPlan): same node, 30 GB volume
 	SizeStandard: "db-play2-nano", // 2 vCPU / 4 GB RAM, HA-capable — Team default (DefaultTeamSize, #1055)
-	SizeMedium: "db-gp-s",   // 8 vCPU / 32 GB RAM (Scaleway API, 2026-09-26) — HA-capable
-	SizeLarge:  "db-gp-m",   // larger gp tier — high-traffic Team projects (check specs before use)
+	SizeMedium:   "db-gp-s",       // 8 vCPU / 32 GB RAM (Scaleway API, 2026-09-26) — HA-capable
+	SizeLarge:    "db-gp-m",       // larger gp tier — high-traffic Team projects (check specs before use)
 }
 
 // scalewayVolumeSizeGB is the initial storage size mapped from the
@@ -138,9 +139,10 @@ var scalewayNodeType = map[Size]string{
 // Size, don't shrink these.
 var scalewayVolumeSizeGB = map[Size]int{
 	SizeSmall:    50,
+	SizeDev:      30, // Pro+: plan_limits.db_size_mb is 25 GB, plus headroom
 	SizeStandard: 100,
 	SizeMedium:   50,
-	SizeLarge:  200,
+	SizeLarge:    200,
 }
 
 // NewScaleway constructs a Scaleway provider. Cheap — no network
@@ -217,17 +219,17 @@ type scalewayInstanceSetting struct {
 }
 
 type scalewayCreateInstanceRequest struct {
-	ProjectID       string   `json:"project_id"`
-	Name            string   `json:"name"`
-	Engine          string   `json:"engine"`
-	UserName        string   `json:"user_name"`
-	Password        string   `json:"password"`
-	NodeType        string   `json:"node_type"`
-	IsHaCluster     bool     `json:"is_ha_cluster"`
-	DisableBackup   bool     `json:"disable_backup"`
-	Tags            []string `json:"tags,omitempty"`
-	VolumeType      string   `json:"volume_type"`
-	VolumeSize      int64    `json:"volume_size"` // bytes
+	ProjectID        string   `json:"project_id"`
+	Name             string   `json:"name"`
+	Engine           string   `json:"engine"`
+	UserName         string   `json:"user_name"`
+	Password         string   `json:"password"`
+	NodeType         string   `json:"node_type"`
+	IsHaCluster      bool     `json:"is_ha_cluster"`
+	DisableBackup    bool     `json:"disable_backup"`
+	Tags             []string `json:"tags,omitempty"`
+	VolumeType       string   `json:"volume_type"`
+	VolumeSize       int64    `json:"volume_size"` // bytes
 	BackupSameRegion bool     `json:"backup_same_region"`
 	// Encryption at rest, requested at create (the instance can't be
 	// read before it is on). Always on for Team instances.
@@ -326,16 +328,16 @@ func (s *Scaleway) Provision(ctx context.Context, opts ProvisionOpts) (*Instance
 	}
 
 	req := scalewayCreateInstanceRequest{
-		ProjectID:        s.projectID,
-		Name:             instanceName,
-		Engine:           scalewayEngine,
-		UserName:         username,
-		Password:         password,
-		NodeType:         nodeType,
-		IsHaCluster:      false, // beta default; upgrade path is a follow-up
-		DisableBackup:    false, // Scaleway daily backups on by default
-		Tags:             []string{"eurobase", "team-tier", "project:" + opts.ProjectID},
-		VolumeType: scalewayVolumeType,
+		ProjectID:     s.projectID,
+		Name:          instanceName,
+		Engine:        scalewayEngine,
+		UserName:      username,
+		Password:      password,
+		NodeType:      nodeType,
+		IsHaCluster:   false, // beta default; upgrade path is a follow-up
+		DisableBackup: false, // Scaleway daily backups on by default
+		Tags:          []string{"eurobase", "team-tier", "project:" + opts.ProjectID},
+		VolumeType:    scalewayVolumeType,
 		// Scaleway sbs expects volume_size as a decimal-GB multiple
 		// (10⁹ bytes / 5-GB step) — not binary GiB (2³⁰). Our
 		// previous 50 × 2³⁰ = 53,687,091,200 is NOT a multiple of
@@ -600,7 +602,9 @@ type scalewayUpdateUserRequest struct {
 }
 
 // RotatePassword — see PasswordRotator. Endpoint:
-//   PATCH /rdb/v1/regions/{region}/instances/{instance_id}/users/{name}
+//
+//	PATCH /rdb/v1/regions/{region}/instances/{instance_id}/users/{name}
+//
 // with `{"password":"..."}`. Scaleway invalidates old credentials
 // immediately (documented behaviour of the users API).
 func (s *Scaleway) RotatePassword(ctx context.Context, instanceID, username, newPassword string) error {
@@ -618,10 +622,10 @@ func (s *Scaleway) RotatePassword(ctx context.Context, instanceID, username, new
 
 // scalewaySetPrivilegeRequest is the Scaleway RDB PUT-privilege body.
 // Permission values (per Scaleway RDB v1 docs):
-//   * "all"       — full CRUD + DDL on all schemas in the database
-//   * "readwrite" — CRUD, no DDL
-//   * "readonly"  — SELECT only
-//   * "none"      — revoke everything (also implies REVOKE CONNECT)
+//   - "all"       — full CRUD + DDL on all schemas in the database
+//   - "readwrite" — CRUD, no DDL
+//   - "readonly"  — SELECT only
+//   - "none"      — revoke everything (also implies REVOKE CONNECT)
 type scalewaySetPrivilegeRequest struct {
 	DatabaseName string `json:"database_name"`
 	UserName     string `json:"user_name"`
@@ -638,8 +642,9 @@ type scalewaySetPrivilegeRequest struct {
 // for the shared cluster's eurobase_migrator DB-CONNECT grant.
 //
 // Endpoint:
-//   PUT /rdb/v1/regions/{region}/instances/{instance_id}/privileges
-//   {"database_name":"…","user_name":"…","permission":"…"}
+//
+//	PUT /rdb/v1/regions/{region}/instances/{instance_id}/privileges
+//	{"database_name":"…","user_name":"…","permission":"…"}
 //
 // The Scaleway user_name parameter accepts ANY role visible in
 // pg_roles — SQL-created (CREATE ROLE …) or Scaleway-API-created

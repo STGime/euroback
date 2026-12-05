@@ -267,7 +267,7 @@ func (s *LimitsService) GetEffectiveProjectLimits(ctx context.Context, projectID
 // money via GatewayAPI, so we lock the channel to paid tiers.
 func IsPaidPlan(plan string) bool {
 	switch plan {
-	case "pro", "team", "legal_team":
+	case "pro", "pro_plus", "team", "legal_team":
 		return true
 	default:
 		return false
@@ -277,11 +277,11 @@ func IsPaidPlan(plan string) bool {
 // dedicatedPlans are the plans whose projects get a database of their
 // own (a project_databases row) instead of a schema on the shared
 // cluster. Keep DedicatedPlansSQL in step (TestDedicatedPlansSQL).
-var dedicatedPlans = []string{"team", "legal_team"}
+var dedicatedPlans = []string{"pro_plus", "team", "legal_team"}
 
 // DedicatedPlansSQL is dedicatedPlans as a SQL list, for queries:
 // `plan IN ` + DedicatedPlansSQL. A constant, never caller input.
-const DedicatedPlansSQL = "('team', 'legal_team')"
+const DedicatedPlansSQL = "('pro_plus', 'team', 'legal_team')"
 
 // IsDedicatedPlan reports whether a project on this plan has a database
 // of its own: created without a shared-cluster schema, provisioned by the
@@ -301,8 +301,8 @@ func IsDedicatedPlan(plan string) bool {
 
 // IsTeamTier reports whether the plan is Team or Legal Team: the plans
 // that come with Team-only features (support tickets from the console,
-// the Team beta window, signed legal documents). Not the same as
-// IsDedicatedPlan, even while the two lists are equal.
+// the Team beta window, signed legal documents). Pro+ has a database of
+// its own (IsDedicatedPlan) but none of these.
 func IsTeamTier(plan string) bool {
 	return plan == "team" || plan == "legal_team"
 }
