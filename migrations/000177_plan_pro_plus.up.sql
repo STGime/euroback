@@ -5,8 +5,8 @@
 -- Nothing can create one yet: POST /v1/tenants answers 402 for it and the
 -- new-project checkout doesn't accept it until a later change.
 --
--- The row starts as a copy of Pro, so every column (including ones added
--- later than this list) matches Pro unless set below. Limits that differ
+-- The row starts as a copy of Pro's row (every column that exists now),
+-- so it matches Pro unless set below. Limits that differ
 -- from Pro: database 25 GB, storage 200 GB, bandwidth 500 GB, 250k MAU,
 -- 25k realtime connections; the database features (dedicated_db, daily
 -- backups kept 7 days, one included restore per month).
@@ -15,19 +15,19 @@
 
 BEGIN;
 
-CREATE TEMP TABLE plan_pro_plus ON COMMIT DROP AS
-    SELECT * FROM public.plan_limits WHERE plan = 'pro';
-
 DO $$
 BEGIN
-    IF (SELECT count(*) FROM plan_pro_plus) <> 1 THEN
+    IF NOT EXISTS (SELECT 1 FROM public.plan_limits WHERE plan = 'pro') THEN
         RAISE EXCEPTION '000177: plan_limits has no pro row to copy';
     END IF;
 END $$;
 
-UPDATE plan_pro_plus SET plan = 'pro_plus';
-
-INSERT INTO public.plan_limits SELECT * FROM plan_pro_plus
+-- Copy Pro's row under the new name (no temp table: one statement).
+INSERT INTO public.plan_limits
+SELECT (jsonb_populate_record(NULL::public.plan_limits,
+                              to_jsonb(p) || '{"plan": "pro_plus"}'::jsonb)).*
+  FROM public.plan_limits p
+ WHERE p.plan = 'pro'
     ON CONFLICT (plan) DO NOTHING;
 
 UPDATE public.plan_limits

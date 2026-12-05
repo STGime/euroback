@@ -71,7 +71,7 @@ func (s *LimitsService) CheckProjectLimit(ctx context.Context, ownerID, plan str
 	var paying bool
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FILTER (WHERE p.plan = 'free'),
-		        count(*) FILTER (WHERE p.plan IN ('pro', 'team', 'legal_team') AND (
+		        count(*) FILTER (WHERE p.plan IN ('pro', 'pro_plus', 'team', 'legal_team') AND (
 		            (p.comped_until IS NOT NULL AND p.comped_until > now())
 		            OR EXISTS (SELECT 1 FROM public.subscriptions s
 		                        WHERE s.project_id = p.id AND s.price_cents > 0
