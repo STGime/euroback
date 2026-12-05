@@ -1,4 +1,4 @@
--- 000171_project_domains.up.sql
+-- 000175_project_domains.up.sql
 --
 -- Custom domains per project (#15). A project can attach its own
 -- hostname (e.g. api.customer.com) in addition to <slug>.eurobase.app.

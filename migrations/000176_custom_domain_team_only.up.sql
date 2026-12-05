@@ -1,4 +1,4 @@
--- 000172_custom_domain_team_only.up.sql
+-- 000176_custom_domain_team_only.up.sql
 --
 -- Custom domains are a Team feature (#15). The custom_domain gate had been
 -- true for both Pro and Team (000075 enabled it for Pro; 000085 / 000087
