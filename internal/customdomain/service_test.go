@@ -1,9 +1,23 @@
 package customdomain
 
 import (
+	"errors"
+	"net"
 	"strings"
 	"testing"
 )
+
+func TestIsDNSNotFound(t *testing.T) {
+	if !isDNSNotFound(&net.DNSError{IsNotFound: true}) {
+		t.Error("NXDOMAIN / no-record must count as not-found (→ not verified yet)")
+	}
+	if isDNSNotFound(&net.DNSError{IsTimeout: true}) {
+		t.Error("a timeout is a resolver failure, not not-found (→ surfaced, status unchanged)")
+	}
+	if isDNSNotFound(errors.New("resolver down")) {
+		t.Error("a generic resolver error must not count as not-found")
+	}
+}
 
 func TestValidateHostname(t *testing.T) {
 	ok := map[string]string{

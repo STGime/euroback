@@ -108,12 +108,15 @@ func HandleVerify(svc *Service, gate PlanGate) http.HandlerFunc {
 		id := chi.URLParam(r, "domainID")
 		d, err := svc.Verify(r.Context(), projectID, id)
 		if err != nil {
-			if errors.Is(err, ErrNotFound) {
+			switch {
+			case errors.Is(err, ErrNotFound):
 				writeErr(w, http.StatusNotFound, "domain not found")
-				return
+			case errors.Is(err, ErrDNSUnavailable):
+				writeErr(w, http.StatusServiceUnavailable, "couldn't reach DNS to verify right now, try again")
+			default:
+				slog.Error("custom domain: verify failed", "project_id", projectID, "domain_id", id, "error", err)
+				writeErr(w, http.StatusInternalServerError, "couldn't verify the domain")
 			}
-			slog.Error("custom domain: verify failed", "project_id", projectID, "domain_id", id, "error", err)
-			writeErr(w, http.StatusInternalServerError, "couldn't verify the domain")
 			return
 		}
 		if d.Status == "verified" {
@@ -128,7 +131,8 @@ func HandleDelete(svc *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		projectID := chi.URLParam(r, "id")
 		id := chi.URLParam(r, "domainID")
-		if err := svc.Delete(r.Context(), projectID, id); err != nil {
+		hostname, err := svc.Delete(r.Context(), projectID, id)
+		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				writeErr(w, http.StatusNotFound, "domain not found")
 				return
@@ -137,7 +141,7 @@ func HandleDelete(svc *Service) http.HandlerFunc {
 			writeErr(w, http.StatusInternalServerError, "couldn't delete the domain")
 			return
 		}
-		auditLog(r, projectID, audit.ActionCustomDomainRemoved, id)
+		auditLog(r, projectID, audit.ActionCustomDomainRemoved, hostname)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

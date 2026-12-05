@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -38,6 +39,11 @@ var (
 	ErrHostnameTaken = errors.New("hostname already registered")
 	// ErrNotFound is returned when a domain row doesn't exist for the project.
 	ErrNotFound = errors.New("domain not found")
+	// ErrDNSUnavailable is returned when the DNS lookup itself failed
+	// (resolver down / timeout / SERVFAIL) — distinct from "the record
+	// isn't there yet". The caller should surface a retryable 503 and
+	// leave the domain's status unchanged.
+	ErrDNSUnavailable = errors.New("dns lookup unavailable")
 )
 
 // hostnameRe matches a conservative DNS hostname: lowercase letters,
@@ -206,24 +212,9 @@ func (s *Service) List(ctx context.Context, projectID string) ([]Domain, error) 
 	return out, rows.Err()
 }
 
-// Delete removes a domain by id, scoped to the project.
-func (s *Service) Delete(ctx context.Context, projectID, id string) error {
-	tag, err := s.pool.Exec(ctx,
-		`DELETE FROM public.project_domains WHERE id = $1 AND project_id = $2`,
-		id, projectID,
-	)
-	if err != nil {
-		return fmt.Errorf("delete domain: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-// Verify looks up the TXT ownership record and sets the domain to
-// verified or failed accordingly. Returns the updated row.
-func (s *Service) Verify(ctx context.Context, projectID, id string) (*Domain, error) {
+// load reads one domain row scoped to the project, filling the DNS
+// instruction fields for a not-yet-verified domain.
+func (s *Service) load(ctx context.Context, projectID, id string) (*Domain, error) {
 	var d Domain
 	var tok string
 	err := s.pool.QueryRow(ctx,
@@ -238,33 +229,82 @@ func (s *Service) Verify(ctx context.Context, projectID, id string) (*Domain, er
 		return nil, fmt.Errorf("load domain: %w", err)
 	}
 	d.VerificationToken = tok
+	if d.Status != "verified" {
+		d.withInstructions()
+	}
+	return &d, nil
+}
+
+// Delete removes a domain by id, scoped to the project, and returns the
+// removed hostname (for the audit log).
+func (s *Service) Delete(ctx context.Context, projectID, id string) (string, error) {
+	var hostname string
+	err := s.pool.QueryRow(ctx,
+		`DELETE FROM public.project_domains
+		  WHERE id = $1 AND project_id = $2
+		  RETURNING hostname`,
+		id, projectID,
+	).Scan(&hostname)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("delete domain: %w", err)
+	}
+	return hostname, nil
+}
+
+// Verify checks the TXT ownership record and, for a not-yet-verified
+// domain, promotes it to verified (or marks it failed when the record
+// isn't present/matching yet). An already-verified domain is returned
+// unchanged: the TXT proof is one-time, so removing the record later — or
+// re-running Verify — must never demote a live domain. A DNS lookup that
+// fails for any reason other than "no such record" (resolver down,
+// timeout, SERVFAIL) returns ErrDNSUnavailable and leaves status as-is.
+func (s *Service) Verify(ctx context.Context, projectID, id string) (*Domain, error) {
+	d, err := s.load(ctx, projectID, id)
+	if err != nil {
+		return nil, err
+	}
+	if d.Status == "verified" {
+		return d, nil
+	}
+	tok := d.VerificationToken
 
 	records, lookupErr := s.resolver.LookupTXT(ctx, challengeRecord(d.Hostname))
-	// A DNS NXDOMAIN / empty answer is "not verified yet", not a service
-	// error — only a non-DNS error (resolver down) is surfaced.
+	if lookupErr != nil && !isDNSNotFound(lookupErr) {
+		return nil, fmt.Errorf("%w: %v", ErrDNSUnavailable, lookupErr)
+	}
 	verified := lookupErr == nil && verificationMatches(records, tok)
 
 	newStatus := "failed"
 	if verified {
 		newStatus = "verified"
 	}
+	var out Domain
+	// `AND status <> 'verified'` guards against a concurrent Verify that
+	// promoted the row between load and here — never demote a verified one.
 	err = s.pool.QueryRow(ctx,
 		`UPDATE public.project_domains
 		    SET status = $1,
 		        verified_at = CASE WHEN $1 = 'verified' THEN now() ELSE verified_at END,
 		        updated_at = now()
-		  WHERE id = $2 AND project_id = $3
+		  WHERE id = $2 AND project_id = $3 AND status <> 'verified'
 		  RETURNING id, hostname, status, verified_at, created_at`,
 		newStatus, id, projectID,
-	).Scan(&d.ID, &d.Hostname, &d.Status, &d.VerifiedAt, &d.CreatedAt)
+	).Scan(&out.ID, &out.Hostname, &out.Status, &out.VerifiedAt, &out.CreatedAt)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Concurrently verified — return the current (verified) row.
+			return s.load(ctx, projectID, id)
+		}
 		return nil, fmt.Errorf("update domain status: %w", err)
 	}
-	d.VerificationToken = tok
-	if d.Status != "verified" {
-		d.withInstructions()
+	out.VerificationToken = tok
+	if out.Status != "verified" {
+		out.withInstructions()
 	}
-	return &d, nil
+	return &out, nil
 }
 
 // timeoutResolver wraps net.Resolver with a per-lookup timeout.
@@ -276,8 +316,14 @@ func (t timeoutResolver) LookupTXT(ctx context.Context, name string) ([]string, 
 	return (&net.Resolver{}).LookupTXT(ctx, name)
 }
 
+// isDNSNotFound reports whether err is a "no such host / no record" DNS
+// answer (NXDOMAIN or empty), as opposed to a resolver failure.
+func isDNSNotFound(err error) bool {
+	var dnsErr *net.DNSError
+	return errors.As(err, &dnsErr) && dnsErr.IsNotFound
+}
+
 func isUniqueViolation(err error) bool {
-	// pgx surfaces a *pgconn.PgError with SQLSTATE 23505 for a unique
-	// violation; match on the code string without importing pgconn here.
-	return err != nil && strings.Contains(err.Error(), "23505")
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
