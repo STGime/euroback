@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { PRO_PLUS_PRICE_LABEL } from '$lib/plans';
 	import { onMount } from 'svelte';
 	import { api, type PlanLimits } from '$lib/api.js';
 
@@ -88,6 +89,9 @@
 	// the time this page was written; if the DB says otherwise, the
 	// DB wins.
 	let teamPlan = $derived(limits.find(p => p.plan === 'team'));
+	// Listed by GET /platform/config/plans only while Pro+ can be bought,
+	// so its card and column appear exactly then.
+	let proPlusPlan = $derived(limits.find(p => p.plan === 'pro_plus'));
 	let legalPlan = $derived(limits.find(p => p.plan === 'legal_team'));
 
 	// Unlimited-sentinel resolver: several fields on plan_limits use
@@ -196,6 +200,26 @@
 		{ label: 'Audit-log retention', free: '90 days', pro: '90 days', team: '1 year', legal: '10 years' },
 		{ label: '§50 BRAO / §257 HGB / §147 AO ready', free: false, pro: false, team: false, legal: 'Beta' },
 	]);
+
+	// Pro+ column: Pro's value except where Pro+ differs (its own
+	// database and the limits from plan_limits). Shown only while
+	// proPlusPlan is listed.
+	let proPlusOverrides = $derived<Record<string, string | boolean>>({
+		'Database size': fmt(proPlusPlan?.db_size_mb, '25 GB'),
+		'File storage': fmt(proPlusPlan?.storage_mb, '200 GB'),
+		'Egress bandwidth': fmt(proPlusPlan?.bandwidth_mb, '500 GB') + '/mo',
+		'Dedicated Postgres instance': true,
+		'Daily backups + on-demand snapshots (7-day retention)': true,
+		'Monthly active users': kmau(proPlusPlan?.mau_limit, '250k'),
+		'Realtime concurrent connections': kmau(proPlusPlan?.ws_connections, '25k'),
+	});
+	let tableRows = $derived(
+		rows.map((r) =>
+			'label' in r && r.label !== undefined
+				? { ...r, proplus: r.label in proPlusOverrides ? proPlusOverrides[r.label] : r.pro }
+				: r
+		) as Array<(typeof rows)[number] & { proplus?: string | boolean }>
+	);
 </script>
 
 <svelte:head>
@@ -296,7 +320,7 @@
 
 	<!-- Tier cards -->
 	<section class="mx-auto max-w-6xl px-6 pb-12">
-		<div class="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-4">
+		<div class="grid grid-cols-1 gap-6 md:grid-cols-2 {proPlusPlan ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}">
 			<!-- Free -->
 			<div class="rounded-2xl border border-gray-200 bg-white p-8 shadow-sm">
 				<h2 class="text-xl font-semibold text-gray-900">Free</h2>
@@ -338,6 +362,26 @@
 					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span><strong>One-click DSAR exports</strong> (Article 15 + 20) — audit-trailed, EU-only</span></li>
 				</ul>
 			</div>
+
+			{#if proPlusPlan}
+				<!-- Pro+: Pro with a database of its own. -->
+				<div class="rounded-2xl border border-eurobase-300 bg-white p-8 shadow-sm">
+					<h2 class="text-xl font-semibold text-gray-900">Pro+</h2>
+					<p class="mt-1 text-sm text-gray-500">Pro with its own dedicated Postgres database.</p>
+					<div class="mt-6 flex items-baseline gap-1">
+						<span class="text-4xl font-bold text-gray-900">{PRO_PLUS_PRICE_LABEL.replace('/mo', '')}</span>
+						<span class="text-sm text-gray-500">/mo per project</span>
+					</div>
+					<a href="/login" class="mt-6 block rounded-lg border border-eurobase-600 bg-white px-4 py-2.5 text-center text-sm font-semibold text-eurobase-700 shadow-sm hover:bg-eurobase-50 transition-colors">Get Pro+</a>
+					<ul class="mt-6 space-y-2 text-sm text-gray-700">
+						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>Everything in Pro</span></li>
+						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span><strong>Dedicated Postgres</strong> with a direct connection URL, encrypted at rest</span></li>
+						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>Daily backups (7 days) and on-demand snapshots</span></li>
+						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{fmt(proPlusPlan.db_size_mb, '25 GB')} database, {fmt(proPlusPlan.storage_mb, '200 GB')} file storage</span></li>
+						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{kmau(proPlusPlan.mau_limit, '250k')} MAU, {kmau(proPlusPlan.ws_connections, '25k')} realtime connections</span></li>
+					</ul>
+				</div>
+			{/if}
 
 			<!--
 				Team card — closed-beta gate (Team-tier M2).
@@ -467,15 +511,18 @@
 						<th class="px-6 py-3 text-left font-medium text-gray-700"></th>
 						<th class="px-6 py-3 text-center font-medium text-gray-700 w-24">Free</th>
 						<th class="px-6 py-3 text-center font-medium text-gray-700 w-24">Pro</th>
+						{#if proPlusPlan}
+							<th class="px-6 py-3 text-center font-medium text-gray-700 w-24">Pro+</th>
+						{/if}
 						<th class="px-6 py-3 text-center font-medium text-gray-700 w-24">Team <span class="ml-1 text-[10px] uppercase tracking-wide text-emerald-700">Beta</span></th>
 						<th class="px-6 py-3 text-center font-medium text-gray-700 w-32">Legal Team <span class="ml-1 text-[10px] uppercase tracking-wide text-emerald-700">Beta</span></th>
 					</tr>
 				</thead>
 				<tbody class="divide-y divide-gray-200">
-					{#each rows as r}
+					{#each tableRows as r}
 						{#if r.category}
 							<tr class="bg-gray-50">
-								<td colspan="5" class="px-6 py-2 text-xs font-semibold uppercase tracking-wide text-gray-500">{r.category}</td>
+								<td colspan={proPlusPlan ? 6 : 5} class="px-6 py-2 text-xs font-semibold uppercase tracking-wide text-gray-500">{r.category}</td>
 							</tr>
 						{:else}
 							<tr>
@@ -498,6 +545,17 @@
 										{r.pro}
 									{/if}
 								</td>
+								{#if proPlusPlan}
+									<td class="px-6 py-3 text-center text-gray-900 font-medium">
+										{#if typeof r.proplus === 'boolean'}
+											{#if r.proplus}<span class="text-eurobase-600">✓</span>{:else}<span class="text-gray-300">—</span>{/if}
+										{:else if r.proplus === 'Coming soon'}
+											<span class="text-xs italic text-amber-600">{r.proplus}</span>
+										{:else}
+											{r.proplus}
+										{/if}
+									</td>
+								{/if}
 								<td class="px-6 py-3 text-center text-gray-500">
 									{#if typeof r.team === 'boolean'}
 										{#if r.team}<span class="text-emerald-500">✓</span>{:else}<span class="text-gray-300">—</span>{/if}
