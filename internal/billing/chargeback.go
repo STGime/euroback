@@ -29,7 +29,9 @@ import (
 //     and further charges on the disputed card would bring further
 //     chargebacks) and ours goes past_due: the owner gets the
 //     payment-problem mail, can settle with Pay now (a new payment
-//     method), and the usual grace ends on Free. canceled_at stays NULL
+//     method), and the usual grace ends on Free (Pro) or with the
+//     project suspended and its deletion scheduled (plans with their own
+//     database, like any ended subscription). canceled_at stays NULL
 //     so Pay now accepts it;
 //   - ops get an alert saying which of these happened. A subscription
 //     already cancelled or ended is left to ops.
@@ -101,16 +103,16 @@ func (s *Service) processChargeback(ctx context.Context, payment *mollie.Payment
 	// Is the subscription still live (and not cancelled by its owner)?
 	var (
 		live                bool
-		subStatus           string
+		subStatus, subPlan  string
 		mollieSub, mollieCu *string
 	)
 	if subscriptionID != nil {
 		err = s.pool.QueryRow(ctx,
-			`SELECT status IN ('active', 'past_due') AND canceled_at IS NULL, status,
+			`SELECT status IN ('active', 'past_due') AND canceled_at IS NULL, status, plan,
 			        mollie_subscription_id, mollie_customer_id
 			   FROM public.subscriptions WHERE id = $1`,
 			*subscriptionID,
-		).Scan(&live, &subStatus, &mollieSub, &mollieCu)
+		).Scan(&live, &subStatus, &subPlan, &mollieSub, &mollieCu)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return true, fmt.Errorf("load subscription for chargeback %s: %w", payment.ID, err)
 		}
@@ -168,13 +170,13 @@ func (s *Service) processChargeback(ctx context.Context, payment *mollie.Payment
 		"subscription_live", live, "subscription_past_due", pastDue, "owner_mailed", mailed)
 	s.alertOps("Chargeback",
 		fmt.Sprintf("Payment `%s` (%s) for project `%s` was charged back; its invoice is marked charged back. %s",
-			payment.ID, payment.Amount.Value, projectID, chargebackOutcome(subscriptionID != nil, live, pastDue, mailed, subStatus)))
+			payment.ID, payment.Amount.Value, projectID, chargebackOutcome(subscriptionID != nil, live, pastDue, mailed, subStatus, subPlan)))
 	return true, nil
 }
 
 // chargebackOutcome describes for ops what a chargeback did to the
 // subscription.
-func chargebackOutcome(hasSub, live, pastDue, mailed bool, subStatus string) string {
+func chargebackOutcome(hasSub, live, pastDue, mailed bool, subStatus, plan string) string {
 	switch {
 	case !hasSub:
 		return "No subscription is linked to the invoice: check the project's plan by hand."
@@ -185,6 +187,10 @@ func chargebackOutcome(hasSub, live, pastDue, mailed bool, subStatus string) str
 	case !mailed:
 		return "The subscription is past due (no Mollie subscription to cancel); the owner was NOT mailed and can't use Pay now: handle it by hand."
 	default:
+		if isDedicatedPlan(plan) {
+			return fmt.Sprintf("The Mollie subscription is cancelled and the %s subscription is past due: the owner was mailed and can use Pay now, else the project is suspended after the grace period and its dedicated database deleted %d days later.",
+				PlanDisplayName(plan), int(DedicatedRetention.Hours()/24))
+		}
 		return "The Mollie subscription is cancelled and the subscription is past due: the owner was mailed and can use Pay now, else the project moves to Free after the grace period."
 	}
 }
