@@ -2,8 +2,11 @@ package billing
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/eurobase/euroback/internal/billing/mollie"
 )
 
 // seedMissingSub inserts a live subscription row without a Mollie
@@ -11,8 +14,12 @@ import (
 // refuses the recurring subscription. age is how long ago it started.
 func seedMissingSub(t *testing.T, fx *paymentFailureFixture, plan string, age time.Duration) string {
 	t.Helper()
+	ctx := context.Background()
+	if _, err := fx.pool.Exec(ctx, `UPDATE public.projects SET plan = $2, status = 'active' WHERE id = $1`, fx.projectID, plan); err != nil {
+		t.Fatalf("set project plan: %v", err)
+	}
 	var id string
-	if err := fx.pool.QueryRow(context.Background(),
+	if err := fx.pool.QueryRow(ctx,
 		`INSERT INTO public.subscriptions
 		    (project_id, mollie_customer_id, mollie_payment_id, plan, price_cents, currency,
 		     billing_interval, status, started_at)
@@ -21,6 +28,13 @@ func seedMissingSub(t *testing.T, fx *paymentFailureFixture, plan string, age ti
 		fx.projectID, fx.molliePaymentID, plan, age.String(),
 	).Scan(&id); err != nil {
 		t.Fatalf("seed subscription: %v", err)
+	}
+	if _, err := fx.pool.Exec(ctx,
+		`INSERT INTO public.invoices (project_id, subscription_id, mollie_payment_id, amount_cents, currency, status, paid_at)
+		 VALUES ($1, $2, $3, 4900, 'EUR', 'paid', now())`,
+		fx.projectID, id, fx.molliePaymentID,
+	); err != nil {
+		t.Fatalf("seed invoice: %v", err)
 	}
 	return id
 }
@@ -163,3 +177,123 @@ func TestRepairMissingSubscription_StillFailing(t *testing.T) {
 		t.Errorf("alerts = %v", *alerts)
 	}
 }
+
+// Two sweeps at once (rollout, a manual run): both create with the same
+// idempotency key and get the same subscription; the one that loses the
+// link must not cancel it.
+func TestRepairMissingSubscription_ConcurrentSweepKeepsLinked(t *testing.T) {
+	fx, fm, svc, _ := repairFixture(t)
+	id := seedMissingSub(t, fx, "pro_plus", time.Hour)
+	fm.onCreateSub = func() {
+		// The other sweep links the same subscription first.
+		if _, err := fx.pool.Exec(context.Background(),
+			`UPDATE public.subscriptions SET mollie_subscription_id = 'sub_new' WHERE id = $1`, id); err != nil {
+			t.Error(err)
+		}
+	}
+	svc.repairMissingSubscriptions(context.Background())
+	if got := linkedMollieSub(t, fx, id); got != "sub_new" {
+		t.Fatalf("mollie_subscription_id = %q", got)
+	}
+	if len(fm.canceledSubs) != 0 {
+		t.Fatalf("cancelled %v: the subscription another sweep linked", fm.canceledSubs)
+	}
+}
+
+// A subscription created for a row that ended meanwhile is cancelled.
+func TestRepairMissingSubscription_RowEndedMeanwhileCancels(t *testing.T) {
+	fx, fm, svc, _ := repairFixture(t)
+	id := seedMissingSub(t, fx, "pro_plus", time.Hour)
+	fm.onCreateSub = func() {
+		if _, err := fx.pool.Exec(context.Background(),
+			`UPDATE public.subscriptions SET canceled_at = now() WHERE id = $1`, id); err != nil {
+			t.Error(err)
+		}
+	}
+	svc.repairMissingSubscriptions(context.Background())
+	if len(fm.canceledSubs) != 1 || fm.canceledSubs[0] != "sub_new" {
+		t.Fatalf("cancelled = %v, want [sub_new]", fm.canceledSubs)
+	}
+}
+
+// A first payment that no longer stands (refunded, charged back, invoice
+// not paid) never gets recurring charges.
+func TestRepairMissingSubscription_FirstPaymentNotHeld(t *testing.T) {
+	cases := map[string]func(fx *paymentFailureFixture, p map[string]any){
+		"refunded": func(_ *paymentFailureFixture, p map[string]any) {
+			p["amountRefunded"] = map[string]any{"value": "49.00", "currency": "EUR"}
+		},
+		"charged back": func(_ *paymentFailureFixture, p map[string]any) {
+			p["amountChargedBack"] = map[string]any{"value": "49.00", "currency": "EUR"}
+		},
+		"invoice not paid": func(fx *paymentFailureFixture, _ map[string]any) {
+			if _, err := fx.pool.Exec(context.Background(),
+				`UPDATE public.invoices SET status = 'refunded' WHERE mollie_payment_id = $1`, fx.molliePaymentID); err != nil {
+				panic(err)
+			}
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			fx, fm, svc, _ := repairFixture(t)
+			id := seedMissingSub(t, fx, "pro_plus", time.Hour)
+			p := fm.payments[fx.molliePaymentID]
+			mutate(fx, p)
+			svc.repairMissingSubscriptions(context.Background())
+			if linkedMollieSub(t, fx, id) != "" || len(fm.createdSubs) != 0 {
+				t.Fatalf("created %d subscriptions for a first payment that doesn't stand", len(fm.createdSubs))
+			}
+		})
+	}
+}
+
+// A project moved to another plan or comped by hand is left alone.
+func TestRepairMissingSubscription_ProjectChanged(t *testing.T) {
+	for name, sql := range map[string]string{
+		"other plan": `UPDATE public.projects SET plan = 'free' WHERE id = $1`,
+		"comped":     `UPDATE public.projects SET comped_until = now() + interval '1 year' WHERE id = $1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx, fm, svc, _ := repairFixture(t)
+			id := seedMissingSub(t, fx, "pro_plus", time.Hour)
+			if _, err := fx.pool.Exec(context.Background(), sql, fx.projectID); err != nil {
+				t.Fatal(err)
+			}
+			svc.repairMissingSubscriptions(context.Background())
+			if linkedMollieSub(t, fx, id) != "" || len(fm.createdSubs) != 0 {
+				t.Fatal("repaired a subscription whose project changed")
+			}
+		})
+	}
+}
+
+// A chargeback that arrives before the sweep linked a Mollie subscription
+// still mails the owner (by subscription row), with the plan's wording:
+// without the mail a Pro+ owner would find the project suspended.
+func TestChargeback_BeforeRepairMailsOwner(t *testing.T) {
+	fx, fm, _, _ := repairFixture(t)
+	id := seedMissingSub(t, fx, "pro_plus", time.Hour)
+	p := fm.payments[fx.molliePaymentID]
+	p["amountChargedBack"] = map[string]any{"value": "49.00", "currency": "EUR"}
+
+	_, client := newFakeMollie(t)
+	mailer := &fakeMailer{}
+	svc := &Service{pool: fx.pool, client: client, invoiceMailer: mailer}
+	payment := &mollie.Payment{ID: fx.molliePaymentID, Status: "paid",
+		Amount: mollie.AmountFromCents(4900, "EUR"), AmountChargedBack: ptrAmount(mollie.AmountFromCents(4900, "EUR"))}
+	if handled, err := svc.processChargeback(context.Background(), payment); !handled || err != nil {
+		t.Fatalf("processChargeback = %v, %v", handled, err)
+	}
+	var status string
+	if err := fx.pool.QueryRow(context.Background(), `SELECT status FROM public.subscriptions WHERE id = $1`, id).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "past_due" {
+		t.Fatalf("subscription status = %s, want past_due", status)
+	}
+	if mailer.calls != 1 || !strings.Contains(mailer.lastBody, "is suspended") || !strings.Contains(mailer.lastSubject, "was reversed") {
+		t.Fatalf("mails = %d, subject %q", mailer.calls, mailer.lastSubject)
+	}
+}
+
+func ptrAmount(a mollie.Amount) *mollie.Amount { return &a }

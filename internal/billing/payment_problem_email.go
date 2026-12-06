@@ -39,6 +39,18 @@ type rawMailer interface {
 // past_due transition (callers only send when their UPDATE moved the
 // row from active to past_due).
 func sendPaymentProblemMail(ctx context.Context, pool *pgxpool.Pool, mailer rawMailer, mollieSubscriptionID string, kind paymentProblemKind) {
+	sendPaymentProblemMailBy(ctx, pool, mailer, "s.mollie_subscription_id", mollieSubscriptionID, kind)
+}
+
+// sendPaymentProblemMailForRow is sendPaymentProblemMail for a subscription
+// row, which may not have a Mollie subscription (yet).
+func sendPaymentProblemMailForRow(ctx context.Context, pool *pgxpool.Pool, mailer rawMailer, subscriptionID string, kind paymentProblemKind) {
+	sendPaymentProblemMailBy(ctx, pool, mailer, "s.id", subscriptionID, kind)
+}
+
+// sendPaymentProblemMailBy looks the past-due subscription up by keyColumn
+// (a constant from the two callers above, never input) = key.
+func sendPaymentProblemMailBy(ctx context.Context, pool *pgxpool.Pool, mailer rawMailer, keyColumn, key string, kind paymentProblemKind) {
 	if mailer == nil || reflectIsNil(mailer) || pool == nil {
 		return
 	}
@@ -49,14 +61,14 @@ func sendPaymentProblemMail(ctx context.Context, pool *pgxpool.Pool, mailer rawM
 		   FROM public.subscriptions s
 		   JOIN public.projects p ON p.id = s.project_id
 		   JOIN public.platform_users u ON u.id = p.owner_id
-		  WHERE s.mollie_subscription_id = $1
+		  WHERE `+keyColumn+` = $1
 		    AND s.status = 'past_due'
 		    AND s.past_due_since IS NOT NULL`,
-		mollieSubscriptionID,
+		key,
 	).Scan(&projectID, &projectName, &ownerEmail, &pastDueSince, &plan)
 	if err != nil {
 		slog.Warn("billing: payment problem mail lookup failed",
-			"mollie_subscription_id", mollieSubscriptionID, "error", err)
+			"key", key, "error", err)
 		return
 	}
 	if ownerEmail == "" {

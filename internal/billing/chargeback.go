@@ -161,9 +161,12 @@ func (s *Service) processChargeback(ctx context.Context, payment *mollie.Payment
 	}
 
 	mailed := false
-	if pastDue && mollieSub != nil && *mollieSub != "" {
-		sendPaymentProblemMail(ctx, s.pool, s.invoiceMailer, *mollieSub, paymentProblemChargedBack)
-		mailed = true
+	if pastDue {
+		// By row: a new project whose recurring subscription Mollie
+		// refused has no Mollie subscription yet, and its owner must
+		// still hear about it before the grace ends.
+		sendPaymentProblemMailForRow(ctx, s.pool, s.invoiceMailer, *subscriptionID, paymentProblemChargedBack)
+		mailed = s.invoiceMailer != nil && !reflectIsNil(s.invoiceMailer)
 	}
 	slog.Warn("billing.webhook.charged_back",
 		"mollie_payment_id", payment.ID, "project_id", projectID,
@@ -185,7 +188,7 @@ func chargebackOutcome(hasSub, live, pastDue, mailed bool, subStatus, plan strin
 	case !pastDue:
 		return "The Mollie subscription is cancelled; the subscription was already past due (no new mail to the owner)."
 	case !mailed:
-		return "The subscription is past due (no Mollie subscription to cancel); the owner was NOT mailed and can't use Pay now: handle it by hand."
+		return "The subscription is past due; no mailer is configured, so the owner was NOT mailed: tell them (they can use Pay now)."
 	default:
 		if isDedicatedPlan(plan) {
 			return fmt.Sprintf("The Mollie subscription is cancelled and the %s subscription is past due: the owner was mailed and can use Pay now, else the project is suspended after the grace period and its dedicated database deleted %d days later.",

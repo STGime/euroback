@@ -770,18 +770,27 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 	// for the full explanation — TL;DR: without startDate Mollie
 	// fires a second €25 charge within 24h of the initial
 	// mandate-creating payment, double-billing month 1.
-	mollieSub, msErr := s.client.CreateSubscription(ctx, payment.CustomerID, mollie.SubscriptionCreateRequest{
-		Amount:      mollie.AmountFromCents(priceCents, "EUR"),
-		Interval:    "1 month",
-		StartDate:   mollie.DefaultRecurringStartDate(time.Now()),
-		Description: payment.Description,
-		MandateID:   payment.MandateID,
-		WebhookURL:  fmt.Sprintf("%s/platform/billing/webhook", s.config.WebhookBaseURL),
-		Metadata: map[string]string{
-			"project_id": projectID,
-			"plan_code":  planCode,
-		},
-	}, mollie.WithIdempotencyKey("activate-new-project:"+pendingID))
+	//
+	// A redelivery (the insert below failed after Mollie created the
+	// subscription) reuses the subscription the first attempt made:
+	// Mollie's idempotency key only lasts about an hour, after which a
+	// second create would charge twice.
+	startDate := mollie.DefaultRecurringStartDate(time.Now())
+	mollieSub, msErr := findUnheldMollieSubscription(ctx, s.pool, s.client, payment.CustomerID, projectID, planCode, priceCents, "")
+	if msErr == nil && mollieSub == nil {
+		mollieSub, msErr = s.client.CreateSubscription(ctx, payment.CustomerID, mollie.SubscriptionCreateRequest{
+			Amount:      mollie.AmountFromCents(priceCents, "EUR"),
+			Interval:    "1 month",
+			StartDate:   startDate,
+			Description: payment.Description,
+			MandateID:   payment.MandateID,
+			WebhookURL:  fmt.Sprintf("%s/platform/billing/webhook", s.config.WebhookBaseURL),
+			Metadata: map[string]string{
+				"project_id": projectID,
+				"plan_code":  planCode,
+			},
+		}, mollie.WithIdempotencyKey("activate-new-project:"+pendingID))
+	}
 	var mollieSubID string
 	var nextChargeAt *time.Time
 	if msErr != nil {
@@ -796,6 +805,10 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 				projectID, PlanDisplayName(planCode), payment.ID, msErr))
 		// Continue — record the first-payment state so the user
 		// sees the plan; the sweep creates the subscription later.
+		// next_charge_at is the date the subscription would have
+		// started, so an end-of-period cancel before the repair still
+		// ends the plan then.
+		nextChargeAt = parseMollieDate(startDate)
 	} else {
 		mollieSubID = mollieSub.ID
 		nextChargeAt = firstChargeDate(mollieSub)
