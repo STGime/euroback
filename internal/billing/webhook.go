@@ -761,9 +761,10 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 	}
 
 	// Create the recurring Mollie subscription. If this fails,
-	// we have a project but no recurring charge — the sweeper
-	// (or a manual re-invocation) can fix. Log and continue so
-	// the project + invoice are recorded regardless.
+	// we have a project but no recurring charge: log, alert ops and
+	// continue so the project + invoice are recorded regardless; the
+	// hourly sweep (repairMissingSubscriptions) retries until Mollie
+	// has one.
 	//
 	// **startDate is critical.** See mollie.DefaultRecurringStartDate
 	// for the full explanation — TL;DR: without startDate Mollie
@@ -790,9 +791,11 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 			"mollie_payment_id", payment.ID,
 			"error", msErr,
 		)
+		s.alertOps("Recurring subscription not created",
+			fmt.Sprintf("Mollie refused the recurring subscription for new project `%s` (%s, first payment `%s`): %v. The project is created and paid for this month; the hourly billing sweep retries.",
+				projectID, PlanDisplayName(planCode), payment.ID, msErr))
 		// Continue — record the first-payment state so the user
-		// sees Pro; a follow-up manual sweep re-tries the recurring
-		// subscription creation.
+		// sees the plan; the sweep creates the subscription later.
 	} else {
 		mollieSubID = mollieSub.ID
 		nextChargeAt = firstChargeDate(mollieSub)

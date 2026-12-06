@@ -28,8 +28,10 @@ type fakeMollie struct {
 	canceledSubs  []string                  // DELETE …/subscriptions/{id}
 	refunded      []string                  // POST /payments/{id}/refunds
 	nextPaymentID int
-	failCancel    bool   // DELETE …/subscriptions/{id} answers 500
-	onCreateSub   func() // runs while a subscription is being created
+	failCancel    bool             // DELETE …/subscriptions/{id} answers 500
+	onCreateSub   func()           // runs while a subscription is being created
+	failCreateSub bool             // POST …/subscriptions answers 422
+	listSubs      []map[string]any // GET /customers/{id}/subscriptions
 }
 
 func newFakeMollie(t *testing.T) (*fakeMollie, *mollie.Client) {
@@ -77,6 +79,11 @@ func (f *fakeMollie) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && len(parts) == 3 && parts[2] == "refunds":
 		f.refunded = append(f.refunded, parts[1])
 		reply(map[string]any{"id": "re_1"})
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[2] == "subscriptions":
+		reply(map[string]any{"_embedded": map[string]any{"subscriptions": f.listSubs}})
+	case r.Method == http.MethodPost && len(parts) == 3 && parts[2] == "subscriptions" && f.failCreateSub:
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		reply(map[string]any{"status": 422, "detail": "The mandate is not valid"})
 	case r.Method == http.MethodPost && len(parts) == 3 && parts[2] == "subscriptions":
 		if f.onCreateSub != nil {
 			f.onCreateSub()

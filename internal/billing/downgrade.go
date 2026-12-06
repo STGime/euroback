@@ -56,6 +56,8 @@ type DowngradeService struct {
 	client  *mollie.Client
 	mailer  downgradeMailer
 	from    string // rendered "From: X" for the notification mail
+	// opsAlert posts billing alerts to ops; nil = log only.
+	opsAlert func(title, description string)
 }
 
 // NewDowngradeService constructs the service. `mailer` may be nil
@@ -121,6 +123,10 @@ func (s *DowngradeService) RunSweep(ctx context.Context) {
 	// webhook for subscription status changes) go past_due first, so
 	// the branch below gives them the same grace.
 	s.reconcileStoppedSubscriptions(ctx)
+
+	// New projects whose recurring subscription Mollie refused when the
+	// webhook asked for it (repair_subscription.go).
+	s.repairMissingSubscriptions(ctx)
 
 	pastDue, err := s.findPastDueGraceElapsed(ctx)
 	if err != nil {

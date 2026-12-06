@@ -130,3 +130,136 @@ func TestNewProjectCheckout_ProPlus(t *testing.T) {
 		}
 	}
 }
+
+// The two Pro+ launch blockers end to end: Mollie refuses the recurring
+// subscription when the project is created (ops alert, the hourly sweep
+// creates it later), and a chargeback of the first payment stops the
+// subscription, after which the grace ends with the project suspended and
+// its deletion scheduled.
+func TestNewProjectCheckout_ProPlus_RepairThenChargeback(t *testing.T) {
+	pool := handoverTestDB(t)
+	ctx := context.Background()
+	fake, client := newFakeMollie(t)
+	creator := &fakeCreator{pool: pool}
+	var alerts []string
+	svc := NewService(pool, client, Config{ProPlusCheckoutEnabled: true, WebhookBaseURL: "https://api.test"}, true).WithProjectCreator(creator)
+	svc.opsAlert = func(title, _ string) { alerts = append(alerts, title) }
+
+	u := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	var owner string
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO platform_users (email, mollie_customer_id) VALUES ($1, 'cst_ppr') RETURNING id`,
+		"proplus-rep-"+u+"@eurobase.app").Scan(&owner); err != nil {
+		t.Skipf("seed: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO public.billing_profiles
+		    (platform_user_id, entity_type, legal_name, street_address, postal_code, city, country)
+		 VALUES ($1, 'individual', 'Pro Plus Owner', 'Street 1', '10115', 'Berlin', 'DE')`, owner); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_, _ = pool.Exec(ctx, `DELETE FROM public.invoices WHERE project_id = ANY($1)`, creator.ids)
+		_, _ = pool.Exec(ctx, `DELETE FROM public.subscriptions WHERE project_id = ANY($1)`, creator.ids)
+		_, _ = pool.Exec(ctx, `DELETE FROM public.audit_log WHERE project_id = ANY($1)`, creator.ids)
+		_, _ = pool.Exec(ctx, `DELETE FROM public.projects WHERE id = ANY($1)`, creator.ids)
+		_, _ = pool.Exec(ctx, `DELETE FROM public.pending_projects WHERE owner_id = $1`, owner)
+		_, _ = pool.Exec(ctx, `DELETE FROM public.billing_profiles WHERE platform_user_id = $1`, owner)
+		_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE id = $1`, owner)
+	})
+	res, err := svc.NewProjectCheckout(ctx, owner, NewProjectCheckoutRequest{Name: "Repair Co", Slug: "test-pp-rep-" + u, Region: "fr-par", Plan: "pro_plus"})
+	if err != nil {
+		t.Fatalf("checkout: %v", err)
+	}
+	amount, _ := fake.createdPay[0]["amount"].(map[string]any)
+	first := map[string]any{
+		"status": "paid", "sequenceType": "first", "customerId": "cst_ppr", "mandateId": "mdt_ppr",
+		"description": "Eurobase Pro+ — Repair Co (new project)", "webhookUrl": "https://api.test/platform/billing/webhook",
+		"amount": map[string]any{"value": amount["value"], "currency": "EUR"}, "createdAt": time.Now().UTC(),
+		"paidAt":   time.Now().UTC(),
+		"metadata": map[string]any{"pending_project_id": res.PendingProjectID, "plan_code": "pro_plus", "owner_id": owner},
+	}
+	fake.setPayment("tr_ppr", first)
+
+	// 1. Mollie refuses the subscription: project and subscription row are
+	// recorded, ops alerted.
+	fake.failCreateSub = true
+	if err := svc.ProcessMollieWebhook(ctx, "tr_ppr"); err != nil {
+		t.Fatalf("webhook: %v", err)
+	}
+	if len(creator.ids) != 1 {
+		t.Fatalf("projects created = %d, want 1", len(creator.ids))
+	}
+	projectID := creator.ids[0]
+	var subID string
+	var mollieSub *string
+	if err := pool.QueryRow(ctx,
+		`SELECT id, mollie_subscription_id FROM public.subscriptions WHERE project_id = $1 AND status = 'active'`, projectID,
+	).Scan(&subID, &mollieSub); err != nil {
+		t.Fatal(err)
+	}
+	if mollieSub != nil {
+		t.Fatalf("mollie_subscription_id = %v, want NULL after the refusal", *mollieSub)
+	}
+	if len(alerts) != 1 || alerts[0] != "Recurring subscription not created" {
+		t.Fatalf("alerts = %v", alerts)
+	}
+
+	// 2. The sweep creates it once Mollie accepts.
+	fake.failCreateSub = false
+	if _, err := pool.Exec(ctx, `UPDATE public.subscriptions SET started_at = now() - interval '1 hour' WHERE id = $1`, subID); err != nil {
+		t.Fatal(err)
+	}
+	sweep := NewDowngradeService(pool, client, nil, "")
+	sweep.repairMissingSubscriptions(ctx)
+	if err := pool.QueryRow(ctx, `SELECT mollie_subscription_id FROM public.subscriptions WHERE id = $1`, subID).Scan(&mollieSub); err != nil {
+		t.Fatal(err)
+	}
+	if mollieSub == nil || *mollieSub != "sub_new" {
+		t.Fatalf("after the sweep mollie_subscription_id = %v, want sub_new", mollieSub)
+	}
+
+	// 3. The first payment is charged back: Mollie subscription cancelled,
+	// invoice charged back, subscription past due.
+	first["amountChargedBack"] = map[string]any{"value": amount["value"], "currency": "EUR"}
+	fake.setPayment("tr_ppr", first)
+	if err := svc.ProcessMollieWebhook(ctx, "tr_ppr"); err != nil {
+		t.Fatalf("chargeback webhook: %v", err)
+	}
+	if len(fake.canceledSubs) != 1 || fake.canceledSubs[0] != "sub_new" {
+		t.Errorf("cancelled Mollie subscriptions = %v, want [sub_new]", fake.canceledSubs)
+	}
+	var invStatus, subStatus string
+	if err := pool.QueryRow(ctx, `SELECT status FROM public.invoices WHERE mollie_payment_id = 'tr_ppr'`).Scan(&invStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status FROM public.subscriptions WHERE id = $1`, subID).Scan(&subStatus); err != nil {
+		t.Fatal(err)
+	}
+	if invStatus != "charged_back" || subStatus != "past_due" {
+		t.Fatalf("invoice/subscription = %s/%s, want charged_back/past_due", invStatus, subStatus)
+	}
+
+	// 4. Grace over: the project is suspended and its deletion scheduled,
+	// not moved to Free.
+	if _, err := pool.Exec(ctx,
+		`UPDATE public.subscriptions SET past_due_since = now() - $2::interval WHERE id = $1`,
+		subID, (pastDueGracePeriod + time.Hour).String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE public.projects SET status = 'active' WHERE id = $1 AND status <> 'active'`, projectID); err != nil {
+		t.Fatal(err)
+	}
+	sweep.RunSweep(ctx)
+	var plan, status string
+	var deleteAfter *time.Time
+	if err := pool.QueryRow(ctx,
+		`SELECT plan, status, data_delete_after FROM public.projects WHERE id = $1`, projectID,
+	).Scan(&plan, &status, &deleteAfter); err != nil {
+		t.Fatal(err)
+	}
+	if plan != "pro_plus" || status != "suspended" || deleteAfter == nil {
+		t.Fatalf("project = %s/%s delete_after=%v, want pro_plus/suspended with a deletion date", plan, status, deleteAfter)
+	}
+}

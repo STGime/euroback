@@ -790,7 +790,8 @@ func main() {
 	// Free. Only started when billing is enabled; otherwise the
 	// grace timestamps set by migration 000080 aren't yet relevant.
 	if billingEnabled {
-		downgradeSvc := billing.NewDowngradeService(pool, mollieClient, emailService, "hello@eurobase.app")
+		downgradeSvc := billing.NewDowngradeService(pool, mollieClient, emailService, "hello@eurobase.app").
+			WithOpsAlerts(os.Getenv("DISCORD_ALERTS_WEBHOOK"))
 		downgradeSvc.StartLoop(ctx)
 
 		// Pending-project sweeper — hourly goroutine that cleans up
