@@ -16,7 +16,7 @@ import (
 func TestRenderPaymentProblemMail(t *testing.T) {
 	at := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 
-	subject, body := renderPaymentProblemMail("pid-1", "Shop <b>", at, paymentProblemChargeFailed)
+	subject, body := renderPaymentProblemMail("pid-1", "Shop <b>", "pro", at, paymentProblemChargeFailed)
 	if !strings.Contains(subject, "payment for Shop <b> failed") {
 		t.Errorf("subject = %q", subject)
 	}
@@ -29,12 +29,38 @@ func TestRenderPaymentProblemMail(t *testing.T) {
 		t.Error("project name not escaped in body")
 	}
 
-	subject, body = renderPaymentProblemMail("pid-1", "Shop", at, paymentProblemStoppedAtMollie)
+	subject, body = renderPaymentProblemMail("pid-1", "Shop", "pro", at, paymentProblemStoppedAtMollie)
 	if !strings.Contains(subject, "has stopped") {
 		t.Errorf("subject = %q", subject)
 	}
 	if !strings.Contains(body, "No further charges will be attempted") || strings.Contains(body, "retries the charge") {
 		t.Error("stopped body has the wrong explanation")
+	}
+}
+
+// Plans with their own database don't drop to Free: the mail says the
+// project is suspended and when its data goes.
+func TestRenderPaymentProblemMail_DedicatedPlan(t *testing.T) {
+	at := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
+	for _, plan := range []string{"pro_plus", "team"} {
+		subject, body := renderPaymentProblemMail("pid-1", "Shop", plan, at, paymentProblemChargedBack)
+		if !strings.Contains(subject, "was reversed") {
+			t.Errorf("%s: subject = %q", plan, subject)
+		}
+		for _, want := range []string{"your " + PlanDisplayName(plan) + " project", "stays on " + PlanDisplayName(plan), "is suspended", "deleted 30 days", "Pay now"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s: body lacks %q", plan, want)
+			}
+		}
+		for _, bad := range []string{"Free plan", "Nothing is deleted", "Pro project"} {
+			if strings.Contains(body, bad) {
+				t.Errorf("%s: body says %q", plan, bad)
+			}
+		}
+	}
+	_, body := renderPaymentProblemMail("pid-1", "Shop", "pro", at, paymentProblemChargedBack)
+	if !strings.Contains(body, "Free plan") || !strings.Contains(body, "stays on Pro") {
+		t.Error("pro body lost the Free wording")
 	}
 }
 

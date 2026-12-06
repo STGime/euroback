@@ -20,6 +20,9 @@ const (
 	// Mollie stopped the subscription without a charge we heard about
 	// (e.g. the mandate was revoked). Nothing will be retried.
 	paymentProblemStoppedAtMollie
+	// The cardholder's bank reversed the payment for the current period
+	// (a chargeback); we stopped the subscription.
+	paymentProblemChargedBack
 )
 
 // rawMailer is the SendRaw surface shared by the invoice and
@@ -28,36 +31,50 @@ type rawMailer interface {
 	SendRaw(ctx context.Context, to, subject, htmlBody string) error
 }
 
-// sendPaymentProblemMail tells the project owner that the Pro
-// subscription is past due and when the project drops to Free.
+// sendPaymentProblemMail tells the project owner that the subscription
+// is past due and what happens when the grace ends: Free for Pro, a
+// suspended project (data deleted DedicatedRetention later) for plans with
+// their own database.
 // Best-effort: a failure is logged, never returned. Sent once per
 // past_due transition (callers only send when their UPDATE moved the
 // row from active to past_due).
 func sendPaymentProblemMail(ctx context.Context, pool *pgxpool.Pool, mailer rawMailer, mollieSubscriptionID string, kind paymentProblemKind) {
+	sendPaymentProblemMailBy(ctx, pool, mailer, "s.mollie_subscription_id", mollieSubscriptionID, kind)
+}
+
+// sendPaymentProblemMailForRow is sendPaymentProblemMail for a subscription
+// row, which may not have a Mollie subscription (yet).
+func sendPaymentProblemMailForRow(ctx context.Context, pool *pgxpool.Pool, mailer rawMailer, subscriptionID string, kind paymentProblemKind) {
+	sendPaymentProblemMailBy(ctx, pool, mailer, "s.id", subscriptionID, kind)
+}
+
+// sendPaymentProblemMailBy looks the past-due subscription up by keyColumn
+// (a constant from the two callers above, never input) = key.
+func sendPaymentProblemMailBy(ctx context.Context, pool *pgxpool.Pool, mailer rawMailer, keyColumn, key string, kind paymentProblemKind) {
 	if mailer == nil || reflectIsNil(mailer) || pool == nil {
 		return
 	}
-	var projectID, projectName, ownerEmail string
+	var projectID, projectName, ownerEmail, plan string
 	var pastDueSince time.Time
 	err := pool.QueryRow(ctx,
-		`SELECT p.id, p.name, u.email, s.past_due_since
+		`SELECT p.id, p.name, u.email, s.past_due_since, s.plan
 		   FROM public.subscriptions s
 		   JOIN public.projects p ON p.id = s.project_id
 		   JOIN public.platform_users u ON u.id = p.owner_id
-		  WHERE s.mollie_subscription_id = $1
+		  WHERE `+keyColumn+` = $1
 		    AND s.status = 'past_due'
 		    AND s.past_due_since IS NOT NULL`,
-		mollieSubscriptionID,
-	).Scan(&projectID, &projectName, &ownerEmail, &pastDueSince)
+		key,
+	).Scan(&projectID, &projectName, &ownerEmail, &pastDueSince, &plan)
 	if err != nil {
 		slog.Warn("billing: payment problem mail lookup failed",
-			"mollie_subscription_id", mollieSubscriptionID, "error", err)
+			"key", key, "error", err)
 		return
 	}
 	if ownerEmail == "" {
 		return
 	}
-	subject, body := renderPaymentProblemMail(projectID, projectName, pastDueSince.Add(pastDueGracePeriod), kind)
+	subject, body := renderPaymentProblemMail(projectID, projectName, plan, pastDueSince.Add(pastDueGracePeriod), kind)
 	if err := mailer.SendRaw(ctx, ownerEmail, subject, body); err != nil {
 		slog.Warn("billing: payment problem mail send failed",
 			"project_id", projectID, "error", err)
@@ -66,19 +83,30 @@ func sendPaymentProblemMail(ctx context.Context, pool *pgxpool.Pool, mailer rawM
 	slog.Info("billing: payment problem mail sent", "project_id", projectID, "kind", int(kind))
 }
 
-func renderPaymentProblemMail(projectID, projectName string, downgradeAt time.Time, kind paymentProblemKind) (subject, body string) {
+func renderPaymentProblemMail(projectID, projectName, plan string, downgradeAt time.Time, kind paymentProblemKind) (subject, body string) {
 	name := html.EscapeString(projectName)
+	planName := html.EscapeString(PlanDisplayName(plan))
+	after := "If the payment hasn't come through by then, it moves to the Free plan. Nothing is deleted: your database, storage, functions and users stay as they are."
+	if isDedicatedPlan(plan) {
+		after = fmt.Sprintf("If the payment hasn't come through by then, the project is suspended: its API stops answering, but you can still open its database connection to copy your data. "+
+			"Its dedicated database and data are deleted %d days after the suspension unless the subscription is paid.", int(DedicatedRetention.Hours()/24))
+	}
 	when := downgradeAt.UTC().Format("2 January 2006")
 	billingURL := "https://console.eurobase.app/p/" + projectID + "/billing"
 
 	subject = fmt.Sprintf("Eurobase — payment for %s failed", projectName)
-	what := "We couldn't collect this month's payment for your Pro project <strong>" + name + "</strong>. " +
+	what := "We couldn't collect this month's payment for your " + planName + " project <strong>" + name + "</strong>. " +
 		"Depending on the reason, our payment provider, Mollie, retries the charge automatically once a day for a few days. " +
 		"The most common causes are an expired card, insufficient funds, or a bank that declined the charge."
 	if kind == paymentProblemStoppedAtMollie {
 		subject = fmt.Sprintf("Eurobase — the subscription for %s has stopped", projectName)
-		what = "The Pro subscription for your project <strong>" + name + "</strong> was stopped by our payment provider, Mollie, " +
+		what = "The " + planName + " subscription for your project <strong>" + name + "</strong> was stopped by our payment provider, Mollie, " +
 			"usually because the card or the payment authorisation behind it is no longer valid. No further charges will be attempted."
+	}
+	if kind == paymentProblemChargedBack {
+		subject = fmt.Sprintf("Eurobase — the payment for %s was reversed", projectName)
+		what = "The bank or card issuer reversed this period's payment for your " + planName + " project <strong>" + name + "</strong> (a chargeback), so the period is unpaid. " +
+			"We have stopped the subscription: no further charges will be made to that payment method."
 	}
 
 	body = fmt.Sprintf(`<!DOCTYPE html>
@@ -95,7 +123,7 @@ func renderPaymentProblemMail(projectID, projectName string, downgradeAt time.Ti
           <p style="margin:0 0 16px;font-size:16px;">Hi,</p>
           <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#374151;">%s</p>
           <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#374151;">
-            The project stays on Pro until <strong>%s</strong>. If the payment hasn't come through by then, it moves to the Free plan. Nothing is deleted: your database, storage, functions and users stay as they are.
+            The project stays on %s until <strong>%s</strong>. %s
           </p>
           <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#374151;">
             To settle it now, open <a href="%s" style="color:#1d4ed8;">the project's billing page</a> and choose <strong>Pay now</strong>. You pay one month with the card or payment method you choose there, and future charges use it too. If you have questions, write to <a href="mailto:contact@eurobase.app" style="color:#1d4ed8;">contact@eurobase.app</a>.
@@ -111,7 +139,7 @@ func renderPaymentProblemMail(projectID, projectName string, downgradeAt time.Ti
     </td></tr>
   </table>
 </body>
-</html>`, what, when, billingURL)
+</html>`, what, planName, when, after, billingURL)
 	return subject, body
 }
 

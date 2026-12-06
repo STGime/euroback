@@ -777,7 +777,8 @@ func main() {
 		TeamCheckoutEnabled: os.Getenv("TEAM_CHECKOUT_ENABLED") == "true",
 		// Buying a Pro+ project (#1057); off until Pro+ launches.
 		ProPlusCheckoutEnabled: os.Getenv("PRO_PLUS_CHECKOUT_ENABLED") == "true",
-	}, billingEnabled).WithMetrics(metricsReg).WithStorage(s3Client).WithInvoiceMailer(emailService).WithDeveloperPool(developerPool)
+	}, billingEnabled).WithMetrics(metricsReg).WithStorage(s3Client).WithInvoiceMailer(emailService).WithDeveloperPool(developerPool).
+		WithOpsAlerts(os.Getenv("DISCORD_ALERTS_WEBHOOK"))
 	if billingEnabled {
 		slog.Info("billing: enabled", "mollie_env", mollieEnv)
 	} else {
@@ -789,7 +790,8 @@ func main() {
 	// Free. Only started when billing is enabled; otherwise the
 	// grace timestamps set by migration 000080 aren't yet relevant.
 	if billingEnabled {
-		downgradeSvc := billing.NewDowngradeService(pool, mollieClient, emailService, "hello@eurobase.app")
+		downgradeSvc := billing.NewDowngradeService(pool, mollieClient, emailService, "hello@eurobase.app").
+			WithOpsAlerts(os.Getenv("DISCORD_ALERTS_WEBHOOK"))
 		downgradeSvc.StartLoop(ctx)
 
 		// Pending-project sweeper — hourly goroutine that cleans up

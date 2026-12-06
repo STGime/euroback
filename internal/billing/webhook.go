@@ -155,6 +155,12 @@ func (s *Service) processPaymentWebhook(ctx context.Context, paymentID string) e
 		"has_pending_project_id", payment.Metadata["pending_project_id"] != "",
 	)
 
+	// A chargeback (or its reversal) on any of our payments: Mollie calls
+	// the webhook again with the payment still "paid" (chargeback.go).
+	if handled, err := s.processChargeback(ctx, payment); handled || err != nil {
+		return err
+	}
+
 	// A zero-amount payment that only adds a new card / PayPal account
 	// for an existing subscription (payment_method.go). Never a checkout:
 	// a failed or abandoned one changes nothing.
@@ -755,26 +761,36 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 	}
 
 	// Create the recurring Mollie subscription. If this fails,
-	// we have a project but no recurring charge — the sweeper
-	// (or a manual re-invocation) can fix. Log and continue so
-	// the project + invoice are recorded regardless.
+	// we have a project but no recurring charge: log, alert ops and
+	// continue so the project + invoice are recorded regardless; the
+	// hourly sweep (repairMissingSubscriptions) retries until Mollie
+	// has one.
 	//
 	// **startDate is critical.** See mollie.DefaultRecurringStartDate
 	// for the full explanation — TL;DR: without startDate Mollie
 	// fires a second €25 charge within 24h of the initial
 	// mandate-creating payment, double-billing month 1.
-	mollieSub, msErr := s.client.CreateSubscription(ctx, payment.CustomerID, mollie.SubscriptionCreateRequest{
-		Amount:      mollie.AmountFromCents(priceCents, "EUR"),
-		Interval:    "1 month",
-		StartDate:   mollie.DefaultRecurringStartDate(time.Now()),
-		Description: payment.Description,
-		MandateID:   payment.MandateID,
-		WebhookURL:  fmt.Sprintf("%s/platform/billing/webhook", s.config.WebhookBaseURL),
-		Metadata: map[string]string{
-			"project_id": projectID,
-			"plan_code":  planCode,
-		},
-	}, mollie.WithIdempotencyKey("activate-new-project:"+pendingID))
+	//
+	// A redelivery (the insert below failed after Mollie created the
+	// subscription) reuses the subscription the first attempt made:
+	// Mollie's idempotency key only lasts about an hour, after which a
+	// second create would charge twice.
+	startDate := mollie.DefaultRecurringStartDate(time.Now())
+	mollieSub, msErr := findUnheldMollieSubscription(ctx, s.pool, s.client, payment.CustomerID, projectID, planCode, priceCents, "")
+	if msErr == nil && mollieSub == nil {
+		mollieSub, msErr = s.client.CreateSubscription(ctx, payment.CustomerID, mollie.SubscriptionCreateRequest{
+			Amount:      mollie.AmountFromCents(priceCents, "EUR"),
+			Interval:    "1 month",
+			StartDate:   startDate,
+			Description: payment.Description,
+			MandateID:   payment.MandateID,
+			WebhookURL:  fmt.Sprintf("%s/platform/billing/webhook", s.config.WebhookBaseURL),
+			Metadata: map[string]string{
+				"project_id": projectID,
+				"plan_code":  planCode,
+			},
+		}, mollie.WithIdempotencyKey("activate-new-project:"+pendingID))
+	}
 	var mollieSubID string
 	var nextChargeAt *time.Time
 	if msErr != nil {
@@ -784,9 +800,15 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 			"mollie_payment_id", payment.ID,
 			"error", msErr,
 		)
+		s.alertOps("Recurring subscription not created",
+			fmt.Sprintf("Mollie refused the recurring subscription for new project `%s` (%s, first payment `%s`): %v. The project is created and paid for this month; the hourly billing sweep retries.",
+				projectID, PlanDisplayName(planCode), payment.ID, msErr))
 		// Continue — record the first-payment state so the user
-		// sees Pro; a follow-up manual sweep re-tries the recurring
-		// subscription creation.
+		// sees the plan; the sweep creates the subscription later.
+		// next_charge_at is the date the subscription would have
+		// started, so an end-of-period cancel before the repair still
+		// ends the plan then.
+		nextChargeAt = parseMollieDate(startDate)
 	} else {
 		mollieSubID = mollieSub.ID
 		nextChargeAt = firstChargeDate(mollieSub)
@@ -1057,15 +1079,20 @@ func (s *Service) recordRecurringPayment(ctx context.Context, payment *mollie.Pa
 	dupe := tag.RowsAffected() == 0
 
 	// Clear past_due if a previous charge had failed and this
-	// one succeeded (Mollie's automatic retry recovered).
+	// one succeeded (Mollie's automatic retry recovered) — but not when
+	// Mollie has stopped the subscription (e.g. we cancelled it after a
+	// chargeback and a charge created before that settled late): it
+	// won't charge again, so it stays past_due for Pay now.
+	stopped := mollieSub != nil && mollieSubscriptionStopped(mollieSub.Status)
 	if _, err := tx.Exec(ctx,
 		`UPDATE public.subscriptions
-		    SET status = 'active',
-		        past_due_since = NULL,
+		    SET status = CASE WHEN $3 THEN status ELSE 'active' END,
+		        past_due_since = CASE WHEN $3 THEN past_due_since END,
 		        next_charge_at = COALESCE($1, next_charge_at)
 		  WHERE id = $2 AND status IN ('active', 'past_due')`,
 		nextCharge,
 		subscriptionID,
+		stopped,
 	); err != nil {
 		return fmt.Errorf("clear past_due: %w", err)
 	}
