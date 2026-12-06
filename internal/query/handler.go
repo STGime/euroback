@@ -126,7 +126,11 @@ func HandleTableBulkDelete(engine *QueryEngine, pub *realtime.EventPublisher) ht
 			return
 		}
 
-		tableName := chi.URLParam(r, "table")
+		tableName, ok := pathParam(r, "table")
+		if !ok {
+			jsonError(w, "invalid table name", http.StatusBadRequest)
+			return
+		}
 		if tableName == "" {
 			jsonError(w, "table name is required", http.StatusBadRequest)
 			return
@@ -302,7 +306,11 @@ func handleSelectRows(engine *QueryEngine) http.HandlerFunc {
 			return
 		}
 
-		tableName := chi.URLParam(r, "table")
+		tableName, ok := pathParam(r, "table")
+		if !ok {
+			jsonError(w, "invalid table name", http.StatusBadRequest)
+			return
+		}
 		if tableName == "" {
 			jsonError(w, "table name is required", http.StatusBadRequest)
 			return
@@ -372,8 +380,12 @@ func handleSelectRowByID(engine *QueryEngine) http.HandlerFunc {
 			return
 		}
 
-		tableName := chi.URLParam(r, "table")
-		rowID := chi.URLParam(r, "id")
+		tableName, okTable := pathParam(r, "table")
+		rowID, okID := pathParam(r, "id")
+		if !okTable || !okID {
+			jsonError(w, "invalid table name or row ID", http.StatusBadRequest)
+			return
+		}
 		if tableName == "" || rowID == "" {
 			jsonError(w, "table name and row ID are required", http.StatusBadRequest)
 			return
@@ -422,7 +434,11 @@ func handleInsertRow(engine *QueryEngine, pub *realtime.EventPublisher) http.Han
 			return
 		}
 
-		tableName := chi.URLParam(r, "table")
+		tableName, ok := pathParam(r, "table")
+		if !ok {
+			jsonError(w, "invalid table name", http.StatusBadRequest)
+			return
+		}
 		if tableName == "" {
 			jsonError(w, "table name is required", http.StatusBadRequest)
 			return
@@ -463,8 +479,12 @@ func handleUpdateRow(engine *QueryEngine, pub *realtime.EventPublisher) http.Han
 			return
 		}
 
-		tableName := chi.URLParam(r, "table")
-		rowID := chi.URLParam(r, "id")
+		tableName, okTable := pathParam(r, "table")
+		rowID, okID := pathParam(r, "id")
+		if !okTable || !okID {
+			jsonError(w, "invalid table name or row ID", http.StatusBadRequest)
+			return
+		}
 		if tableName == "" || rowID == "" {
 			jsonError(w, "table name and row ID are required", http.StatusBadRequest)
 			return
@@ -505,8 +525,12 @@ func handleDeleteRow(engine *QueryEngine, pub *realtime.EventPublisher) http.Han
 			return
 		}
 
-		tableName := chi.URLParam(r, "table")
-		rowID := chi.URLParam(r, "id")
+		tableName, okTable := pathParam(r, "table")
+		rowID, okID := pathParam(r, "id")
+		if !okTable || !okID {
+			jsonError(w, "invalid table name or row ID", http.StatusBadRequest)
+			return
+		}
 		if tableName == "" || rowID == "" {
 			jsonError(w, "table name and row ID are required", http.StatusBadRequest)
 			return
@@ -542,7 +566,11 @@ func handleCallFunction(engine *QueryEngine) http.HandlerFunc {
 			return
 		}
 
-		funcName := chi.URLParam(r, "function")
+		funcName, ok := pathParam(r, "function")
+		if !ok {
+			jsonError(w, "invalid function name", http.StatusBadRequest)
+			return
+		}
 		if funcName == "" {
 			jsonError(w, "function name is required", http.StatusBadRequest)
 			return
