@@ -12,6 +12,7 @@ import (
 
 	"github.com/eurobase/euroback/internal/auth"
 	"github.com/eurobase/euroback/internal/billing/mollie"
+	"github.com/eurobase/euroback/internal/plans"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -62,6 +63,9 @@ var (
 	// ErrTeamCheckoutDisabled: buying a Team project is switched off
 	// (Config.TeamCheckoutEnabled). Handler returns 503.
 	ErrTeamCheckoutDisabled = errors.New("billing: team checkout is not available yet")
+	// ErrProPlusCheckoutDisabled: buying Pro+ is switched off
+	// (Config.ProPlusCheckoutEnabled). Handler returns 503.
+	ErrProPlusCheckoutDisabled = errors.New("billing: pro+ checkout is not available yet")
 
 	// ErrPlanNotForProject is returned when a checkout would move a
 	// project between the shared cluster and a dedicated database: a
@@ -222,6 +226,11 @@ type Config struct {
 	// beta accounts keep creating free beta Team projects and none can
 	// buy one.
 	TeamCheckoutEnabled bool
+
+	// ProPlusCheckoutEnabled opens the new-project checkout for Pro+
+	// (PRO_PLUS_CHECKOUT_ENABLED=true). Off by default; open to every
+	// account once on (no beta).
+	ProPlusCheckoutEnabled bool
 }
 
 // NewService constructs the billing service. `enabled=false` makes
@@ -325,6 +334,25 @@ func (s *Service) Enabled() bool { return s.enabled }
 // the banner (fail-safe: never claim test mode when we don't know).
 func (s *Service) Mode() string { return s.config.Mode }
 
+// ProPlusCheckoutOpen reports whether Pro+ can be bought: billing on and
+// PRO_PLUS_CHECKOUT_ENABLED set. Nil-safe.
+func (s *Service) ProPlusCheckoutOpen() bool {
+	return s != nil && s.enabled && s.config.ProPlusCheckoutEnabled
+}
+
+// checkoutClosedFor is the error for paying for plan while its checkout
+// is switched off, or nil. Pro+ and Team have flags of their own. Callers
+// have already refused when billing itself is off (ErrBillingDisabled).
+func (s *Service) checkoutClosedFor(plan string) error {
+	switch {
+	case plan == "pro_plus" && !s.config.ProPlusCheckoutEnabled:
+		return ErrProPlusCheckoutDisabled
+	case plans.IsTeamTier(plan) && !s.config.TeamCheckoutEnabled:
+		return ErrTeamCheckoutDisabled
+	}
+	return nil
+}
+
 // CheckoutResult carries the outbound values the handler needs to
 // serialise back to the console. CheckoutURL is what the console
 // redirects the user's browser to; SubscriptionID is our internal
@@ -399,11 +427,14 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 		return nil, err
 	}
 	// Paying for a dedicated-database plan on a project (a beta project
-	// switching to paid) is switched on with new Team projects
-	// (Config.TeamCheckoutEnabled). A project whose paid subscription
-	// ended subscribes again regardless: it is being kept, not bought.
-	if isDedicatedPlan(planCode) && !s.config.TeamCheckoutEnabled && !billingSuspended {
-		return nil, ErrTeamCheckoutDisabled
+	// switching to paid) is switched on with that plan's new-project
+	// checkout (Config.TeamCheckoutEnabled / ProPlusCheckoutEnabled). A
+	// project whose paid subscription ended subscribes again regardless:
+	// it is being kept, not bought.
+	if isDedicatedPlan(planCode) && !billingSuspended {
+		if err := s.checkoutClosedFor(planCode); err != nil {
+			return nil, err
+		}
 	}
 
 	// 1a. Require a billing profile BEFORE opening any Mollie work.
@@ -573,7 +604,7 @@ type NewProjectCheckoutRequest struct {
 	Name   string
 	Slug   string
 	Region string
-	Plan   string // "pro" or "team" (beta accounts only, #1060)
+	Plan   string // "pro", "pro_plus" (flag) or "team" (flag, beta accounts only, #1060)
 
 	// Owner-picker choice (issue #610). Mirrors CreateProjectRequest's
 	// three-state contract exactly:
@@ -637,24 +668,26 @@ type NewProjectCheckoutResult struct {
 //     checkout's URL) when the same owner has an unresolved pending
 //     row younger than pendingCheckoutCooldown
 //
-// Plan must be "pro" or "team" (Team: accounts with beta access only,
-// #1060). Free doesn't need billing; free beta Team projects still go
-// through the beta-grant flow in TenantService.CreateProject.
+// Plan must be "pro", "pro_plus" (PRO_PLUS_CHECKOUT_ENABLED) or "team"
+// (TEAM_CHECKOUT_ENABLED; accounts with beta access only, #1060). Free
+// doesn't need billing; free beta Team projects still go through the
+// beta-grant flow in TenantService.CreateProject.
 func (s *Service) NewProjectCheckout(ctx context.Context, userID string, req NewProjectCheckoutRequest) (*NewProjectCheckoutResult, error) {
 	if !s.enabled {
 		return nil, ErrBillingDisabled
 	}
-	if req.Plan != "pro" && req.Plan != "team" {
-		return nil, fmt.Errorf("%w: NewProjectCheckout only accepts 'pro' or 'team' (got %q)", ErrInvalidPlan, req.Plan)
+	if req.Plan != "pro" && req.Plan != "pro_plus" && req.Plan != "team" {
+		return nil, fmt.Errorf("%w: NewProjectCheckout only accepts 'pro', 'pro_plus' or 'team' (got %q)", ErrInvalidPlan, req.Plan)
+	}
+	// Pro+ is open to every account once its checkout is on; no beta.
+	if err := s.checkoutClosedFor(req.Plan); err != nil {
+		return nil, err
 	}
 	// Team checkout is open to accounts with Team beta access only,
 	// until the Team node change and encryption at create are live
 	// (#1060). Checked here, before any payment; the paid project then
 	// skips the beta gates when the webhook creates it.
 	if req.Plan == "team" {
-		if !s.config.TeamCheckoutEnabled {
-			return nil, ErrTeamCheckoutDisabled
-		}
 		var granted bool
 		if err := s.pool.QueryRow(ctx,
 			`SELECT COALESCE(team_beta_access, false) FROM public.platform_users WHERE id = $1::uuid`,

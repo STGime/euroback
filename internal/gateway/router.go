@@ -1059,7 +1059,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				})
 			}
 			if limitsSvc != nil {
-				r.Get("/plans", plans.HandleGetPlans(limitsSvc))
+				r.Get("/plans", plans.HandleGetPlans(limitsSvc, billingSvc.ProPlusCheckoutOpen))
 			}
 		})
 

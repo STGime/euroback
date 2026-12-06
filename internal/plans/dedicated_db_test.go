@@ -2,6 +2,9 @@ package plans
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"testing"
@@ -68,5 +71,47 @@ func TestDedicatedPlans_MatchPlanLimits_DB(t *testing.T) {
 	if pp.DBSizeMB != 25600 || pp.WSConnections != 25000 || pp.MAULimit != 250000 ||
 		pp.BackupRetentionDays != 7 || pp.IncludedRestoresPerMonth != 1 || pp.ProjectLimit != 0 {
 		t.Errorf("pro_plus limits = %+v", pp)
+	}
+}
+
+// GET /platform/config/plans lists Pro+ only while it can be bought.
+func TestHandleGetPlans_ProPlusBehindFlag_DB(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Skipf("cannot connect: %v", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		t.Skipf("cannot ping: %v", err)
+	}
+	svc := NewLimitsService(pool)
+	listed := func(open func() bool) []string {
+		rec := httptest.NewRecorder()
+		HandleGetPlans(svc, open)(rec, httptest.NewRequest(http.MethodGet, "/platform/config/plans", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+		}
+		var got []PlanLimits
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, p := range got {
+			names = append(names, p.Plan)
+		}
+		return names
+	}
+	for name, open := range map[string]func() bool{"nil": nil, "closed": func() bool { return false }} {
+		if got := listed(open); slices.Contains(got, "pro_plus") || !slices.Contains(got, "pro") {
+			t.Errorf("%s: plans = %v, want pro without pro_plus", name, got)
+		}
+	}
+	if got := listed(func() bool { return true }); !slices.Contains(got, "pro_plus") {
+		t.Errorf("open: plans = %v, want pro_plus listed", got)
 	}
 }

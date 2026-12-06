@@ -775,6 +775,8 @@ func main() {
 		Mode:           string(mollieEnv),
 		// Buying a Team project (#1060); off until Team launches.
 		TeamCheckoutEnabled: os.Getenv("TEAM_CHECKOUT_ENABLED") == "true",
+		// Buying a Pro+ project (#1057); off until Pro+ launches.
+		ProPlusCheckoutEnabled: os.Getenv("PRO_PLUS_CHECKOUT_ENABLED") == "true",
 	}, billingEnabled).WithMetrics(metricsReg).WithStorage(s3Client).WithInvoiceMailer(emailService).WithDeveloperPool(developerPool)
 	if billingEnabled {
 		slog.Info("billing: enabled", "mollie_env", mollieEnv)

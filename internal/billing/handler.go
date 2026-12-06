@@ -91,6 +91,8 @@ func HandleCreateCheckout(svc *Service) http.HandlerFunc {
 				writeJSONError(w, http.StatusBadRequest, "invalid_plan", err.Error())
 			case errors.Is(err, ErrTeamCheckoutDisabled):
 				writeJSONError(w, http.StatusServiceUnavailable, "team_checkout_unavailable", "Team can't be paid for yet")
+			case errors.Is(err, ErrProPlusCheckoutDisabled):
+				writeJSONError(w, http.StatusServiceUnavailable, "pro_plus_checkout_unavailable", "Pro+ can't be paid for yet")
 			case errors.Is(err, ErrPlanNotForProject):
 				writeJSONError(w, http.StatusConflict, "plan_not_for_project", "this project can't switch to that plan: to use it, create a new project on that plan")
 			default:
@@ -155,7 +157,8 @@ type newProjectCheckoutResponse struct {
 // Error → status mapping:
 //
 //	ErrBillingDisabled  → 503
-//	ErrInvalidPlan      → 400 (also: missing fields, plan != 'pro')
+//	ErrInvalidPlan      → 400 (also: missing fields, plan not pro / pro_plus / team)
+//	ErrProPlusCheckoutDisabled / ErrTeamCheckoutDisabled → 503
 //	ErrPlanNotPriced    → 400 (plan_limits.price_cents is NULL)
 //	everything else     → 500 + slog.Error with the wrapped chain
 //
@@ -238,6 +241,8 @@ func HandleNewProjectCheckout(svc *Service) http.HandlerFunc {
 				writeJSONError(w, http.StatusForbidden, "team_beta_required", "Team projects are available to accounts with Team beta access")
 			case errors.Is(err, ErrTeamCheckoutDisabled):
 				writeJSONError(w, http.StatusServiceUnavailable, "team_checkout_unavailable", "Team projects can't be bought yet")
+			case errors.Is(err, ErrProPlusCheckoutDisabled):
+				writeJSONError(w, http.StatusServiceUnavailable, "pro_plus_checkout_unavailable", "Pro+ projects can't be bought yet")
 			case errors.Is(err, ErrPlanNotPriced):
 				writeJSONError(w, http.StatusBadRequest, "plan_not_priced", "this plan is not available for direct checkout")
 			case errors.Is(err, ErrSlugTaken):
@@ -288,6 +293,9 @@ type configResponse struct {
 	// TeamCheckout: Team can be paid for (TEAM_CHECKOUT_ENABLED); the
 	// console shows the Team payment buttons only then.
 	TeamCheckout bool `json:"team_checkout"`
+	// ProPlusCheckout: Pro+ can be bought (PRO_PLUS_CHECKOUT_ENABLED);
+	// the console offers Pro+ only then.
+	ProPlusCheckout bool `json:"pro_plus_checkout"`
 }
 
 // HandleGetConfig is GET /platform/billing/config. Returns the
@@ -304,9 +312,10 @@ func HandleGetConfig(svc *Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(configResponse{
-			Enabled:      svc.Enabled(),
-			Mode:         svc.Mode(),
-			TeamCheckout: svc.Enabled() && svc.config.TeamCheckoutEnabled,
+			Enabled:         svc.Enabled(),
+			Mode:            svc.Mode(),
+			TeamCheckout:    svc.Enabled() && svc.config.TeamCheckoutEnabled,
+			ProPlusCheckout: svc.ProPlusCheckoutOpen(),
 		})
 	}
 }

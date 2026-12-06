@@ -264,7 +264,7 @@ func TeamDatabaseFailedAlert(pool *pgxpool.Pool, webhookURL string) func(ctx con
 			what = "**Probably paid** (no beta window; its subscription may not be recorded yet): check Mollie, then retry from Admin → Projects or refund."
 		}
 		PostDiscordAlert(webhookURL, "team_db_failed", map[string]any{
-			"title":       "🔴 Team database could not be created",
+			"title":       "🔴 Dedicated database could not be created",
 			"description": fmt.Sprintf("**%s** (`%s`)\n%s\n`%s`", slug, projectID, what, msg),
 			"color":       0xef4444,
 		})
