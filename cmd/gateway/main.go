@@ -27,6 +27,7 @@ import (
 	"github.com/eurobase/euroback/internal/billing/mollie"
 	"github.com/eurobase/euroback/internal/clientip"
 	"github.com/eurobase/euroback/internal/compliance"
+	"github.com/eurobase/euroback/internal/customdomain"
 	"github.com/eurobase/euroback/internal/db"
 	"github.com/eurobase/euroback/internal/dbprovider"
 	"github.com/eurobase/euroback/internal/email"
@@ -598,6 +599,14 @@ func main() {
 		domainSuffix = "eurobase.app"
 	}
 	subdomainMw := auth.NewSubdomainMiddleware(pool, domainSuffix)
+	// Custom domains (#15): resolve verified custom hosts to their project.
+	// The resolver keeps an in-memory set of verified hostnames (refreshed
+	// from public.project_domains) so the globally-mounted middleware gates
+	// the per-request DB lookup in O(1). Inert until a project verifies a
+	// domain and ingress accepts the host (PR 2b).
+	cdVerifiedHosts := customdomain.NewVerifiedHostCache(pool)
+	cdVerifiedHosts.Start(ctx)
+	subdomainMw.WithVerifiedHostChecker(cdVerifiedHosts)
 
 	// ── Edge Functions runner URL (internal ClusterIP of the Deno runner) ──
 	fnRunnerURL := os.Getenv("FUNCTION_RUNNER_URL") // e.g. http://functions:8000
