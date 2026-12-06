@@ -215,8 +215,14 @@
 	// always visible (non-beta users get a "Request access" affordance
 	// on the card instead of a working radio), so it's counted
 	// unconditionally.
+	// Cards shown: Free, Pro, Pro+ (while listed), Team (unless
+	// teamChoice is 'none'), Legal Team (beta access). Four → 2×2,
+	// otherwise up to three per row.
+	let planCardCount = $derived(
+		2 + Number(!!proPlusPlan) + Number(teamChoice !== 'none') + Number(hasLegalTeamBeta)
+	);
 	let planGridClass = $derived(
-		hasLegalTeamBeta || proPlusPlan
+		planCardCount === 4
 			? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-2'
 			: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
 	);

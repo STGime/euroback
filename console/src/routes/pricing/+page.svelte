@@ -212,6 +212,14 @@
 		'Daily backups + on-demand snapshots (7-day retention)': true,
 		'Monthly active users': kmau(proPlusPlan?.mau_limit, '250k'),
 		'Realtime concurrent connections': kmau(proPlusPlan?.ws_connections, '25k'),
+		// The rest from the pro_plus row too, so the column follows
+		// plan_limits if the row ever stops matching Pro's.
+		'Upload size': (proPlusPlan?.upload_size_mb ?? 50) + ' MB',
+		'API rate limit': (proPlusPlan?.rate_limit_rps ?? 1000) + ' rps',
+		'Edge functions': String(proPlusPlan?.edge_function_limit ?? 500),
+		'Webhooks': limitOrUnlimited(proPlusPlan?.webhook_limit, 'Unlimited'),
+		'Log retention': (proPlusPlan?.log_retention_days ?? 30) + ' days',
+		'Projects per account': limitOrUnlimited(proPlusPlan?.project_limit, 'Unlimited') + ' (+ 10 Free)',
 	});
 	let tableRows = $derived(
 		rows.map((r) =>
@@ -298,7 +306,7 @@
 			</div>
 			<ul class="mt-3 grid grid-cols-1 gap-2 text-sm text-emerald-900 sm:grid-cols-2 lg:grid-cols-4">
 				<li class="flex gap-2"><span class="text-emerald-600">✓</span><span><strong>SSO (OIDC) for Team</strong> — Google Workspace, Microsoft Entra ID, Okta, Authentik. Organizations + org-level admin / member roles.</span></li>
-				<li class="flex gap-2"><span class="text-emerald-600">✓</span><span><strong>Dedicated Postgres on Team</strong> — direct <code class="rounded bg-white/60 px-1 text-[11px]">DATABASE_URL</code> for Payload, Prisma, Drizzle.</span></li>
+				<li class="flex gap-2"><span class="text-emerald-600">✓</span><span><strong>Dedicated Postgres on {proPlusPlan ? 'Pro+ and Team' : 'Team'}</strong> — direct <code class="rounded bg-white/60 px-1 text-[11px]">DATABASE_URL</code> for Payload, Prisma, Drizzle.</span></li>
 				<li class="flex gap-2"><span class="text-emerald-600">✓</span><span><strong>Payment-first Pro checkout</strong> — pay via Mollie, project auto-provisions on webhook.</span></li>
 				<li class="flex gap-2"><span class="text-emerald-600">✓</span><span><strong>Legal Team preview</strong> — WORM retention + §257 HGB / §50 BRAO / §147 AO holds. <a href="/legal" class="underline hover:no-underline">See the legal-tech page</a>.</span></li>
 			</ul>
@@ -372,7 +380,7 @@
 						<span class="text-4xl font-bold text-gray-900">{PRO_PLUS_PRICE_LABEL.replace('/mo', '')}</span>
 						<span class="text-sm text-gray-500">/mo per project</span>
 					</div>
-					<a href="/login" class="mt-6 block rounded-lg border border-eurobase-600 bg-white px-4 py-2.5 text-center text-sm font-semibold text-eurobase-700 shadow-sm hover:bg-eurobase-50 transition-colors">Get Pro+</a>
+					<a href="/projects?new=pro_plus" class="mt-6 block rounded-lg border border-eurobase-600 bg-white px-4 py-2.5 text-center text-sm font-semibold text-eurobase-700 shadow-sm hover:bg-eurobase-50 transition-colors">Get Pro+</a>
 					<ul class="mt-6 space-y-2 text-sm text-gray-700">
 						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>Everything in Pro</span></li>
 						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span><strong>Dedicated Postgres</strong> with a direct connection URL, encrypted at rest</span></li>
@@ -495,7 +503,11 @@
 				</div>
 			</div>
 			<p class="mt-4 text-xs text-gray-500 max-w-3xl">
-				Rule of thumb: a Team project only where you actually need a dedicated Postgres — everyday internal tooling (up to 100 k MAU) fits Pro.
+				{#if proPlusPlan}
+					Rule of thumb: Pro for everyday apps (up to 100 k MAU); Pro+ when a project needs its own Postgres; Team when you also need SSO and organizations.
+				{:else}
+					Rule of thumb: a Team project only where you actually need a dedicated Postgres — everyday internal tooling (up to 100 k MAU) fits Pro.
+				{/if}
 				Each project is a separate subscription and a separate line on your invoices.
 			</p>
 		</div>
@@ -504,7 +516,7 @@
 	<!-- Comparison table -->
 	<section class="mx-auto max-w-6xl px-6 pb-16">
 		<h2 class="text-2xl font-semibold text-gray-900 mb-4">Full comparison</h2>
-		<div class="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+		<div class="overflow-x-auto rounded-xl border border-gray-200 bg-white shadow-sm">
 			<table class="w-full text-sm">
 				<thead class="bg-gray-50">
 					<tr>
