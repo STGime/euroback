@@ -277,6 +277,7 @@ Create and drop tables in your tenant schema from code. Requires a **secret API 
 const { data, error } = await eb.db.schema.createTable('posts', {
   columns: [
     { name: 'id', type: 'uuid', primary_key: true, default_value: 'gen_random_uuid()' },
+    { name: 'slug', type: 'text', unique: true },
     { name: 'title', type: 'text' },
     { name: 'body', type: 'text', nullable: true },
     { name: 'user_id', type: 'uuid' },

@@ -428,6 +428,19 @@ func handleCreateTable(pool *pgxpool.Pool) http.HandlerFunc {
 			slog.Warn("table created with RLS disabled (explicit opt-out)", "schema", schemaName, "table", req.Name)
 		}
 
+		// RLS on, but no policy ended up applied (preset "none", no owner
+		// column auto-detected, or an auto-preset that soft-failed). The
+		// table is now deny-all — including the secret key, because there
+		// is deliberately no RLS-bypassing role: the secret key only skips
+		// the row filter inside a policy that calls public.is_service_role().
+		// Say so explicitly, otherwise the first request comes back "row-
+		// level security policy denied" with no hint why. (Customer-reported.)
+		if warning == "" && appliedPreset == "" && !req.DisableRLS {
+			warning = "RLS is enabled but no policy was applied, so every request — including the secret key — is denied until a policy exists. " +
+				"Apply an RLS preset (\"service_only\" for server-only access, or \"owner_access\" with an owner column such as user_id), or create a policy. " +
+				"There is no RLS-bypassing key: the secret key only bypasses the row filter inside a policy that calls public.is_service_role()."
+		}
+
 		logSchemaChange(pool, r, projectID, "create_table", req.Name, nil, map[string]any{
 			"columns":     req.Columns,
 			"rls_preset":  appliedPreset,

@@ -2,6 +2,26 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.15.0 — 2026-12-06
+
+### Fixed — `primary_key` now actually takes effect; new `unique`
+
+- **`createTable` column flags were silently dropped.** The SDK sent `primary_key` under a field name older gateways didn't read, so tables created through the SDK came out with **no PRIMARY KEY** — a duplicate-key insert then succeeded (HTTP 201) and created a second row instead of being rejected. The gateway now accepts the SDK's field names, so `primary_key: true` creates a real PRIMARY KEY. If you created tables via the SDK before this, they have no primary key yet — add one (e.g. a migration, or the console table editor) to get duplicate protection.
+- **New `unique?: boolean` on `ColumnDefinition`.** Adds a single-column `UNIQUE` constraint:
+
+  ```ts
+  await eb.db.schema.createTable('posts', {
+    columns: [
+      { name: 'id', type: 'uuid', primary_key: true, default_value: 'gen_random_uuid()' },
+      { name: 'slug', type: 'text', unique: true },
+    ],
+  })
+  ```
+
+  (A column spec that passed `unique: true` to an older SDK/gateway was silently ignored; it now creates the constraint.)
+
+Requires the gateway change that accepts the `primary_key` / `unique` column field names. Older gateways still ignore these flags.
+
 ## 0.14.1 — 2026-12-02
 
 ### Fixed

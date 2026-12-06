@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -139,6 +140,41 @@ type ColumnDefinition struct {
 	ForeignKey   *ForeignKeyDefinition `json:"foreign_key,omitempty"`
 }
 
+// UnmarshalJSON accepts the client-friendly aliases `primary_key` and
+// `unique` in addition to the canonical `is_primary_key` / `is_unique`.
+//
+// The SDK (sdk/js) and CLI historically sent `primary_key` (and never had
+// a unique flag at all), while the server and console used
+// `is_primary_key` / `is_unique`. Go's non-strict decoder silently dropped
+// the unrecognised fields, so SDK/CLI-created tables came out with NO
+// primary key or unique constraint — a duplicate "PK" insert then returned
+// 201 and stacked rows. Accepting both spellings fixes every already-
+// deployed SDK/CLI client the moment the gateway ships, with no client
+// upgrade required. When both an alias and its canonical field are present,
+// either being true wins (OR), so a client can set a flag under whichever
+// name it knows.
+func (c *ColumnDefinition) UnmarshalJSON(data []byte) error {
+	// alias prevents infinite recursion (it has no UnmarshalJSON method)
+	// while keeping every canonical json tag.
+	type alias ColumnDefinition
+	var raw struct {
+		alias
+		PrimaryKeyAlias *bool `json:"primary_key"`
+		UniqueAlias     *bool `json:"unique"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*c = ColumnDefinition(raw.alias)
+	if raw.PrimaryKeyAlias != nil {
+		c.IsPrimaryKey = c.IsPrimaryKey || *raw.PrimaryKeyAlias
+	}
+	if raw.UniqueAlias != nil {
+		c.IsUnique = c.IsUnique || *raw.UniqueAlias
+	}
+	return nil
+}
+
 // allowedTypes are PostgreSQL types that can be used in table creation.
 var allowedTypes = map[string]bool{
 	"text": true, "integer": true, "bigint": true, "smallint": true,
@@ -211,6 +247,55 @@ func isSimpleLiteral(s string) bool {
 	return false
 }
 
+// buildCreateTableSQL renders the CREATE TABLE statement for the given
+// columns. Callers must validate identifiers/types first (CreateTable does).
+// Pure (no DB) so the PRIMARY KEY / UNIQUE emission is directly testable.
+func buildCreateTableSQL(schemaName, tableName string, columns []ColumnDefinition) string {
+	qt := qualifiedTable(schemaName, tableName)
+	var colDefs []string
+	var pks []string
+
+	for _, col := range columns {
+		parts := []string{quoteIdent(col.Name), strings.ToUpper(col.Type)}
+		if !col.Nullable {
+			parts = append(parts, "NOT NULL")
+		}
+		if col.DefaultValue != "" {
+			parts = append(parts, "DEFAULT "+col.DefaultValue)
+		}
+		colDefs = append(colDefs, strings.Join(parts, " "))
+		if col.IsPrimaryKey {
+			pks = append(pks, quoteIdent(col.Name))
+		}
+	}
+
+	if len(pks) > 0 {
+		colDefs = append(colDefs, fmt.Sprintf("PRIMARY KEY (%s)", strings.Join(pks, ", ")))
+	}
+
+	// Add UNIQUE constraints inline.
+	//
+	// Skip a column that is the whole primary key: a single-column PK
+	// already guarantees uniqueness, so a second UNIQUE index would be
+	// redundant (duplicate index, extra write cost, no added guarantee). A
+	// column that is only PART of a composite PK is not unique on its own,
+	// so it still gets its UNIQUE.
+	//
+	// Let Postgres name the constraint (plain `UNIQUE (col)`) rather than
+	// an explicit uq_<table>_<col>: a generated name can exceed Postgres's
+	// 63-byte identifier limit and silently truncate, and two long column
+	// names on a long table name can truncate to the same string and fail
+	// the whole CREATE. Postgres's own names are unique by construction.
+	soleColPK := len(pks) == 1
+	for _, col := range columns {
+		if col.IsUnique && !(soleColPK && col.IsPrimaryKey) {
+			colDefs = append(colDefs, fmt.Sprintf("UNIQUE (%s)", quoteIdent(col.Name)))
+		}
+	}
+
+	return fmt.Sprintf("CREATE TABLE %s (\n  %s\n)", qt, strings.Join(colDefs, ",\n  "))
+}
+
 // CreateTable creates a new table in the tenant's schema with RLS enabled.
 func CreateTable(ctx context.Context, pool *pgxpool.Pool, schemaName, tableName string, columns []ColumnDefinition) error {
 	pool, perr := tenantDDLPool(ctx, pool)
@@ -259,37 +344,7 @@ func CreateTable(ctx context.Context, pool *pgxpool.Pool, schemaName, tableName 
 
 	// Build CREATE TABLE SQL.
 	qt := qualifiedTable(schemaName, tableName)
-	var colDefs []string
-	var pks []string
-
-	for _, col := range columns {
-		parts := []string{quoteIdent(col.Name), strings.ToUpper(col.Type)}
-		if !col.Nullable {
-			parts = append(parts, "NOT NULL")
-		}
-		if col.DefaultValue != "" {
-			parts = append(parts, "DEFAULT "+col.DefaultValue)
-		}
-		colDefs = append(colDefs, strings.Join(parts, " "))
-		if col.IsPrimaryKey {
-			pks = append(pks, quoteIdent(col.Name))
-		}
-	}
-
-	if len(pks) > 0 {
-		colDefs = append(colDefs, fmt.Sprintf("PRIMARY KEY (%s)", strings.Join(pks, ", ")))
-	}
-
-	// Add UNIQUE constraints inline.
-	for _, col := range columns {
-		if col.IsUnique {
-			colDefs = append(colDefs, fmt.Sprintf("CONSTRAINT %s UNIQUE (%s)",
-				quoteIdent(fmt.Sprintf("uq_%s_%s", tableName, col.Name)),
-				quoteIdent(col.Name)))
-		}
-	}
-
-	createSQL := fmt.Sprintf("CREATE TABLE %s (\n  %s\n)", qt, strings.Join(colDefs, ",\n  "))
+	createSQL := buildCreateTableSQL(schemaName, tableName, columns)
 
 	return runDDL(ctx, pool, schemaName, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, createSQL); err != nil {
