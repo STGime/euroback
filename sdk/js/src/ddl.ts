@@ -15,7 +15,10 @@ export interface ColumnDefinition {
   type: string
   nullable?: boolean
   default_value?: string
+  /** Mark this column (or set of columns) as the table's PRIMARY KEY. */
   primary_key?: boolean
+  /** Add a single-column UNIQUE constraint on this column. */
+  unique?: boolean
 }
 
 /**
@@ -99,6 +102,7 @@ export class SchemaClient {
    * const { data, error } = await eb.db.schema.createTable('posts', {
    *   columns: [
    *     { name: 'id', type: 'uuid', primary_key: true, default_value: 'gen_random_uuid()' },
+   *     { name: 'slug', type: 'text', unique: true },
    *     { name: 'title', type: 'text' },
    *     { name: 'body', type: 'text', nullable: true },
    *     { name: 'user_id', type: 'uuid' }, // auto-detected as owner → owner_access preset

@@ -383,20 +383,24 @@ type columnDef struct {
 	Nullable   bool   `json:"nullable,omitempty"`
 	Default    string `json:"default_value,omitempty"`
 	PrimaryKey bool   `json:"primary_key,omitempty"`
+	Unique     bool   `json:"unique,omitempty"`
 }
 
-// parseColumnSpec parses a "name:type[:pk][:null][:default=<val>]" spec.
-// Examples: "id:uuid:pk", "title:text", "note:text:null", "created_at:timestamptz:default=now()".
+// parseColumnSpec parses a "name:type[:pk][:unique][:null][:default=<val>]" spec.
+// Examples: "id:uuid:pk", "slug:text:unique", "title:text", "note:text:null",
+// "created_at:timestamptz:default=now()".
 func parseColumnSpec(spec string) (columnDef, error) {
 	parts := strings.Split(spec, ":")
 	if len(parts) < 2 {
-		return columnDef{}, fmt.Errorf("column %q must be name:type[:pk][:null][:default=VAL]", spec)
+		return columnDef{}, fmt.Errorf("column %q must be name:type[:pk][:unique][:null][:default=VAL]", spec)
 	}
 	col := columnDef{Name: parts[0], Type: parts[1]}
 	for _, mod := range parts[2:] {
 		switch {
 		case mod == "pk" || mod == "primary_key":
 			col.PrimaryKey = true
+		case mod == "unique" || mod == "uniq":
+			col.Unique = true
 		case mod == "null" || mod == "nullable":
 			col.Nullable = true
 		case strings.HasPrefix(mod, "default="):
@@ -424,11 +428,12 @@ include a warning so you see that the table is unprotected.
 
 Columns are specified as name:type[:modifier...]. Modifiers:
   pk           — primary key
+  unique       — add a UNIQUE constraint on the column
   null         — allow NULL (default: NOT NULL)
   default=VAL  — default expression
 
 Example:
-  eurobase db create-table posts id:uuid:pk title:text body:text:null \
+  eurobase db create-table posts id:uuid:pk slug:text:unique title:text body:text:null \
     created_at:timestamptz:default=now()`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -137,6 +138,41 @@ type ColumnDefinition struct {
 	IsPrimaryKey bool                  `json:"is_primary_key"`
 	IsUnique     bool                  `json:"is_unique,omitempty"`
 	ForeignKey   *ForeignKeyDefinition `json:"foreign_key,omitempty"`
+}
+
+// UnmarshalJSON accepts the client-friendly aliases `primary_key` and
+// `unique` in addition to the canonical `is_primary_key` / `is_unique`.
+//
+// The SDK (sdk/js) and CLI historically sent `primary_key` (and never had
+// a unique flag at all), while the server and console used
+// `is_primary_key` / `is_unique`. Go's non-strict decoder silently dropped
+// the unrecognised fields, so SDK/CLI-created tables came out with NO
+// primary key or unique constraint — a duplicate "PK" insert then returned
+// 201 and stacked rows. Accepting both spellings fixes every already-
+// deployed SDK/CLI client the moment the gateway ships, with no client
+// upgrade required. When both an alias and its canonical field are present,
+// either being true wins (OR), so a client can set a flag under whichever
+// name it knows.
+func (c *ColumnDefinition) UnmarshalJSON(data []byte) error {
+	// alias prevents infinite recursion (it has no UnmarshalJSON method)
+	// while keeping every canonical json tag.
+	type alias ColumnDefinition
+	var raw struct {
+		alias
+		PrimaryKeyAlias *bool `json:"primary_key"`
+		UniqueAlias     *bool `json:"unique"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*c = ColumnDefinition(raw.alias)
+	if raw.PrimaryKeyAlias != nil {
+		c.IsPrimaryKey = c.IsPrimaryKey || *raw.PrimaryKeyAlias
+	}
+	if raw.UniqueAlias != nil {
+		c.IsUnique = c.IsUnique || *raw.UniqueAlias
+	}
+	return nil
 }
 
 // allowedTypes are PostgreSQL types that can be used in table creation.
