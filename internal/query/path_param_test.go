@@ -11,7 +11,13 @@ import (
 func TestPathParam_DecodesOnce(t *testing.T) {
 	r := chi.NewRouter()
 	r.Get("/v1/db/{table}/{id}", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(pathParam(r, "table") + "|" + pathParam(r, "id")))
+		table, okT := pathParam(r, "table")
+		id, okI := pathParam(r, "id")
+		if !okT || !okI {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(table + "|" + id))
 	})
 
 	cases := []struct {
@@ -43,6 +49,54 @@ func TestPathParam_DecodesOnce(t *testing.T) {
 		}
 		if got := rec.Body.String(); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.path, got, c.want)
+		}
+	}
+}
+
+func TestPathParam_RefusesNULAndInvalidUTF8(t *testing.T) {
+	r := chi.NewRouter()
+	r.Get("/v1/db/{table}/{id}", func(w http.ResponseWriter, r *http.Request) {
+		_, okT := pathParam(r, "table")
+		_, okI := pathParam(r, "id")
+		if !okT || !okI {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	for _, p := range []string{
+		"/v1/db/t/%00",     // NUL, no RawPath
+		"/v1/db/t/a%3A%00", // NUL, RawPath set
+		"/v1/db/t/%FF",     // invalid UTF-8, no RawPath
+		"/v1/db/t/%FF%3A",  // invalid UTF-8, RawPath set
+		"/v1/db/t%00/1",    // in the table name
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", p, rec.Code)
+		}
+	}
+}
+
+// The RPC route decodes its function name too; CallFunction still refuses
+// anything but letters, digits and `_` after decoding.
+func TestPathParam_RPCFunctionName(t *testing.T) {
+	r := chi.NewRouter()
+	r.Post("/v1/db/rpc/{function}", func(w http.ResponseWriter, r *http.Request) {
+		fn, ok := pathParam(r, "function")
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(fn))
+	})
+	for p, want := range map[string]string{
+		"/v1/db/rpc/claim_jobs":   "claim_jobs",
+		"/v1/db/rpc/claim%5Fjobs": "claim_jobs",
+	} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, p, nil))
+		if got := rec.Body.String(); rec.Code != http.StatusOK || got != want {
+			t.Errorf("%s: %d %q, want %q", p, rec.Code, got, want)
 		}
 	}
 }
