@@ -7,6 +7,7 @@
 	import { get } from 'svelte/store';
 	import { defaultProjectOwner } from '$lib/session';
 	import { teamOffer, TEAM_PRICE_LABEL, type TeamOffer } from '$lib/teamOffer.js';
+	import { PRO_PLUS_PRICE_LABEL, planLabel } from '$lib/plans';
 
 	// Modal state
 	let showNewModal = $state(false);
@@ -23,8 +24,13 @@
 	// none): see $lib/teamOffer. Never an option the account can't use.
 	let teamChoice = $state<TeamOffer>('none');
 	let showTeam = $derived(teamChoice === 'beta' || teamChoice === 'paid');
+	// Pro+ is offered only while it can be bought (billing config
+	// pro_plus_checkout, PRO_PLUS_CHECKOUT_ENABLED on the gateway).
+	let showProPlus = $state(false);
 	// Plans bought through Mollie before the project exists.
-	let isPaidPlan = $derived(newPlan === 'pro' || (newPlan === 'team' && teamChoice === 'paid'));
+	let isPaidPlan = $derived(newPlan === 'pro' || newPlan === 'pro_plus' || (newPlan === 'team' && teamChoice === 'paid'));
+	// More than three plan tiles: a 2×2 grid instead of one row.
+	let planGrid = $derived(2 + Number(showProPlus) + Number(showTeam) + Number(hasLegalTeamBeta) > 3);
 	// Owner picker: orgs the caller ADMINS (member-role orgs don't
 	// show up here — a plain member's project stays personal by
 	// default, matching the server-side auto-attach rule). Loaded on
@@ -222,6 +228,7 @@
 			hasLegalTeamBeta = !!profile.legal_team_beta_access;
 		}
 		teamChoice = teamOffer(profile, billingCfg);
+		showProPlus = !!(billingCfg?.enabled && billingCfg.pro_plus_checkout);
 		if (orgsRes?.orgs) {
 			// Admin orgs only — matches the server-side auto-attach
 			// rule (a plain member's project stays personal). Sorted
@@ -252,6 +259,8 @@
 		const wantNew = $page.url.searchParams.get('new');
 		if (wantNew === 'team' && showTeam) {
 			openModal('team');
+		} else if (wantNew === 'pro_plus' && showProPlus) {
+			openModal('pro_plus');
 		} else if (wantNew === 'legal_team' && hasLegalTeamBeta) {
 			openModal('legal_team');
 		}
@@ -263,6 +272,7 @@
 		// otherwise fall back to Free to avoid a silent 403 on submit.
 		const allowedPreselect =
 			preselectPlan === 'team' ? showTeam :
+			preselectPlan === 'pro_plus' ? showProPlus :
 			preselectPlan === 'legal_team' ? hasLegalTeamBeta :
 			preselectPlan !== undefined;
 		newPlan = preselectPlan && allowedPreselect ? preselectPlan : 'free';
@@ -335,7 +345,7 @@
 					name: intent.name,
 					slug: intent.slug,
 					region: intent.region,
-					plan_code: newPlan === 'team' ? 'team' : 'pro',
+					plan_code: newPlan === 'team' ? 'team' : newPlan === 'pro_plus' ? 'pro_plus' : 'pro',
 				};
 				if (pickerRendered) {
 					checkoutReq.org_id = pickedOrgID as string | null;
@@ -396,6 +406,8 @@
 					return 'Paid plans are temporarily unavailable. Create a Free project or contact support.';
 				case 'team_checkout_unavailable':
 					return 'Team projects can\'t be bought right now. Please try again later or write to contact@eurobase.app.';
+				case 'pro_plus_checkout_unavailable':
+					return 'Pro+ projects can\'t be bought right now. Please try again later or write to contact@eurobase.app.';
 				case 'team_beta_ended':
 					return 'Your Team evaluation has ended. Write to contact@eurobase.app to continue with Team.';
 				case 'billing_profile_required':
@@ -431,6 +443,7 @@
 			case 'free':
 				return 'bg-gray-50 text-gray-600 ring-gray-500/10';
 			case 'pro':
+			case 'pro_plus':
 				return 'bg-eurobase-50 text-eurobase-700 ring-eurobase-600/20';
 			case 'enterprise':
 				return 'bg-purple-50 text-purple-700 ring-purple-600/20';
@@ -599,7 +612,7 @@
 							class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset {planColor(project.plan)}"
 							title={project.plan === 'free' ? 'Free tier is non-commercial only — upgrade to Pro for commercial use' : undefined}
 						>
-							{project.plan}
+							{planLabel(project.plan).toLowerCase()}
 						</span>
 						{#if project.plan === 'free'}
 							<span class="text-[11px] text-amber-700" title="Free tier is non-commercial only">
@@ -732,10 +745,10 @@
 				<fieldset>
 					<legend class="block text-sm font-medium text-gray-700">Plan for this project</legend>
 					<p class="text-xs text-gray-400 mt-0.5">Each project is billed independently</p>
-					<!-- 2×2 grid whenever both beta gates are on; flex row
+					<!-- 2×2 grid with more than three tiles; flex row
 					     otherwise (up to 3 tiles fit comfortably). -->
-					<div class="mt-2 {showTeam && hasLegalTeamBeta ? 'grid grid-cols-2 gap-3' : 'flex gap-3'}">
-						<label class="{showTeam && hasLegalTeamBeta ? '' : 'flex-1'} cursor-pointer">
+					<div class="mt-2 {planGrid ? 'grid grid-cols-2 gap-3' : 'flex gap-3'}">
+						<label class="{planGrid ? '' : 'flex-1'} cursor-pointer">
 							<input type="radio" name="plan" value="free" bind:group={newPlan} class="peer sr-only" />
 							<div class="rounded-lg border-2 p-3 text-center transition-colors peer-checked:border-eurobase-600 peer-checked:bg-eurobase-50 border-gray-200 hover:border-gray-300">
 								<p class="text-sm font-semibold text-gray-900">Free</p>
@@ -743,7 +756,7 @@
 								<p class="mt-1 text-[10px] text-gray-500 leading-tight">Personal, learning &amp; development. Non-commercial only.</p>
 							</div>
 						</label>
-						<label class="{showTeam && hasLegalTeamBeta ? '' : 'flex-1'} cursor-pointer">
+						<label class="{planGrid ? '' : 'flex-1'} cursor-pointer">
 							<input type="radio" name="plan" value="pro" bind:group={newPlan} class="peer sr-only" />
 							<div class="rounded-lg border-2 p-3 text-center transition-colors peer-checked:border-eurobase-600 peer-checked:bg-eurobase-50 border-gray-200 hover:border-gray-300">
 								<p class="text-sm font-semibold text-gray-900">Pro</p>
@@ -751,11 +764,23 @@
 								<p class="mt-1 text-[10px] text-gray-500 leading-tight">Commercial use &mdash; production apps, agencies, internal tools.</p>
 							</div>
 						</label>
+						{#if showProPlus}
+							<!-- Pro+: Pro with a database of its own. Only while
+							     it can be bought (pro_plus_checkout). -->
+							<label class="{planGrid ? '' : 'flex-1'} cursor-pointer">
+								<input type="radio" name="plan" value="pro_plus" bind:group={newPlan} class="peer sr-only" />
+								<div class="rounded-lg border-2 p-3 text-center transition-colors peer-checked:border-eurobase-600 peer-checked:bg-eurobase-50 border-gray-200 hover:border-gray-300">
+									<p class="text-sm font-semibold text-gray-900">Pro+</p>
+									<p class="text-xs text-eurobase-600 font-medium">{PRO_PLUS_PRICE_LABEL}</p>
+									<p class="mt-1 text-[10px] text-gray-500 leading-tight">Pro with its own dedicated Postgres database.</p>
+								</div>
+							</label>
+						{/if}
 						{#if showTeam}
 							<!-- Team: a free beta project, or a paid one once the
 							     account's beta is over and Team can be bought
 							     (teamOffer). Not shown when neither applies. -->
-							<label class="{showTeam && hasLegalTeamBeta ? '' : 'flex-1'} cursor-pointer">
+							<label class="{planGrid ? '' : 'flex-1'} cursor-pointer">
 								<input type="radio" name="plan" value="team" bind:group={newPlan} class="peer sr-only" />
 								<div class="rounded-lg border-2 p-3 text-center transition-colors peer-checked:border-emerald-600 peer-checked:bg-emerald-50 border-emerald-200 hover:border-emerald-300">
 									<p class="text-sm font-semibold text-gray-900">Team</p>
@@ -767,7 +792,7 @@
 							<!-- Legal-Team closed-beta option. Same shape as
 							     Team; amber styling matches the /pricing +
 							     /legal + onboarding surfaces. -->
-							<label class="{showTeam && hasLegalTeamBeta ? '' : 'flex-1'} cursor-pointer">
+							<label class="{planGrid ? '' : 'flex-1'} cursor-pointer">
 								<input type="radio" name="plan" value="legal_team" bind:group={newPlan} class="peer sr-only" />
 								<div class="rounded-lg border-2 p-3 text-center transition-colors peer-checked:border-amber-600 peer-checked:bg-amber-50 border-amber-200 hover:border-amber-300">
 									<p class="text-sm font-semibold text-gray-900">Legal Team</p>
@@ -776,10 +801,14 @@
 							</label>
 						{/if}
 					</div>
-					{#if newPlan === 'team' || newPlan === 'legal_team'}
+					{#if newPlan === 'team' || newPlan === 'legal_team' || newPlan === 'pro_plus'}
 						<p class="mt-2 text-xs text-gray-500">
 							Provisions a dedicated Postgres instance in fr-par (Scaleway).
 							Takes 2–5 min after project creation to reach <code class="rounded bg-gray-100 px-1 py-0.5 text-[11px]">active</code>.
+							{#if newPlan === 'pro_plus'}
+								Billed monthly ({PRO_PLUS_PRICE_LABEL}, card or PayPal); the project is created once the first payment is confirmed.
+								An existing Pro project can't be moved to Pro+: create a new one and move your data.
+							{/if}
 							{#if newPlan === 'team' && teamChoice === 'paid'}
 								Billed monthly ({TEAM_PRICE_LABEL}, card or PayPal); the project is created once the first payment is confirmed.
 							{/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { planLabel } from '$lib/plans';
 	import { INTERNAL_TABLES } from '$lib/utils';
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
@@ -137,7 +138,7 @@ const { data } = await eb.db.from('todos').select('*')`,
 			</div>
 			<div>
 				<div class="text-xs font-medium uppercase tracking-wider text-gray-400 mb-1">Plan</div>
-				<div class="text-sm text-gray-600 capitalize">{project.plan}</div>
+				<div class="text-sm text-gray-600">{planLabel(project.plan)}</div>
 				{#if project.plan === 'free'}
 					<div class="mt-1 text-[11px] text-amber-700">
 						Not for commercial use —
@@ -284,7 +285,7 @@ const { data } = await eb.db.from('todos').select('*')`,
 
 				<div class="rounded-lg border border-gray-200 bg-white p-4">
 					<p class="text-xs font-medium text-gray-500">Plan</p>
-					<p class="mt-1 text-sm font-semibold text-gray-900 capitalize">{usage.limits.plan}</p>
+					<p class="mt-1 text-sm font-semibold text-gray-900">{planLabel(usage.limits.plan)}</p>
 					<p class="mt-1 text-xs text-gray-400">{usage.limits.rate_limit_rps} req/s &middot; {usage.limits.ws_connections} WS</p>
 					{#if usage.limits.plan === 'free'}
 						<p class="mt-2 text-[11px] text-amber-700">

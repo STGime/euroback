@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { isDedicatedPlan } from '$lib/plans';
+	import { isDedicatedPlan, planLabel } from '$lib/plans';
 	import { goto } from '$app/navigation';
 	import { getContext, onMount } from 'svelte';
 	import { api, APIError, type Project, type APIKey, type ProjectMember, type ProjectInvitation, type PendingTransfer } from '$lib/api.js';
@@ -299,7 +299,7 @@
 				</div>
 				<div>
 					<label class="block text-sm font-medium text-gray-500">Plan</label>
-					<p class="mt-1 text-sm text-gray-900 capitalize">{projectCtx.project.plan}</p>
+					<p class="mt-1 text-sm text-gray-900">{planLabel(projectCtx.project.plan)}</p>
 					{#if projectCtx.project.plan === 'free'}
 						<p class="mt-1 text-[11px] text-amber-700">
 							Not for commercial use —

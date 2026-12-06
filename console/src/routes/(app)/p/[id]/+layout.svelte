@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { isDedicatedPlan } from '$lib/plans';
+	import { isDedicatedPlan, isCheckoutPlan } from '$lib/plans';
 	import { goto } from '$app/navigation';
 	import { api, APIError, type ConnectionState, type Project } from '$lib/api.js';
 	import { onDestroy, setContext } from 'svelte';
@@ -455,7 +455,7 @@
 			<p class="mt-0.5 text-xs">
 				It will be deleted on <strong>{day(project.data_delete_after)}</strong> with its database, storage, functions and users.
 				Copy your data from <a href="/p/{projectId}/database/connection" class="underline">Database → Connection</a>,
-				{#if project.plan === 'team'}or <a href="/p/{projectId}/billing" class="underline">subscribe again</a> to keep it.{:else}or write to <a href="mailto:contact@eurobase.app" class="underline">contact@eurobase.app</a> to keep it.{/if}
+				{#if isCheckoutPlan(project.plan)}or <a href="/p/{projectId}/billing" class="underline">subscribe again</a> to keep it.{:else}or write to <a href="mailto:contact@eurobase.app" class="underline">contact@eurobase.app</a> to keep it.{/if}
 			</p>
 		</div>
 	{:else if project.beta_expired_at}

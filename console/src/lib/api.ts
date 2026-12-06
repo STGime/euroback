@@ -1127,7 +1127,7 @@ export class EurobaseAPI {
 	 */
 	async startBillingCheckout(
 		projectId: string,
-		planCode: 'pro' | 'team' = 'pro'
+		planCode: 'pro' | 'pro_plus' | 'team' = 'pro'
 	): Promise<{ subscription_id: string; checkout_url: string; starts_at?: string }> {
 		return this.fetch('/platform/billing/checkout', {
 			method: 'POST',
@@ -1162,8 +1162,9 @@ export class EurobaseAPI {
 			name: string;
 			slug: string;
 			region: string;
-			/** 'team' only while billing config reports team_checkout. */
-			plan_code: 'pro' | 'team';
+			/** 'team' / 'pro_plus' only while billing config reports
+			 *  team_checkout / pro_plus_checkout. */
+			plan_code: 'pro' | 'pro_plus' | 'team';
 			/**
 			 * Owner picker choice (#610). Three-state:
 			 *   - omitted → server auto-attaches to caller's admin org if any

@@ -7,6 +7,7 @@
 	import { get } from 'svelte/store';
 	import { defaultProjectOwner } from '$lib/session';
 	import { teamOffer, TEAM_PRICE_LABEL, type TeamOffer } from '$lib/teamOffer.js';
+	import { PRO_PLUS_PRICE_LABEL } from '$lib/plans';
 
 	// State
 	let projectName = $state('');
@@ -36,7 +37,7 @@
 	// a request-access button, or none.
 	let teamChoice = $state<TeamOffer>('request');
 	// Plans bought through Mollie before the project exists.
-	let isPaidPlan = $derived(plan === 'pro' || (plan === 'team' && teamChoice === 'paid'));
+	let isPaidPlan = $derived(plan === 'pro' || plan === 'pro_plus' || (plan === 'team' && teamChoice === 'paid'));
 
 	// Owner picker: orgs the caller ADMINS. Only admin-role orgs
 	// appear because the server-side auto-attach rule keeps a plain
@@ -184,7 +185,7 @@
 				// success step, since we can't retrieve the
 				// server-generated keys. See isResumedPro doc
 				// comment.
-				isResumedPro = project.plan === 'pro' || project.plan === 'team';
+				isResumedPro = project.plan === 'pro' || project.plan === 'pro_plus' || project.plan === 'team';
 				step = 'auth';
 				// Tidy the URL — ?resume is a one-shot handoff, no
 				// value in leaving it in the address bar after the
@@ -204,6 +205,9 @@
 
 	let freePlan = $derived(planData.find(p => p.plan === 'free'));
 	let proPlan = $derived(planData.find(p => p.plan === 'pro'));
+	// Listed by GET /platform/config/plans only while Pro+ can be bought
+	// (PRO_PLUS_CHECKOUT_ENABLED), so its card shows exactly then.
+	let proPlusPlan = $derived(planData.find(p => p.plan === 'pro_plus'));
 	let teamPlan = $derived(planData.find(p => p.plan === 'team'));
 	let legalTeamPlan = $derived(planData.find(p => p.plan === 'legal_team'));
 
@@ -212,7 +216,7 @@
 	// on the card instead of a working radio), so it's counted
 	// unconditionally.
 	let planGridClass = $derived(
-		hasLegalTeamBeta
+		hasLegalTeamBeta || proPlusPlan
 			? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-2'
 			: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
 	);
@@ -321,7 +325,7 @@
 			name: intent.name,
 			slug: intent.slug,
 			region: intent.region,
-			plan_code: intent.plan === 'team' ? 'team' : 'pro',
+			plan_code: intent.plan === 'team' ? 'team' : intent.plan === 'pro_plus' ? 'pro_plus' : 'pro',
 		};
 		// Include org_id only when the picker rendered at intent-create
 		// time. Sending null unconditionally would silently convert an
@@ -444,6 +448,8 @@
 					return 'Another checkout is already in progress for your account. Complete it or wait a few minutes and try again.';
 				case 'billing_disabled':
 					return 'Paid plans are temporarily unavailable. Create a Free project or contact support.';
+				case 'pro_plus_checkout_unavailable':
+					return 'Pro+ projects can\'t be bought right now. Please try again later or write to contact@eurobase.app.';
 				case 'team_checkout_unavailable':
 					return 'Team projects can\'t be bought right now. Please try again later or write to contact@eurobase.app.';
 				case 'team_beta_ended':
@@ -714,6 +720,38 @@ EUROBASE_SECRET_KEY=${secretKey}`);
 								</ul>
 							</div>
 						</label>
+						{#if proPlusPlan}
+							<!-- Pro+: Pro with a database of its own, bought through
+							     checkout. Shown only while the plan list includes it. -->
+							<label class="cursor-pointer">
+								<input type="radio" name="onb-plan" value="pro_plus" bind:group={plan} class="peer sr-only" />
+								<div class="rounded-xl border-2 p-4 transition-all peer-checked:border-eurobase-600 peer-checked:bg-eurobase-50/50 peer-checked:shadow-sm border-gray-200 hover:border-gray-300">
+									<div class="flex items-center justify-between">
+										<p class="text-sm font-semibold text-gray-900">Pro+</p>
+										<span class="text-sm font-semibold text-eurobase-700">{PRO_PLUS_PRICE_LABEL} per project</span>
+									</div>
+									<p class="mt-1.5 text-xs text-gray-500">Pro with its own dedicated Postgres database.</p>
+									<ul class="mt-2.5 space-y-1 text-xs text-gray-500">
+									<li class="flex items-center gap-1.5">
+										<svg class="h-3.5 w-3.5 text-eurobase-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
+										Dedicated Postgres, direct connection URL, daily backups
+									</li>
+									<li class="flex items-center gap-1.5">
+										<svg class="h-3.5 w-3.5 text-eurobase-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
+										{formatLimit(proPlusPlan.db_size_mb)} database, {formatLimit(proPlusPlan.storage_mb)} file storage
+									</li>
+									<li class="flex items-center gap-1.5">
+										<svg class="h-3.5 w-3.5 text-eurobase-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
+										{(proPlusPlan.mau_limit / 1000).toFixed(0)}k auth users
+									</li>
+									<li class="flex items-center gap-1.5">
+										<svg class="h-3.5 w-3.5 text-eurobase-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
+										Everything in Pro
+									</li>
+									</ul>
+								</div>
+							</label>
+						{/if}
 						<!--
 							Team card — always visible so non-beta users can
 							see what they'd get and click through to request
