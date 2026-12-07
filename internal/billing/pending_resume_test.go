@@ -80,7 +80,7 @@ func (fx *pendingResumeFixture) setPayment(status string, extra map[string]any) 
 		"metadata": map[string]any{"pending_project_id": fx.pendingID, "plan_code": "pro_plus", "owner_id": fx.owner},
 	}
 	if status == "paid" {
-		p["paidAt"] = time.Now().UTC()
+		p["paidAt"] = time.Now().UTC().Add(-30 * time.Minute)
 	}
 	for k, v := range extra {
 		p[k] = v
@@ -176,16 +176,20 @@ func TestResumePendingActivation_PaymentStates(t *testing.T) {
 		keepPending bool
 		alert       string
 	}{
-		"open":         {status: "open", keepPending: true},
-		"expired":      {status: "expired"},
-		"refunded":     {status: "paid", extra: map[string]any{"amountRefunded": map[string]any{"value": "@", "currency": "EUR"}}, alert: "Unfinished checkout dropped"},
-		"charged back": {status: "paid", extra: map[string]any{"amountChargedBack": map[string]any{"value": "@", "currency": "EUR"}}, alert: "Unfinished checkout dropped"},
+		"open":                    {status: "open", keepPending: true},
+		"paid moments ago":        {status: "paid", extra: map[string]any{"paidAt": time.Now().UTC()}, keepPending: true},
+		"refund not paid out yet": {status: "paid", extra: map[string]any{"amountRemaining": map[string]any{"value": "0.00", "currency": "EUR"}}, alert: "Unfinished checkout dropped"},
+		"expired":                 {status: "expired"},
+		"refunded":                {status: "paid", extra: map[string]any{"amountRefunded": map[string]any{"value": "@", "currency": "EUR"}}, alert: "Unfinished checkout dropped"},
+		"charged back":            {status: "paid", extra: map[string]any{"amountChargedBack": map[string]any{"value": "@", "currency": "EUR"}}, alert: "Unfinished checkout dropped"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			fx := newPendingResumeFixture(t)
-			for _, v := range tc.extra {
-				v.(map[string]any)["value"] = fx.amount
+			for k, v := range tc.extra {
+				if m, ok := v.(map[string]any); ok && k != "amountRemaining" {
+					m["value"] = fx.amount
+				}
 			}
 			fx.setPayment(tc.status, tc.extra)
 			if err := fx.svc.ResumePendingActivation(ctx, fx.pendingID, fx.paymentID); err != nil {
@@ -248,5 +252,47 @@ func TestPendingSweep_ResumesStaleRows(t *testing.T) {
 	sweeper.RunSweep(ctx)
 	if len(resumed) != 1 || resumed[0] != fx.paymentID {
 		t.Errorf("resumed = %v, want [%s]", resumed, fx.paymentID)
+	}
+}
+
+// A refund on resume after an earlier attempt already created the project
+// (here: the price changed meanwhile) tells ops the project is left over.
+func TestNewProjectActivation_RefundLeavingProjectAlerts(t *testing.T) {
+	fx := newPendingResumeFixture(t)
+	ctx := context.Background()
+	projectID, err := fx.creator.CreateProjectForBilling(ctx, fx.owner, "", "Resume Co", fx.slug, "fr-par", "pro_plus", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.amount = "1.00"
+	fx.setPayment("paid", nil)
+	if err := fx.svc.ResumePendingActivation(ctx, fx.pendingID, fx.paymentID); err == nil {
+		t.Fatal("resume for a changed price: no error")
+	}
+	if len(fx.fake.refunded) != 1 || fx.pendingExists(t) {
+		t.Fatalf("refunds = %v, pending kept = %v; want one refund, row dropped", fx.fake.refunded, fx.pendingExists(t))
+	}
+	if len(*fx.alerts) != 1 || (*fx.alerts)[0] != "Refunded checkout left a project" {
+		t.Errorf("alerts = %v (project %s)", *fx.alerts, projectID)
+	}
+}
+
+// Rows older than a week are left to ops (logged), not resumed.
+func TestPendingSweep_SkipsOldRows(t *testing.T) {
+	fx := newPendingResumeFixture(t)
+	ctx := context.Background()
+	if _, err := fx.pool.Exec(ctx,
+		`UPDATE public.pending_projects SET created_at = now() - interval '8 days' WHERE id = $1`, fx.pendingID); err != nil {
+		t.Fatal(err)
+	}
+	var resumed int
+	NewPendingSweeper(fx.pool).WithResume(func(_ context.Context, pendingID, _ string) error {
+		if pendingID == fx.pendingID {
+			resumed++
+		}
+		return nil
+	}).RunSweep(ctx)
+	if resumed != 0 {
+		t.Errorf("an 8-day-old row was resumed")
 	}
 }

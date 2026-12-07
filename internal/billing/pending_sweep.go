@@ -38,6 +38,11 @@ type PendingSweeper struct {
 // pendingResumeMinAge leaves a fresh payment to Mollie's webhook.
 const pendingResumeMinAge = 15 * time.Minute
 
+// pendingResumeMaxAge: older rows are left to ops (branch 3 logs them);
+// one may have been settled by hand, and resuming it could create a
+// second project and subscription.
+const pendingResumeMaxAge = 7 * 24 * time.Hour
+
 // WithResume lets the sweep finish checkouts the webhook didn't
 // (Service.ResumePendingActivation).
 func (s *PendingSweeper) WithResume(resume func(ctx context.Context, pendingID, paymentID string) error) *PendingSweeper {
@@ -72,13 +77,13 @@ func (s *PendingSweeper) StartLoop(ctx context.Context) {
 }
 
 // RunSweep is the tick body. Exposed for manual invocation from an
-// ops runbook. Two branches:
+// ops runbook. Three branches:
 //
 //  1. Unresolved (no Mollie payment ID) past expires_at → DELETE.
 //     User clicked Create but Mollie was never called, or errored.
-//  2. Resolved (has Mollie payment ID) past expires_at → LOG.
-//     Mollie took a payment we haven't processed. Should not
-//     happen; surfaces webhook delivery issues.
+//  2. With a payment, 15 minutes to 7 days old → resume (WithResume):
+//     finish the checkout the webhook didn't.
+//  3. With a payment, past expires_at → LOG for ops.
 func (s *PendingSweeper) RunSweep(ctx context.Context) {
 	// Branch 1: hard-delete unresolved intents.
 	tag, err := s.pool.Exec(ctx,
@@ -142,9 +147,10 @@ func (s *PendingSweeper) resumeStale(ctx context.Context) {
 		   FROM public.pending_projects
 		  WHERE mollie_payment_id IS NOT NULL
 		    AND created_at < now() - make_interval(secs => $1)
+		    AND created_at > now() - make_interval(secs => $2)
 		  ORDER BY created_at
 		  LIMIT 50`,
-		pendingResumeMinAge.Seconds(),
+		pendingResumeMinAge.Seconds(), pendingResumeMaxAge.Seconds(),
 	)
 	if err != nil {
 		slog.Error("billing.pending_sweep.list_resumable_failed", "error", err)

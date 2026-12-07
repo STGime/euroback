@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/eurobase/euroback/internal/billing/mollie"
 )
@@ -48,7 +49,11 @@ func (s *Service) ResumePendingActivation(ctx context.Context, pendingID, paymen
 	if payment.SequenceType != mollie.SequenceTypeFirst {
 		return nil
 	}
-	if alreadyRefunded(payment) || payment.AmountChargedBack != nil {
+	// Paid moments ago: the webhook is on its way.
+	if payment.PaidAt != nil && time.Since(*payment.PaidAt) < pendingResumeMinAge {
+		return nil
+	}
+	if refundStarted(payment) || payment.AmountChargedBack != nil {
 		slog.Warn("billing.pending_resume.payment_reversed_not_activating",
 			"pending_project_id", pendingID, "mollie_payment_id", paymentID)
 		s.dropPendingProject(ctx, pendingID)

@@ -94,6 +94,7 @@ func TestListMissingDBCandidates(t *testing.T) {
 		ctx := context.Background()
 		_, _ = pool.Exec(ctx, `DELETE FROM public.river_job WHERE kind = 'provision_team_database' AND args->>'project_id' = ANY($1)`, ids)
 		_, _ = pool.Exec(ctx, `DELETE FROM public.project_databases WHERE project_id::text = ANY($1)`, ids)
+		_, _ = pool.Exec(ctx, `DELETE FROM public.subscriptions WHERE project_id::text = ANY($1)`, ids)
 		_, _ = pool.Exec(ctx, `DELETE FROM public.projects WHERE id::text = ANY($1)`, ids)
 		_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE id = $1`, owner)
 	})
@@ -111,11 +112,26 @@ func TestListMissingDBCandidates(t *testing.T) {
 		ids = append(ids, id)
 		return id
 	}
+	paid := func(id string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO public.subscriptions (project_id, plan, price_cents, status) VALUES ($1, 'pro_plus', 4900, 'active')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	missing := project("missing", "pro_plus", "active", time.Hour)
-	project("young", "pro_plus", "active", time.Minute)
+	paid(missing)
+	beta := project("beta", "team", "active", time.Hour)
+	if _, err := pool.Exec(ctx, `UPDATE projects SET beta_ends_at = now() + interval '14 days' WHERE id = $1`, beta); err != nil {
+		t.Fatal(err)
+	}
+	project("unpaid", "pro_plus", "active", time.Hour) // e.g. left by a refunded checkout
+	paid(project("young", "pro_plus", "active", time.Minute))
+	paid(project("old", "pro_plus", "active", 2*24*time.Hour)) // its jobs may be pruned
 	project("free", "free", "active", time.Hour)
-	project("suspended", "team", "suspended", time.Hour)
-	withRow := project("withrow", "team", "active", time.Hour)
+	paid(project("suspended", "pro_plus", "suspended", time.Hour))
+	withRow := project("withrow", "pro_plus", "active", time.Hour)
+	paid(withRow)
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO public.project_databases
 		    (project_id, provider, provider_instance_id, host, port, database_name, username,
@@ -127,7 +143,7 @@ func TestListMissingDBCandidates(t *testing.T) {
 
 	ours := func() []missingDBCandidate {
 		t.Helper()
-		all, err := listMissingDBCandidates(ctx, pool, missingDBMinAge)
+		all, err := listMissingDBCandidates(ctx, pool, missingDBMinAge, missingDBMaxAge)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,9 +158,10 @@ func TestListMissingDBCandidates(t *testing.T) {
 		return out
 	}
 	got := ours()
-	if len(got) != 1 || got[0].ProjectID != missing || got[0].Plan != "pro_plus" {
-		t.Fatalf("candidates = %+v, want only %s", got, missing)
+	if len(got) != 2 || got[0].ProjectID != missing || got[0].Plan != "pro_plus" || got[1].ProjectID != beta {
+		t.Fatalf("candidates = %+v, want %s (paid) and %s (beta)", got, missing, beta)
 	}
+	got = got[:1]
 
 	res, err := rc.Insert(ctx, provisionArgsFor(got[0]), nil)
 	if err != nil {
@@ -157,7 +174,7 @@ func TestListMissingDBCandidates(t *testing.T) {
 	if res2, err := rc.Insert(ctx, provisionArgsFor(got[0]), nil); err != nil || !res2.UniqueSkippedAsDuplicate {
 		t.Errorf("second insert: skipped=%v err=%v, want a skipped duplicate", res2 != nil && res2.UniqueSkippedAsDuplicate, err)
 	}
-	if got := ours(); len(got) != 0 {
-		t.Errorf("candidates after queueing = %+v, want none", got)
+	if got := ours(); len(got) != 1 || got[0].ProjectID != beta {
+		t.Errorf("candidates after queueing = %+v, want only the beta project", got)
 	}
 }

@@ -7,8 +7,9 @@ package workers
 // when queueing fails. Such a project (paid for, when it came through the
 // new-project checkout) would stay without a database and nobody would
 // hear about it. This hourly sweep queues the job again for an active
-// project on a plan with its own database that has never had a
-// project_databases row and no provisioning job, and alerts ops.
+// project on a plan with its own database that is paid for (or comped, or
+// a beta project), was created 15 minutes to 20 hours ago, and has never
+// had a project_databases row or a provisioning job; and alerts ops.
 //
 // It only covers "the job was never queued": a project with any
 // project_databases row (live, failed or torn down) or any provisioning
@@ -36,6 +37,12 @@ const (
 	// missingDBMinAge leaves a just-created project to CreateProject's own
 	// enqueue (and its job to start).
 	missingDBMinAge = 15 * time.Minute
+	// missingDBMaxAge keeps the sweep to projects whose every provisioning
+	// job is still in river_job: River keeps completed and cancelled jobs
+	// 24 h and discarded ones 7 days (v0.31 defaults; the worker doesn't
+	// change them). Older, a job that failed for good may have been pruned
+	// and the sweep would queue it again every day.
+	missingDBMaxAge = 20 * time.Hour
 )
 
 // missingDBCandidatesSQL lists active projects on a plan with their own
@@ -46,6 +53,14 @@ SELECT p.id::text, p.slug, p.plan
  WHERE p.status = 'active'
    AND p.plan IN ` + plans.DedicatedPlansSQL + `
    AND p.created_at < now() - make_interval(secs => $1)
+   AND p.created_at > now() - make_interval(secs => $2)
+   -- paid for (the webhook records the subscription right after creating
+   -- the project), comped, or a free beta project
+   AND (EXISTS (SELECT 1 FROM public.subscriptions s
+                 WHERE s.project_id = p.id
+                   AND s.status IN ('incomplete', 'active', 'past_due', 'scheduled', 'beta_grant'))
+        OR p.comped_until > now()
+        OR p.beta_ends_at IS NOT NULL)
    AND NOT EXISTS (SELECT 1 FROM public.project_databases d WHERE d.project_id = p.id)
    AND NOT EXISTS (SELECT 1 FROM public.river_job j
                     WHERE j.kind = 'provision_team_database'
@@ -64,7 +79,7 @@ func StartMissingDatabaseSweeper(ctx context.Context, pool *pgxpool.Pool, riverC
 		return
 	}
 	list := func(ctx context.Context) ([]missingDBCandidate, error) {
-		return listMissingDBCandidates(ctx, pool, missingDBMinAge)
+		return listMissingDBCandidates(ctx, pool, missingDBMinAge, missingDBMaxAge)
 	}
 	enqueue := func(ctx context.Context, c missingDBCandidate) (bool, error) {
 		res, err := riverClient.Insert(ctx, provisionArgsFor(c), nil)
@@ -88,8 +103,8 @@ func StartMissingDatabaseSweeper(ctx context.Context, pool *pgxpool.Pool, riverC
 	slog.Info("missing dedicated database sweeper started", "interval", missingDBSweepInterval)
 }
 
-func listMissingDBCandidates(ctx context.Context, pool *pgxpool.Pool, minAge time.Duration) ([]missingDBCandidate, error) {
-	rows, err := pool.Query(ctx, missingDBCandidatesSQL, minAge.Seconds())
+func listMissingDBCandidates(ctx context.Context, pool *pgxpool.Pool, minAge, maxAge time.Duration) ([]missingDBCandidate, error) {
+	rows, err := pool.Query(ctx, missingDBCandidatesSQL, minAge.Seconds(), maxAge.Seconds())
 	if err != nil {
 		return nil, err
 	}
