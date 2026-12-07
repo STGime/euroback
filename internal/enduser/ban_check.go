@@ -17,8 +17,9 @@ import (
 // active. Access tokens are short-lived now (generateAccessToken), but a
 // token issued before a suspend — or one issued before this change, up to 7
 // days old — would otherwise keep working until it expires. IsBanned closes
-// that: the middleware rechecks banned_at (and user existence) per
-// authenticated request, so a suspend takes effect within banCacheTTL.
+// that: the middleware rechecks banned_at per authenticated request, so a
+// suspend takes effect within banCacheTTL. (A deleted user is left to the
+// existing downstream rejection, so this stays a suspension check only.)
 const (
 	// banCacheTTL bounds how stale a not-banned answer can be, i.e. the
 	// longest a just-suspended user's token keeps working on the data
@@ -68,10 +69,13 @@ func (c *ttlCache) set(key string, val bool) {
 	c.values[key] = ttlEntry{val: val, exp: time.Now().Add(c.ttl)}
 }
 
-// IsBanned reports whether userID is suspended (or no longer exists) in
+// IsBanned reports whether userID is suspended (banned_at set) in
 // schemaName, with a short cache. Satisfies auth.BanChecker so
-// EndUserMiddleware can gate the data plane. A missing user counts as
-// banned so a deleted user's still-valid token is refused too.
+// EndUserMiddleware can gate the data plane. A *deleted* user is not this
+// check's job — it reports not-banned and lets the downstream handler /
+// RLS / FK reject the request as it already does (e.g. storage claimKey →
+// 401 "end user no longer exists"); only an existing-but-suspended user is
+// blocked here (403).
 func (s *AuthService) IsBanned(ctx context.Context, schemaName, userID string) (bool, error) {
 	// Only check when we can target the project's real database. A
 	// dedicated (Team) project's users table lives only on its instance, so
@@ -102,8 +106,11 @@ func (s *AuthService) IsBanned(ctx context.Context, schemaName, userID string) (
 		return tx.QueryRow(ctx, q, userID).Scan(&banned)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		s.banCache.set(key, true) // unknown/deleted user → reject
-		return true, nil
+		// Deleted user: not "suspended". Leave it to the existing
+		// downstream handling (claimKey/RLS/FK → 401), which the data
+		// plane and its tests already rely on.
+		s.banCache.set(key, false)
+		return false, nil
 	}
 	if err != nil {
 		return false, err // caller decides fail-open/closed; don't cache
