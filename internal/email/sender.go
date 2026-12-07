@@ -26,6 +26,7 @@ import (
 	"github.com/eurobase/euroback/internal/netguard"
 	"github.com/eurobase/euroback/internal/vault"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -157,6 +158,14 @@ func (s *SenderService) LoadConfig(ctx context.Context, projectID string) (*Proj
 // using an unverified sender (the whole point of the verify-first flow
 // is to fail loudly at setup, not silently at first signup).
 func (s *SenderService) LoadForSend(ctx context.Context, projectID string) (*ProjectSender, error) {
+	return s.load(ctx, projectID, true)
+}
+
+// load reads the sender and decrypts its password. With requireVerified
+// an unverified sender is refused (ErrSenderNotVerified, nothing
+// decrypted); without it (the test send, which is what verifies a
+// sender) the password is decrypted either way.
+func (s *SenderService) load(ctx context.Context, projectID string, requireVerified bool) (*ProjectSender, error) {
 	var (
 		out                 ProjectSender
 		passwordBlob, nonce []byte
@@ -190,7 +199,7 @@ func (s *SenderService) LoadForSend(ctx context.Context, projectID string) (*Pro
 		}
 		return nil, fmt.Errorf("load project email sender: %w", err)
 	}
-	if out.VerifiedAt == nil {
+	if requireVerified && out.VerifiedAt == nil {
 		return &out, ErrSenderNotVerified
 	}
 	if len(passwordBlob) > 0 {
@@ -219,6 +228,10 @@ func (s *SenderService) LoadForSend(ctx context.Context, projectID string) (*Pro
 	return &out, nil
 }
 
+// upsertAfterPasswordCheck runs between Upsert's password check and its
+// write. Tests only (a concurrent save); nil in production.
+var upsertAfterPasswordCheck func()
+
 // Upsert writes the sender config + seals a new password if provided.
 // On an existing row, an empty Password preserves the stored password
 // — the console doesn't have to re-prompt every edit. Updates always
@@ -234,8 +247,10 @@ func (s *SenderService) Upsert(ctx context.Context, projectID string, req Upsert
 	// The stored password is only kept for the same server and account:
 	// otherwise changing the host would send it to a server of the
 	// editor's choosing on the next test send.
+	var existing *ProjectSender
 	if req.Password == "" {
-		existing, err := s.LoadConfig(ctx, projectID)
+		var err error
+		existing, err = s.LoadConfig(ctx, projectID)
 		switch {
 		case errors.Is(err, ErrNotConfigured):
 			return nil, errors.New("password is required")
@@ -246,6 +261,10 @@ func (s *SenderService) Upsert(ctx context.Context, projectID string, req Upsert
 		case netguard.Normalize(existing.Host) != req.Host || existing.Port != req.Port || existing.Username != req.Username:
 			return nil, errors.New("enter the password again when you change the host, port or username")
 		}
+	}
+
+	if upsertAfterPasswordCheck != nil {
+		upsertAfterPasswordCheck()
 	}
 
 	// Seal new password, or carry over the existing sealed columns.
@@ -282,7 +301,12 @@ func (s *SenderService) Upsert(ctx context.Context, projectID string, req Upsert
 	if preservePassword {
 		// UPSERT keeping existing sealed columns. INSERT path writes
 		// NULL trio (no password) — the all-or-nothing CHECK is fine.
-		_, err = s.pool.Exec(ctx,
+		// The update only happens while the row still has the host, port
+		// and username the check above read: that was a separate read,
+		// and a save in between (another admin) must not leave that
+		// save's password under this request's host.
+		var tag pgconn.CommandTag
+		tag, err = s.pool.Exec(ctx,
 			`INSERT INTO public.project_email_senders
 			 (project_id, host, port, username, from_email, from_name, encryption,
 			  verified_at, last_error, last_error_at)
@@ -296,9 +320,16 @@ func (s *SenderService) Upsert(ctx context.Context, projectID string, req Upsert
 			   encryption = EXCLUDED.encryption,
 			   verified_at = NULL,
 			   last_error = NULL,
-			   last_error_at = NULL`,
+			   last_error_at = NULL
+			 WHERE project_email_senders.host = $8
+			   AND project_email_senders.port = $9
+			   AND COALESCE(project_email_senders.username, '') = $10`,
 			projectID, req.Host, req.Port, req.Username, req.FromEmail, req.FromName, string(req.Encryption),
+			existing.Host, existing.Port, existing.Username,
 		)
+		if err == nil && tag.RowsAffected() == 0 {
+			return nil, errors.New("enter the password again when you change the host, port or username")
+		}
 	} else {
 		_, err = s.pool.Exec(ctx,
 			`INSERT INTO public.project_email_senders
