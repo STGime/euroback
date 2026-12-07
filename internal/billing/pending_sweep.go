@@ -30,6 +30,19 @@ const pendingSweepInterval = 1 * time.Hour
 // supports; migration 000102 for the pending_projects table.
 type PendingSweeper struct {
 	pool *pgxpool.Pool
+	// resume finishes a checkout whose activation didn't complete
+	// (Service.ResumePendingActivation); nil = log only.
+	resume func(ctx context.Context, pendingID, paymentID string) error
+}
+
+// pendingResumeMinAge leaves a fresh payment to Mollie's webhook.
+const pendingResumeMinAge = 15 * time.Minute
+
+// WithResume lets the sweep finish checkouts the webhook didn't
+// (Service.ResumePendingActivation).
+func (s *PendingSweeper) WithResume(resume func(ctx context.Context, pendingID, paymentID string) error) *PendingSweeper {
+	s.resume = resume
+	return s
 }
 
 // NewPendingSweeper constructs the sweeper. Wired from
@@ -79,7 +92,14 @@ func (s *PendingSweeper) RunSweep(ctx context.Context) {
 		slog.Info("billing.pending_sweep.deleted_unresolved", "count", n)
 	}
 
-	// Branch 2: surface resolved-but-stale intents. We don't
+	// Branch 2: finish checkouts with a payment that the webhook didn't
+	// (see Service.ResumePendingActivation). Collected first: the resume
+	// runs its own queries.
+	if s.resume != nil {
+		s.resumeStale(ctx)
+	}
+
+	// Branch 3: surface resolved-but-stale intents. We don't
 	// auto-refund here — the payment is real and the webhook
 	// might yet resolve. Just tell ops.
 	rows, err := s.pool.Query(ctx,
@@ -113,5 +133,43 @@ func (s *PendingSweeper) RunSweep(ctx context.Context) {
 	}
 	if count > 0 {
 		slog.Warn("billing.pending_sweep.stale_resolved_summary", "count", count)
+	}
+}
+
+func (s *PendingSweeper) resumeStale(ctx context.Context) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id::text, mollie_payment_id
+		   FROM public.pending_projects
+		  WHERE mollie_payment_id IS NOT NULL
+		    AND created_at < now() - make_interval(secs => $1)
+		  ORDER BY created_at
+		  LIMIT 50`,
+		pendingResumeMinAge.Seconds(),
+	)
+	if err != nil {
+		slog.Error("billing.pending_sweep.list_resumable_failed", "error", err)
+		return
+	}
+	type pending struct{ id, paymentID string }
+	var list []pending
+	for rows.Next() {
+		var p pending
+		if err := rows.Scan(&p.id, &p.paymentID); err != nil {
+			rows.Close()
+			slog.Error("billing.pending_sweep.scan_failed", "error", err)
+			return
+		}
+		list = append(list, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		slog.Error("billing.pending_sweep.list_resumable_failed", "error", err)
+		return
+	}
+	for _, p := range list {
+		if err := s.resume(ctx, p.id, p.paymentID); err != nil {
+			slog.Error("billing.pending_sweep.resume_failed",
+				"pending_project_id", p.id, "mollie_payment_id", p.paymentID, "error", err)
+		}
 	}
 }
