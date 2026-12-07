@@ -86,10 +86,10 @@ func (s *AuthService) IsBanned(ctx context.Context, schemaName, userID string) (
 	// use s.pool and are always checkable. The short access-token TTL
 	// bounds any skipped case. (asService falls back to s.pool when no
 	// tenant pool is stashed, which is exactly the wrong pool for Team.)
-	if pc, ok := auth.ProjectFromContext(ctx); ok && pc != nil && pc.HasDedicatedDB {
-		if query.TenantPoolFromContext(ctx) == nil {
-			return false, nil
-		}
+	pc, _ := auth.ProjectFromContext(ctx)
+	dedicated := (pc != nil && pc.HasDedicatedDB) || query.HasDedicatedDBFromContext(ctx)
+	if dedicated && query.TenantPoolFromContext(ctx) == nil {
+		return false, nil
 	}
 
 	key := schemaName + "\x00" + userID
