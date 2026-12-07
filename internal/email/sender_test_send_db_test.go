@@ -84,8 +84,31 @@ func TestSenderLoad_TestSendGetsPassword(t *testing.T) {
 	if _, err := svc.Upsert(ctx, projectID, req); err != nil {
 		t.Fatal(err)
 	}
-	if sender, err := svc.loadForTest(ctx, projectID); err != nil || sender.Password != "s3cret-pw" {
-		t.Errorf("after save without password: err=%v, password kept=%v", err, err == nil && sender.Password == "s3cret-pw")
+	if sender, err := svc.loadForTest(ctx, projectID); err != nil {
+		t.Errorf("after save without password: %v", err)
+	} else if sender.Password != "s3cret-pw" {
+		t.Errorf("after save without password: password not kept (set: %v)", sender.Password != "")
+	}
+
+	// A save that changes the host between the password check and the
+	// write (another admin) must not leave the stored password under the
+	// new host: this save is refused and the other one stands.
+	upsertAfterPasswordCheck = func() {
+		if _, err := pool.Exec(ctx, `UPDATE project_email_senders SET host = 'other.example.net' WHERE project_id = $1`, projectID); err != nil {
+			t.Error(err)
+		}
+	}
+	_, err = svc.Upsert(ctx, projectID, req)
+	upsertAfterPasswordCheck = nil
+	if err == nil {
+		t.Fatal("save without password raced with a host change: want an error")
+	}
+	var host string
+	if err := pool.QueryRow(ctx, `SELECT host FROM project_email_senders WHERE project_id = $1`, projectID).Scan(&host); err != nil || host != "other.example.net" {
+		t.Errorf("host after the refused save = %q (err %v), want the other save's", host, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE project_email_senders SET host = 'smtp.example.net' WHERE project_id = $1`, projectID); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := svc.MarkVerified(ctx, projectID); err != nil {
