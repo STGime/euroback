@@ -116,6 +116,10 @@ type AuthService struct {
 	// passwordChangedHook, when set (tests), is called instead of sending
 	// the "password changed" notice.
 	passwordChangedHook func(projectID, userEmail string)
+
+	// welcomeHook, when set (tests), is called instead of sending the
+	// welcome email, after the once-per-user claim and synchronously.
+	welcomeHook func(projectID, userEmail string)
 }
 
 // NewAuthService creates a new end-user auth service.
@@ -285,6 +289,7 @@ func (s *AuthService) SignUp(ctx context.Context, schemaName, jwtSecret string, 
 	if config.RequireEmailConfirmation {
 		return &AuthResponse{User: user, ConfirmationRequired: true}, nil
 	}
+	s.welcomeNewUser(ctx, projectID, schemaName, config, user.ID, user.EmailString())
 
 	sessionDurationSecs := config.SessionDurationSeconds()
 	accessToken, expiresIn, err := generateAccessToken(user.ID, user.EmailString(), projectID, jwtSecret, sessionDurationSecs)
@@ -695,10 +700,66 @@ func (s *AuthService) notifyPasswordChanged(ctx context.Context, projectID, sche
 	}()
 }
 
+// welcomeNewUser sends the project's welcome email (when it's switched on)
+// in the background, at most once per app user: the first caller records
+// the user in public.project_welcome_emails and sends; later ones find
+// the row and stop. Called where an account becomes ready to use —
+// signup without confirmation, the first confirmation of the address,
+// a new OAuth user — so a project that switches it on doesn't mail its
+// existing users. Not retried: a failed send is in the project's email
+// log.
+func (s *AuthService) welcomeNewUser(ctx context.Context, projectID, schemaName string, config tenant.AuthConfig, userID, userEmail string) {
+	if !config.SendWelcomeEmail || userID == "" || !strings.Contains(userEmail, "@") {
+		return
+	}
+	if s.emailService == nil && s.welcomeHook == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	run := func() {
+		defer cancel()
+		claimed, err := claimWelcome(ctx, s.pool, projectID, userID)
+		if err != nil {
+			slog.Warn("welcome email: could not record the user", "error", err, "project_id", projectID)
+			return
+		}
+		if !claimed {
+			return
+		}
+		if s.welcomeHook != nil {
+			s.welcomeHook(projectID, userEmail)
+			return
+		}
+		var projectName string
+		_ = s.pool.QueryRow(ctx, `SELECT name FROM projects WHERE id = $1`, projectID).Scan(&projectName)
+		if err := s.emailService.SendWelcomeEmail(ctx, projectID, projectName, schemaName, userID, userEmail); err != nil {
+			slog.Warn("welcome email failed", "error", err, "project_id", projectID)
+		}
+	}
+	if s.welcomeHook != nil {
+		run()
+		return
+	}
+	go run()
+}
+
+// claimWelcome records that userID of projectID gets (or got) the welcome
+// email. True only for the call that inserted the row. INSERT only: the
+// gateway role can't read the table.
+func claimWelcome(ctx context.Context, pool *pgxpool.Pool, projectID, userID string) (bool, error) {
+	tag, err := pool.Exec(ctx,
+		`INSERT INTO public.project_welcome_emails (project_id, user_id) VALUES ($1, $2)
+		 ON CONFLICT DO NOTHING`, projectID, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // ResetPassword completes a password reset using a token.
-func (s *AuthService) ResetPassword(ctx context.Context, schemaName, projectID, rawToken, newPassword string, minPasswordLen int) error {
-	if len(newPassword) < minPasswordLen {
-		return fmt.Errorf("password must be at least %d characters", minPasswordLen)
+func (s *AuthService) ResetPassword(ctx context.Context, schemaName, projectID string, config tenant.AuthConfig, rawToken, newPassword string) error {
+	if len(newPassword) < config.PasswordMinLength {
+		return fmt.Errorf("password must be at least %d characters", config.PasswordMinLength)
 	}
 	if s.emailService == nil {
 		return fmt.Errorf("email service not configured")
@@ -716,10 +777,17 @@ func (s *AuthService) ResetPassword(ctx context.Context, schemaName, projectID, 
 
 	// Update password + revoke all refresh tokens in a single service-role tx.
 	// Following the emailed reset link proves the address: confirm it too.
-	updateQ := fmt.Sprintf(`UPDATE %s.users SET password_hash = $1, email_confirmed_at = COALESCE(email_confirmed_at, now()), updated_at = now() WHERE id = $2`, quoteIdent(schemaName))
+	// The CTE reads the row as it was before the update, so wasUnconfirmed
+	// says whether this reset confirmed the address (welcome email).
+	updateQ := fmt.Sprintf(
+		`WITH prev AS (SELECT email_confirmed_at IS NULL AS unconfirmed FROM %[1]s.users WHERE id = $2)
+		 UPDATE %[1]s.users SET password_hash = $1, email_confirmed_at = COALESCE(email_confirmed_at, now()), updated_at = now()
+		 WHERE id = $2
+		 RETURNING (SELECT unconfirmed FROM prev)`, quoteIdent(schemaName))
 	revokeQ := fmt.Sprintf(`UPDATE %s.refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, quoteIdent(schemaName))
+	var wasUnconfirmed bool
 	if err := s.asService(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, updateQ, string(hash), userID); err != nil {
+		if err := tx.QueryRow(ctx, updateQ, string(hash), userID).Scan(&wasUnconfirmed); err != nil {
 			return fmt.Errorf("update password: %w", err)
 		}
 		if _, err := tx.Exec(ctx, revokeQ, userID); err != nil {
@@ -737,11 +805,14 @@ func (s *AuthService) ResetPassword(ctx context.Context, schemaName, projectID, 
 		return tx.QueryRow(ctx, fmt.Sprintf(`SELECT COALESCE(email, '') FROM %s.users WHERE id = $1`, quoteIdent(schemaName)), userID).Scan(&userEmail)
 	})
 	s.notifyPasswordChanged(ctx, projectID, schemaName, userID, userEmail)
+	if wasUnconfirmed {
+		s.welcomeNewUser(ctx, projectID, schemaName, config, userID, userEmail)
+	}
 	return nil
 }
 
 // VerifyEmail confirms an end-user's email address.
-func (s *AuthService) VerifyEmail(ctx context.Context, schemaName, rawToken string) error {
+func (s *AuthService) VerifyEmail(ctx context.Context, schemaName, projectID string, config tenant.AuthConfig, rawToken string) error {
 	if s.emailService == nil {
 		return fmt.Errorf("email service not configured")
 	}
@@ -751,15 +822,23 @@ func (s *AuthService) VerifyEmail(ctx context.Context, schemaName, rawToken stri
 		return err
 	}
 
-	q := fmt.Sprintf(`UPDATE %s.users SET email_confirmed_at = now(), updated_at = now() WHERE id = $1`, quoteIdent(schemaName))
+	// See ResetPassword for the CTE: was the address unconfirmed until now?
+	q := fmt.Sprintf(
+		`WITH prev AS (SELECT email_confirmed_at IS NULL AS unconfirmed FROM %[1]s.users WHERE id = $1)
+		 UPDATE %[1]s.users SET email_confirmed_at = now(), updated_at = now() WHERE id = $1
+		 RETURNING COALESCE(email, ''), (SELECT unconfirmed FROM prev)`, quoteIdent(schemaName))
+	var userEmail string
+	var wasUnconfirmed bool
 	if err := s.asService(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, q, userID)
-		return err
+		return tx.QueryRow(ctx, q, userID).Scan(&userEmail, &wasUnconfirmed)
 	}); err != nil {
 		return fmt.Errorf("confirm email: %w", err)
 	}
 
 	slog.Info("end-user email verified", "schema", schemaName, "user_id", userID)
+	if wasUnconfirmed {
+		s.welcomeNewUser(ctx, projectID, schemaName, config, userID, userEmail)
+	}
 	return nil
 }
 
@@ -863,6 +942,8 @@ func (s *AuthService) SignInWithMagicLink(ctx context.Context, schemaName, jwtSe
 	if emailConfirmedAt == nil {
 		now := time.Now()
 		emailConfirmedAt = &now
+		// This sign-in confirmed the address.
+		s.welcomeNewUser(ctx, projectID, schemaName, config, user.ID, user.EmailString())
 	}
 	user.EmailConfirmedAt = emailConfirmedAt
 
@@ -1061,6 +1142,7 @@ func (s *AuthService) SignInWithOAuth(ctx context.Context, schemaName, jwtSecret
 	if createdUser {
 		s.storeNewUserLocale(ctx, schemaName, user.ID, config.EmailLocale)
 		emitUserEvent(ctx, projectID, events.AuthUserCreated, user, providerName)
+		s.welcomeNewUser(ctx, projectID, schemaName, config, user.ID, user.EmailString())
 	}
 
 	if bannedAt != nil {

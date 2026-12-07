@@ -408,6 +408,31 @@ func (s *EmailService) sendPasswordChangedEmail(ctx context.Context, projectID, 
 	return withLocale(lang)(s.sendProjectScoped(ctx, projectID, userEmail, subject, body))
 }
 
+// SendWelcomeEmail sends the project's "welcome" template to an app user
+// whose account is ready to use. The caller decides when (and makes sure
+// it happens once per user); no link, no token.
+func (s *EmailService) SendWelcomeEmail(ctx context.Context, projectID, projectName, schemaName, userID, userEmail string) error {
+	d, err := s.sendWelcomeEmail(ctx, projectID, projectName, schemaName, userID, userEmail)
+	s.recordSend(ctx, projectID, FlowWelcome, userEmail, d, err)
+	return err
+}
+
+func (s *EmailService) sendWelcomeEmail(ctx context.Context, projectID, projectName, schemaName, userID, userEmail string) (Delivery, error) {
+	lang := s.Locale(ctx, projectID, schemaName, userID)
+	custom, err := s.loadCustomTemplate(ctx, projectID, "welcome", lang)
+	if err != nil {
+		slog.Warn("failed to load custom template, using default", "error", err)
+	}
+	subject, body, err := RenderTemplateLocale("welcome", lang, custom.Subject, custom.BodyHTML, TemplateData{
+		UserEmail:   userEmail,
+		ProjectName: s.displayName(ctx, projectID, projectName),
+	})
+	if err != nil {
+		return Delivery{Locale: lang}, fmt.Errorf("render welcome email: %w", err)
+	}
+	return withLocale(lang)(s.sendProjectScoped(ctx, projectID, userEmail, subject, body))
+}
+
 // SendMagicLinkEmail sends a magic link sign-in email to the end-user.
 // See SendVerificationEmail for the redirectURL contract.
 func (s *EmailService) SendMagicLinkEmail(ctx context.Context, projectID, projectName, schemaName, userID, userEmail, redirectURL string) error {
