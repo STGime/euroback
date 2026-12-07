@@ -185,11 +185,8 @@ func HandleTestSender(svc *SenderService, gate PlanGate) http.HandlerFunc {
 			return
 		}
 
-		// Load with sealed password decrypt — but bypass the
-		// verified-at gate (we're testing it FOR the first time).
-		// LoadForSend returns ErrSenderNotVerified for unverified
-		// senders along with a populated struct; for the test path
-		// we want to use it anyway.
+		// Load with the sealed password decrypted, without the
+		// verified-at gate (the test is what verifies the sender).
 		sender, err := svc.loadForTest(r.Context(), projectID)
 		if err != nil {
 			if errors.Is(err, ErrNotConfigured) {
@@ -230,11 +227,7 @@ func HandleTestSender(svc *SenderService, gate PlanGate) http.HandlerFunc {
 // internal because the regular send-path must always honour the
 // verified gate.
 func (s *SenderService) loadForTest(ctx context.Context, projectID string) (*ProjectSender, error) {
-	sender, err := s.LoadForSend(ctx, projectID)
-	if err != nil && !errors.Is(err, ErrSenderNotVerified) {
-		return nil, err
-	}
-	return sender, nil
+	return s.load(ctx, projectID, false)
 }
 
 func httpJSONError(w http.ResponseWriter, msg string, status int) {

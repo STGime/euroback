@@ -157,6 +157,14 @@ func (s *SenderService) LoadConfig(ctx context.Context, projectID string) (*Proj
 // using an unverified sender (the whole point of the verify-first flow
 // is to fail loudly at setup, not silently at first signup).
 func (s *SenderService) LoadForSend(ctx context.Context, projectID string) (*ProjectSender, error) {
+	return s.load(ctx, projectID, true)
+}
+
+// load reads the sender and decrypts its password. With requireVerified
+// an unverified sender is refused (ErrSenderNotVerified, nothing
+// decrypted); without it (the test send, which is what verifies a
+// sender) the password is decrypted either way.
+func (s *SenderService) load(ctx context.Context, projectID string, requireVerified bool) (*ProjectSender, error) {
 	var (
 		out                 ProjectSender
 		passwordBlob, nonce []byte
@@ -190,7 +198,7 @@ func (s *SenderService) LoadForSend(ctx context.Context, projectID string) (*Pro
 		}
 		return nil, fmt.Errorf("load project email sender: %w", err)
 	}
-	if out.VerifiedAt == nil {
+	if requireVerified && out.VerifiedAt == nil {
 		return &out, ErrSenderNotVerified
 	}
 	if len(passwordBlob) > 0 {
