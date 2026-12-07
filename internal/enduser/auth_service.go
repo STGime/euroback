@@ -705,8 +705,9 @@ func (s *AuthService) notifyPasswordChanged(ctx context.Context, projectID, sche
 // the user in public.project_welcome_emails and sends; later ones find
 // the row and stop. Called where an account becomes ready to use —
 // signup without confirmation, the first confirmation of the address,
-// a new OAuth user — so a project that switches it on doesn't mail its
-// existing users. Not retried: a failed send is in the project's email
+// a new OAuth user — so a project that switches it on doesn't mail users
+// who were already confirmed. A user who is still unconfirmed (created
+// before, or by the project without confirming) gets it when they confirm. Not retried: a failed send is in the project's email
 // log.
 func (s *AuthService) welcomeNewUser(ctx context.Context, projectID, schemaName string, config tenant.AuthConfig, userID, userEmail string) {
 	if !config.SendWelcomeEmail || userID == "" || !strings.Contains(userEmail, "@") {
@@ -788,6 +789,9 @@ func (s *AuthService) ResetPassword(ctx context.Context, schemaName, projectID s
 	var wasUnconfirmed bool
 	if err := s.asService(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, updateQ, string(hash), userID).Scan(&wasUnconfirmed); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("user not found")
+			}
 			return fmt.Errorf("update password: %w", err)
 		}
 		if _, err := tx.Exec(ctx, revokeQ, userID); err != nil {
@@ -832,6 +836,9 @@ func (s *AuthService) VerifyEmail(ctx context.Context, schemaName, projectID str
 	if err := s.asService(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx, q, userID).Scan(&userEmail, &wasUnconfirmed)
 	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("user not found")
+		}
 		return fmt.Errorf("confirm email: %w", err)
 	}
 
@@ -927,7 +934,7 @@ func (s *AuthService) SignInWithMagicLink(ctx context.Context, schemaName, jwtSe
 	}
 
 	// Magic link confirms email implicitly + updates last_sign_in_at.
-	_ = s.asService(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	confirmErr := s.asService(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if emailConfirmedAt == nil {
 			confirmQ := fmt.Sprintf(`UPDATE %s.users SET email_confirmed_at = now(), updated_at = now() WHERE id = $1`, quoteIdent(schemaName))
 			if _, err := tx.Exec(ctx, confirmQ, userID); err != nil {
@@ -942,8 +949,10 @@ func (s *AuthService) SignInWithMagicLink(ctx context.Context, schemaName, jwtSe
 	if emailConfirmedAt == nil {
 		now := time.Now()
 		emailConfirmedAt = &now
-		// This sign-in confirmed the address.
-		s.welcomeNewUser(ctx, projectID, schemaName, config, user.ID, user.EmailString())
+		// This sign-in confirmed the address (when the update went through).
+		if confirmErr == nil {
+			s.welcomeNewUser(ctx, projectID, schemaName, config, user.ID, user.EmailString())
+		}
 	}
 	user.EmailConfirmedAt = emailConfirmedAt
 

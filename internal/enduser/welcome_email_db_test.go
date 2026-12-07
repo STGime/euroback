@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 
 	"github.com/eurobase/euroback/internal/email"
@@ -83,11 +84,14 @@ func TestWelcomeEmail_DB(t *testing.T) {
 	// nothing is sent); the hook stands in for the welcome send.
 	svc.emailService = email.NewEmailService(email.NewEmailClient("", "", "", "", ""), svcPool, "")
 	var welcomed []string
+	var mu sync.Mutex
 	svc.welcomeHook = func(projectID, userEmail string) {
 		if projectID != pid {
 			t.Errorf("welcome for project %s, want %s", projectID, pid)
 		}
+		mu.Lock()
 		welcomed = append(welcomed, userEmail)
+		mu.Unlock()
 	}
 	expect := func(step string, want ...string) {
 		t.Helper()
@@ -177,6 +181,33 @@ func TestWelcomeEmail_DB(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("existing user after switching on")
+
+	// Added by the project unconfirmed (admin API, import): welcomed when
+	// they confirm, as documented.
+	var added string
+	if err := pool.QueryRow(ctx, fmt.Sprintf(`INSERT INTO %s.users (email, email_confirmed_at) VALUES ('added@example.com', NULL) RETURNING id`, schema)).Scan(&added); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.VerifyEmail(ctx, schema, pid, c, token(added, "verification")); err != nil {
+		t.Fatal(err)
+	}
+	expect("project-added user confirming", "added@example.com")
+
+	// Two confirmations at once: one welcome.
+	both := signUp(c, "both@example.com")
+	t1, t2 := token(both, "verification"), token(both, "verification")
+	var wg sync.WaitGroup
+	for _, tok := range []string{t1, t2} {
+		wg.Add(1)
+		go func(tok string) {
+			defer wg.Done()
+			if err := svc.VerifyEmail(ctx, schema, pid, c, tok); err != nil {
+				t.Error(err)
+			}
+		}(tok)
+	}
+	wg.Wait()
+	expect("parallel confirmations", "both@example.com")
 
 	// The claim: one winner per user.
 	u := uuid.NewString()
