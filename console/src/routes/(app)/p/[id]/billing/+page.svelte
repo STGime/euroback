@@ -4,7 +4,8 @@
 	// LegacyProModal.svelte via `?plan=pro` (grepped — no other
 	// producer today).
 	import { goto } from '$app/navigation';
-	import { isDedicatedPlan } from '$lib/plans';
+	import { isDedicatedPlan, isTeamTier, isCheckoutPlan, dedicatedCheckoutOpen, dedicatedPlanSummary, planLabel, PRO_PLUS_PRICE_LABEL } from '$lib/plans';
+	import { TEAM_PRICE_LABEL } from '$lib/teamOffer.js';
 	import { page } from '$app/stores';
 	import { api, APIError, type BillingConfig, type Invoice, type PaymentMethod, type Project, type ProjectSubscription } from '$lib/api.js';
 	import { onMount } from 'svelte';
@@ -53,6 +54,11 @@
 	// Auto-open Pro checkout if arrived via ?plan=pro (deep
 	// link from the legacy-Pro modal).
 	let autoStart = $derived($page.url.searchParams.get('plan') === 'pro');
+	// Back from the billing-profile form on a Team / Pro+ checkout.
+	let resumePlan = $derived.by((): 'team' | 'pro_plus' | null => {
+		const p = $page.url.searchParams.get('plan');
+		return p === 'team' || p === 'pro_plus' ? p : null;
+	});
 	let successBanner = $derived($page.url.searchParams.get('status') === 'success');
 	let paymentMethodBanner = $derived($page.url.searchParams.get('status') === 'payment_method');
 	let payNowBanner = $derived($page.url.searchParams.get('status') === 'pay_now');
@@ -92,18 +98,19 @@
 			) {
 				await startCheckout();
 			} else if (
-				// Back from the billing-profile form on the Team switch.
-				$page.url.searchParams.get('plan') === 'team' &&
+				// Back from the billing-profile form on a Team / Pro+
+				// checkout (switch, subscribe again, set up).
+				resumePlan !== null &&
 				project &&
-				project.plan === 'team' &&
+				project.plan === resumePlan &&
 				// no live subscription, or one that ends (resubscribe / set up)
 				(!sub || (sub.status === 'active' && (!sub.paid_by_you || !!sub.canceled_at) && !sub.scheduled)) &&
 				cfg?.enabled &&
 				// subscribing again after the end doesn't need the switch
-				(cfg?.team_checkout || (project.status === 'suspended' && !!project.data_delete_after)) &&
+				(dedicatedCheckoutOpen(resumePlan, cfg) || (project.status === 'suspended' && !!project.data_delete_after)) &&
 				cfg?.mode === 'live'
 			) {
-				await startCheckout('team');
+				await startCheckout(resumePlan);
 			}
 		} catch (err) {
 			error = err instanceof Error ? err.message : String(err);
@@ -194,7 +201,7 @@
 		return false;
 	}
 
-	async function startCheckout(plan: 'pro' | 'team' = 'pro'): Promise<void> {
+	async function startCheckout(plan: 'pro' | 'pro_plus' | 'team' = 'pro'): Promise<void> {
 		if (checkoutInFlight) return;
 		checkoutInFlight = true;
 		checkoutError = null;
@@ -244,7 +251,9 @@
 	// subscription suspends the project and deletes it 30 days later
 	// instead of dropping it to Free.
 	let isDedicated = $derived(isDedicatedPlan(project?.plan));
-	let planName = $derived(project?.plan === 'legal_team' ? 'Legal Team' : project?.plan === 'team' ? 'Team' : 'Pro');
+	let planName = $derived(planLabel(project?.plan === 'free' ? 'pro' : project?.plan));
+	// Monthly price of a dedicated plan sold through checkout.
+	let dedicatedPrice = $derived(project?.plan === 'pro_plus' ? PRO_PLUS_PRICE_LABEL : TEAM_PRICE_LABEL);
 	// The paid subscription ended: suspended until data_delete_after.
 	let subscriptionEnded = $derived(
 		!!project && isDedicated && project.status === 'suspended' && !!project.data_delete_after
@@ -258,9 +267,10 @@
 	let teamSub = $derived(isDedicated && paymentPending ? null : subscription);
 	// Only a successor waiting for its start (the previous one ended).
 	let scheduledOnly = $derived(subscription?.status === 'scheduled' && !!subscription.scheduled);
-	// Team can be bought here: new subscriptions need the Team checkout
-	// switch, subscribing again after the end doesn't (the server exempts it).
-	let teamCheckout = $derived(project?.plan === 'team' && !!billingConfig?.team_checkout);
+	// Team / Pro+ can be paid for here: new subscriptions need that plan's
+	// checkout switch, subscribing again after the end doesn't (the server
+	// exempts it).
+	let teamCheckout = $derived(dedicatedCheckoutOpen(project?.plan, billingConfig));
 
 	let cancelingScheduled = $state(false);
 	async function cancelScheduled(): Promise<void> {
@@ -380,6 +390,8 @@
 					<p class="mt-1 text-xl font-semibold text-gray-900">
 						{#if project.plan === 'pro'}
 							Pro (€25/mo)
+						{:else if project.plan === 'pro_plus'}
+							Pro+ ({PRO_PLUS_PRICE_LABEL})
 						{:else if project.plan === 'team'}
 							{teamSub || subscriptionEnded ? 'Team (€149/mo)' : 'Team (beta)'}
 						{:else if project.plan === 'legal_team'}
@@ -491,7 +503,7 @@
 						{/if}
 					{:else if isDedicatedPlan(project.plan)}
 						<p class="mt-2 text-sm text-gray-600">
-							1M MAU · 100 GB dedicated database · 500 GB file storage · never pauses.
+							{dedicatedPlanSummary(project.plan)}
 						</p>
 						{#if subscriptionEnded}
 							<div class="mt-3 max-w-xl rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
@@ -503,7 +515,7 @@
 									Until then its database stays reachable on its connection URL
 									(<a href="/p/{projectId}/database/connection" class="underline">Database → Connection</a>), so you can copy your data.
 								</p>
-								{#if project.plan === 'team'}
+								{#if isCheckoutPlan(project.plan)}
 									<p class="mt-1">Subscribe again to keep the project: it is reactivated as soon as the payment is confirmed.</p>
 								{:else}
 									<p class="mt-1">To keep the project, write to <a href="mailto:contact@eurobase.app" class="underline">contact@eurobase.app</a>.</p>
@@ -628,21 +640,22 @@
 						     the Team checkout switch (the server exempts it). -->
 						<div class="flex flex-col items-end gap-2">
 							<span class="inline-flex rounded-full bg-red-100 px-3 py-1 text-xs font-medium text-red-800">Suspended</span>
-							{#if project.plan === 'team'}
+							{#if isCheckoutPlan(project.plan)}
+								{@const resubPlan = project.plan}
 								<button
 									type="button"
-									onclick={() => startCheckout('team')}
+									onclick={() => startCheckout(resubPlan)}
 									disabled={checkoutInFlight || !checkoutReady}
 									class="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
 								>
-									{checkoutInFlight ? 'Redirecting…' : 'Subscribe again (€149/mo)'}
+									{checkoutInFlight ? 'Redirecting…' : `Subscribe again (${dedicatedPrice})`}
 								</button>
 								<p class="max-w-[16rem] text-right text-xs text-gray-500">Card or PayPal, monthly. Your data and database are kept.</p>
 							{/if}
 						</div>
-					{:else if isDedicatedPlan(project.plan) && !teamSub}
+					{:else if isTeamTier(project.plan) && !teamSub}
 						<!-- Team beta: badge, and a switch to the paid plan
-						     once Team can be paid for. -->
+						     once Team can be paid for. (Pro+ has no beta.) -->
 						<div class="flex flex-col items-end gap-2">
 							<span class="inline-flex rounded-full bg-eurobase-100 px-3 py-1 text-xs font-medium text-eurobase-800">
 								{project.beta_expired_at ? 'Beta ended' : 'Team beta'}
@@ -676,7 +689,7 @@
 							{:else if teamCheckout}
 								<button
 									type="button"
-									onclick={() => startCheckout('team')}
+									onclick={() => startCheckout(project?.plan === 'pro_plus' ? 'pro_plus' : 'team')}
 									disabled={checkoutInFlight || !checkoutReady}
 									class="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
 								>
