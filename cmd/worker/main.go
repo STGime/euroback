@@ -359,6 +359,17 @@ func main() {
 			// Only created when missing: never re-grant what a Team customer
 			// revoked on their own database.
 			ensurer.PrepareDedicated = func(ctx context.Context, pool *pgxpool.Pool, schema string) error {
+				// pgcrypto + ext_pgcrypto (as on the shared cluster), for
+				// instances bootstrapped before it was part of the bootstrap.
+				// Only when the schema is missing; a failure doesn't hold up
+				// the function role's login.
+				if ok, err := dbprovider.PgcryptoReady(ctx, pool); err == nil && !ok {
+					if err := dbprovider.EnsurePgcrypto(ctx, pool); err != nil {
+						slog.Error("dedicated: pgcrypto not installed", "schema", schema, "error", err)
+					} else {
+						slog.Info("dedicated: pgcrypto installed", "schema", schema)
+					}
+				}
 				ready, err := dbprovider.FuncRoleReady(ctx, pool, schema)
 				if err != nil || ready {
 					return err
