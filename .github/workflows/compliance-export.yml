@@ -29,6 +29,9 @@ on:
       - internal/workers/email_bounces*.go
       - internal/email/bounce_blocks*.go
       - internal/email/service.go
+      - internal/email/handler.go
+      - internal/email/sender*.go
+      - internal/email/template_locale*.go
       - internal/email/locale*.go
       - internal/email/locales/**
       - internal/locale/**

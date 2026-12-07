@@ -849,14 +849,23 @@
 		return templateLocale ? tmpl.source === 'language' : tmpl.has_all_languages;
 	}
 
+	// Only the newest list request may fill the list: switching languages
+	// quickly must not show (and let you edit) one language's templates
+	// under another.
+	let templatesRequest = 0;
+
 	async function loadTemplates() {
+		const req = ++templatesRequest;
+		const lang = templateLocale;
 		templatesLoading = true;
 		try {
-			templates = await api.listEmailTemplates(projectCtx.id, templateLocale);
+			const list = await api.listEmailTemplates(projectCtx.id, lang);
+			if (req !== templatesRequest) return;
+			templates = list;
 		} catch (err) {
-			templateError = err instanceof Error ? err.message : 'Failed to load templates';
+			if (req === templatesRequest) templateError = err instanceof Error ? err.message : 'Failed to load templates';
 		} finally {
-			templatesLoading = false;
+			if (req === templatesRequest) templatesLoading = false;
 		}
 	}
 

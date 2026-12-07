@@ -297,6 +297,12 @@ func (h *TemplateHandler) HandleTest() http.HandlerFunc {
 			writeJSONError(w, "failed to load template", http.StatusInternalServerError)
 			return
 		}
+		// Off the plan, real sends use the default template: so does the test.
+		if h.limitsSvc != nil && custom.BodyHTML != "" {
+			if gerr := h.limitsSvc.CheckCustomTemplates(r.Context(), projectID); errors.Is(gerr, plans.ErrNotOnPlan) {
+				custom = customTemplate{}
+			}
+		}
 
 		projectName, _ := ProjectDisplayName(r.Context(), h.pool, projectID)
 		if projectName == "" {
