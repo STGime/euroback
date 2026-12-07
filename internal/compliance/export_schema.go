@@ -309,10 +309,13 @@ type AuthManifest struct {
 
 // EmailTemplateExport is one customised auth email template.
 type EmailTemplateExport struct {
-	TemplateType string    `json:"template_type"`
-	Subject      string    `json:"subject"`
-	BodyHTML     string    `json:"body_html"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	TemplateType string `json:"template_type"`
+	// Locale is the language of this version; "" = all languages
+	// without a version of their own.
+	Locale    string    `json:"locale"`
+	Subject   string    `json:"subject"`
+	BodyHTML  string    `json:"body_html"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // secretKey matches settings keys whose non-boolean values are dropped
@@ -355,15 +358,15 @@ func buildAuthManifest(ctx context.Context, pool *pgxpool.Pool, projectID string
 		sort.Strings(m.RedactedKeys)
 	}
 	rows, err := pool.Query(ctx,
-		`SELECT template_type, subject, body_html, updated_at FROM public.email_templates
-		  WHERE project_id = $1::uuid ORDER BY template_type`, projectID)
+		`SELECT template_type, locale, subject, body_html, updated_at FROM public.email_templates
+		  WHERE project_id = $1::uuid ORDER BY template_type, locale`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("read email templates: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var t EmailTemplateExport
-		if err := rows.Scan(&t.TemplateType, &t.Subject, &t.BodyHTML, &t.UpdatedAt); err != nil {
+		if err := rows.Scan(&t.TemplateType, &t.Locale, &t.Subject, &t.BodyHTML, &t.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("read email templates: %w", err)
 		}
 		m.EmailTemplates = append(m.EmailTemplates, t)
