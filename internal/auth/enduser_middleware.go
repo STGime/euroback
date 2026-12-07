@@ -31,14 +31,36 @@ func EndUserClaimsFromContext(ctx context.Context) (*EndUserClaims, bool) {
 	return c, ok
 }
 
+// BanChecker reports whether an end-user is suspended (banned_at set) or no
+// longer exists. Satisfied by *enduser.AuthService; kept as an interface
+// here to avoid an auth→enduser import cycle. A nil checker disables the
+// recheck (pre-existing behaviour).
+type BanChecker interface {
+	IsBanned(ctx context.Context, schemaName, userID string) (bool, error)
+}
+
 // EndUserMiddleware validates end-user JWTs using the project's JWT secret.
 // It is optional: if no Authorization header is present, the request proceeds
 // without end-user context (anonymous access).
-type EndUserMiddleware struct{}
+type EndUserMiddleware struct {
+	// banChecker, when set, re-checks suspension on every authenticated
+	// request. The JWT only proves who signed in and when; it can't reflect
+	// a suspend that happened after it was issued, so the data plane
+	// (/v1/db, /v1/storage, …) would otherwise keep serving a banned user
+	// until their token expired.
+	banChecker BanChecker
+}
 
 // NewEndUserMiddleware creates a new end-user auth middleware.
 func NewEndUserMiddleware() *EndUserMiddleware {
 	return &EndUserMiddleware{}
+}
+
+// WithBanChecker wires the per-request suspension recheck and returns the
+// middleware for chaining.
+func (m *EndUserMiddleware) WithBanChecker(c BanChecker) *EndUserMiddleware {
+	m.banChecker = c
+	return m
 }
 
 // Handler is the chi-compatible middleware func.
@@ -69,6 +91,21 @@ func (m *EndUserMiddleware) Handler(next http.Handler) http.Handler {
 			slog.Warn("invalid end-user JWT", "error", err, "project_id", pc.ProjectID)
 			http.Error(w, `{"error":"invalid or expired token"}`, http.StatusUnauthorized)
 			return
+		}
+
+		// Re-check suspension: a valid signature only means the token was
+		// issued to this user, not that the account is still active.
+		if m.banChecker != nil {
+			banned, berr := m.banChecker.IsBanned(r.Context(), pc.SchemaName, claims.UserID)
+			if berr != nil {
+				// Fail open but log: a DB blip must not take down all
+				// authenticated traffic. Exposure stays bounded — suspend
+				// revokes refresh tokens and access tokens are short-lived.
+				slog.Warn("end-user ban check failed; allowing", "error", berr, "project_id", pc.ProjectID)
+			} else if banned {
+				http.Error(w, `{"error":"account_suspended","code":"account_suspended"}`, http.StatusForbidden)
+				return
+			}
 		}
 
 		ctx := ContextWithEndUserClaims(r.Context(), claims)
