@@ -634,8 +634,11 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 		return role, nil
 	})
 
-	// End-user JWT middleware (optional — anonymous if no token).
-	endUserMw := auth.NewEndUserMiddleware()
+	// End-user JWT middleware (optional — anonymous if no token). The ban
+	// checker re-verifies suspension on every authenticated data-plane
+	// request, so a suspended user's still-valid access token can't keep
+	// reading/writing until it expires.
+	endUserMw := auth.NewEndUserMiddleware().WithBanChecker(endUserAuthSvc)
 
 	// ── Platform routes ──
 	r.Route("/platform", func(r chi.Router) {
