@@ -258,10 +258,7 @@ func HandleSignOut(svc *AuthService) http.HandlerFunc {
 		}
 
 		// Identify the caller from the access token, if present and valid,
-		// so a bare sign-out still ends the session. Access tokens carry no
-		// per-session id, so an authenticated sign-out revokes ALL of the
-		// user's refresh tokens (every device). An unauthenticated caller
-		// can still revoke the one session whose refresh_token they pass.
+		// so a bare sign-out (no refresh_token) still ends the session.
 		var userID string
 		if ah := r.Header.Get("Authorization"); strings.HasPrefix(ah, "Bearer ") {
 			if claims, verr := auth.ValidateEndUserJWT(strings.TrimPrefix(ah, "Bearer "), pc.JWTSecret); verr == nil {
@@ -285,11 +282,16 @@ func HandleSignOut(svc *AuthService) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), signOutTimeout)
 		defer cancel()
 
+		// A refresh_token in the body means "sign out THIS session" — honour
+		// it (per-device logout), even when an access token is also present
+		// (the SDK sends both). Only a bare sign-out with just the access
+		// token revokes ALL the user's sessions (the token has no per-session
+		// id to target one).
 		var err error
-		if userID != "" {
-			err = svc.SignOutAll(ctx, pc.SchemaName, userID)
-		} else {
+		if req.RefreshToken != "" {
 			err = svc.SignOut(ctx, pc.SchemaName, req.RefreshToken)
+		} else {
+			err = svc.SignOutAll(ctx, pc.SchemaName, userID)
 		}
 		if err != nil {
 			slog.Error("signout failed", "error", err, "project_id", pc.ProjectID)

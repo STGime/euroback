@@ -1780,12 +1780,17 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 			} else {
 				r.Use(apiKeyMw.Handler)
 				r.Use(MaintenanceModeMiddleware)
-				r.Use(endUserMw.Handler)
 				r.Use(tenant.TenantContextFromProject())
 				// #680: a Team project gets its runtime pool or 503 — also
 				// with routing off, where the engine's resolver would
 				// otherwise fall back to the shared cluster.
 				r.Use(sdkTenantPoolMw)
+				// After sdkTenantPoolMw so the end-user ban recheck targets
+				// the project's real database (the dedicated pool for a Team
+				// project); before it, the check would skip for Team.
+				// TenantContextFromProject carries no end-user identity, so
+				// moving this last is safe for RLS.
+				r.Use(endUserMw.Handler)
 			}
 
 			// Rate limiting.
@@ -1856,7 +1861,6 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				} else {
 					r.Use(apiKeyMw.Handler)
 					r.Use(MaintenanceModeMiddleware)
-					r.Use(endUserMw.Handler)
 					// Key type and schema on the query context, as on /v1/db:
 					// a secret key is the service role here too (RLS and the
 					// handler's service-caller checks read it from there).
@@ -1874,6 +1878,11 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				// sdkTenantPoolMw put on the request (503 if a Team
 				// project has none), as the engine's resolver does.
 				r.Use(sdkTenantPoolMw)
+				// End-user ban recheck after sdkTenantPoolMw so it targets
+				// the project's real database (the dedicated pool for Team).
+				if !isDev {
+					r.Use(endUserMw.Handler)
+				}
 				storageHandler := storage.NewStorageHandler(s3Client, pool, query.NewQueryEngine(pool).WithPoolResolver(query.TenantPoolFromContext).WithCatalogPool(sdkCatalogPool)).
 					WithRetentionResolver(compliance.NewStorageRetentionService(pool)).
 					WithHoldChecker(compliance.NewHoldService(pool)).
