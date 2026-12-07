@@ -61,6 +61,60 @@ func TestRLS_DedicatedPgcrypto(t *testing.T) {
 		t.Fatalf("PgcryptoReady = %v, %v", ok, err)
 	}
 
+	// A fresh install (the bootstrap may already have made the schema).
+	if _, err := owner.Exec(ctx, `DROP SCHEMA ext_pgcrypto CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := PgcryptoReady(ctx, owner); err != nil || ok {
+		t.Fatalf("PgcryptoReady after drop = %v, %v", ok, err)
+	}
+	if err := EnsurePgcrypto(ctx, owner); err != nil {
+		t.Fatalf("EnsurePgcrypto, fresh: %v", err)
+	}
+
+	// Refused: another role may create objects in the schema (it sits
+	// before public on every tenant search path).
+	var gwRole string
+	if err := gateway.QueryRow(ctx, `SELECT current_user`).Scan(&gwRole); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `GRANT CREATE ON SCHEMA ext_pgcrypto TO `+quoteIdentTest(gwRole)); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePgcrypto(ctx, owner); err == nil || !strings.Contains(err.Error(), "other roles may create") {
+		t.Errorf("EnsurePgcrypto with CREATE granted to %s = %v, want a refusal", gwRole, err)
+	}
+	if _, err := owner.Exec(ctx, `REVOKE CREATE ON SCHEMA ext_pgcrypto FROM `+quoteIdentTest(gwRole)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refused: an extra function in the schema.
+	if _, err := owner.Exec(ctx, `CREATE FUNCTION ext_pgcrypto.extra() RETURNS int LANGUAGE sql AS 'SELECT 1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsurePgcrypto(ctx, owner); err == nil || !strings.Contains(err.Error(), "unexpected function") {
+		t.Errorf("EnsurePgcrypto with an extra function = %v, want a refusal", err)
+	}
+	if _, err := owner.Exec(ctx, `DROP FUNCTION ext_pgcrypto.extra()`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refused: pgcrypto lives in another schema.
+	if _, err := owner.Exec(ctx, `DROP SCHEMA ext_pgcrypto CASCADE;
+		CREATE SCHEMA pgc_elsewhere; ALTER EXTENSION pgcrypto SET SCHEMA pgc_elsewhere`); err != nil {
+		t.Fatal(err)
+	}
+	err := EnsurePgcrypto(ctx, owner)
+	if _, rerr := owner.Exec(ctx, `ALTER EXTENSION pgcrypto SET SCHEMA public; DROP SCHEMA pgc_elsewhere`); rerr != nil {
+		t.Fatal(rerr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "not public") {
+		t.Errorf("EnsurePgcrypto with pgcrypto elsewhere = %v, want a refusal", err)
+	}
+	if err := EnsurePgcrypto(ctx, owner); err != nil {
+		t.Fatalf("EnsurePgcrypto, restored: %v", err)
+	}
+
 	conn, err := gateway.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -88,3 +142,5 @@ func TestRLS_DedicatedPgcrypto(t *testing.T) {
 		t.Errorf("crypt round trip: match=%v err=%v", match, err)
 	}
 }
+
+func quoteIdentTest(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }

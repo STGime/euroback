@@ -389,8 +389,9 @@ func EnsurePgcrypto(ctx context.Context, db interface {
 		return fmt.Errorf("ensure pgcrypto: begin: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	// It's the customer's database: don't queue behind their locks.
-	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
+	// It's the customer's database: don't queue behind their locks, and
+	// don't run without a bound (the bootstrap passes its parent context).
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'`); err != nil {
 		return fmt.Errorf("ensure pgcrypto: %w", err)
 	}
 	if _, err := tx.Exec(ctx, dedicatedPgcryptoSQL); err != nil {

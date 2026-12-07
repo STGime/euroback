@@ -363,7 +363,9 @@ func main() {
 				// instances bootstrapped before it was part of the bootstrap.
 				// Only when the schema is missing; a failure doesn't hold up
 				// the function role's login.
-				if ok, err := dbprovider.PgcryptoReady(ctx, pool); err == nil && !ok {
+				if ok, err := dbprovider.PgcryptoReady(ctx, pool); err != nil {
+					slog.Warn("dedicated: could not check for ext_pgcrypto", "schema", schema, "error", err)
+				} else if !ok {
 					if err := dbprovider.EnsurePgcrypto(ctx, pool); err != nil {
 						slog.Error("dedicated: pgcrypto not installed", "schema", schema, "error", err)
 					} else {

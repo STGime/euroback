@@ -14,6 +14,10 @@
 -- applies it at bootstrap and, on instances without ext_pgcrypto, from its
 -- periodic pass (never again once the schema exists, so a customer's own
 -- changes on their database are left alone).
+--
+-- The verify block at the end expects a wrapper for every pgcrypto
+-- function: when the engine moves to a pgcrypto with new functions (e.g.
+-- PG17+), add their wrappers here and in a shared-cluster migration first.
 
 DO $check$
 DECLARE
@@ -29,7 +33,20 @@ BEGIN
     END IF;
 END$check$;
 
-CREATE SCHEMA IF NOT EXISTS ext_pgcrypto;
+-- Create the schema, or reuse one this role owns (a bootstrap run again);
+-- never one another role owns or may create objects in: every tenant
+-- search path puts ext_pgcrypto before public.
+DO $schema$
+DECLARE
+    v_owner oid;
+BEGIN
+    SELECT nspowner INTO v_owner FROM pg_namespace WHERE nspname = 'ext_pgcrypto';
+    IF v_owner IS NULL THEN
+        CREATE SCHEMA ext_pgcrypto;
+    ELSIF v_owner <> current_user::regrole THEN
+        RAISE EXCEPTION 'schema ext_pgcrypto exists and is owned by %, not %', v_owner::regrole, current_user;
+    END IF;
+END$schema$;
 REVOKE ALL ON SCHEMA ext_pgcrypto FROM PUBLIC;
 GRANT USAGE ON SCHEMA ext_pgcrypto TO PUBLIC;
 
@@ -175,8 +192,10 @@ GRANT EXECUTE ON FUNCTION ext_pgcrypto.armor(bytea, text[], text[]) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION ext_pgcrypto.dearmor(text) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION ext_pgcrypto.pgp_armor_headers(text) TO PUBLIC;
 
--- Every pgcrypto function (but gen_random_uuid, built into PostgreSQL) has
--- its wrapper.
+-- As 000170's check, with this role as the owner: every pgcrypto function
+-- (but gen_random_uuid, built into PostgreSQL) has its wrapper, which this
+-- role can run; the schema holds only the wrappers, each pinned and
+-- executable by every role; and only this role may create objects in it.
 DO $verify$
 DECLARE
     v_missing text;
@@ -186,12 +205,41 @@ BEGIN
       JOIN pg_depend d ON d.objid = p.oid AND d.classid = 'pg_proc'::regclass AND d.deptype = 'e'
       JOIN pg_extension e ON e.oid = d.refobjid AND e.extname = 'pgcrypto'
      WHERE p.proname <> 'gen_random_uuid'
-       AND NOT EXISTS (SELECT 1 FROM pg_proc w
-                        WHERE w.pronamespace = 'ext_pgcrypto'::regnamespace
-                          AND w.proname = p.proname
-                          AND w.proargtypes = p.proargtypes
-                          AND w.prosecdef);
+       AND (NOT has_function_privilege(current_user, p.oid, 'EXECUTE')
+            OR NOT EXISTS (SELECT 1 FROM pg_proc w
+                            WHERE w.pronamespace = 'ext_pgcrypto'::regnamespace
+                              AND w.proname = p.proname
+                              AND w.proargtypes = p.proargtypes
+                              AND w.prosecdef
+                              AND w.proowner = current_user::regrole));
     IF v_missing IS NOT NULL THEN
-        RAISE EXCEPTION 'ext_pgcrypto: no wrapper for %', v_missing;
+        RAISE EXCEPTION 'ext_pgcrypto: no wrapper, or % can''t execute: %', current_user, v_missing;
+    END IF;
+    SELECT string_agg(w.oid::regprocedure::text, ', ') INTO v_missing
+      FROM pg_proc w
+     WHERE w.pronamespace = 'ext_pgcrypto'::regnamespace
+       AND (NOT w.prosecdef OR w.proowner <> current_user::regrole
+            OR w.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+            OR NOT has_function_privilege('public', w.oid, 'EXECUTE')
+            OR NOT EXISTS (SELECT 1 FROM pg_proc p
+                             JOIN pg_depend d ON d.objid = p.oid AND d.classid = 'pg_proc'::regclass AND d.deptype = 'e'
+                             JOIN pg_extension e ON e.oid = d.refobjid AND e.extname = 'pgcrypto'
+                            WHERE p.proname = w.proname AND p.proargtypes = w.proargtypes
+                              AND p.prorettype = w.prorettype));
+    IF v_missing IS NOT NULL THEN
+        RAISE EXCEPTION 'ext_pgcrypto: unexpected function(s): %', v_missing;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = 'ext_pgcrypto'::regnamespace)
+       OR EXISTS (SELECT 1 FROM pg_type WHERE typnamespace = 'ext_pgcrypto'::regnamespace) THEN
+        RAISE EXCEPTION 'ext_pgcrypto: holds objects other than the wrappers';
+    END IF;
+    -- Granted CREATE (read from the ACL: superusers always have it).
+    SELECT string_agg(CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END, ', ') INTO v_missing
+      FROM pg_namespace n, aclexplode(n.nspacl) a
+     WHERE n.nspname = 'ext_pgcrypto'
+       AND a.privilege_type = 'CREATE'
+       AND a.grantee <> n.nspowner;
+    IF v_missing IS NOT NULL THEN
+        RAISE EXCEPTION 'ext_pgcrypto: other roles may create objects in it: %', v_missing;
     END IF;
 END$verify$;
