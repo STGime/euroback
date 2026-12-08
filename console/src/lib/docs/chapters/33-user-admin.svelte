@@ -129,7 +129,7 @@ export async function onboardCompany(company, employees) {
   return results
 }`;
 
-	const sqlDeleteCode = `-- A database function your scheduled job calls (SQL job: SELECT purge_inactive_users();)
+	const sqlDeleteCode = `-- Create it in the SQL editor; a scheduled SQL job calls it: SELECT purge_inactive_users();
 CREATE OR REPLACE FUNCTION purge_inactive_users() RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE n integer;
