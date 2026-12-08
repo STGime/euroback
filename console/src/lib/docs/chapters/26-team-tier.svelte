@@ -39,6 +39,7 @@
 					<li><strong>Self-serve restore</strong> from any snapshot, no support ticket. 1 restore per calendar month is included.</li>
 					<li><strong>Organizations + OIDC SSO</strong> so a company can share access under one identity provider — covered in the next chapter.</li>
 					<li><strong>Direct Postgres connection URL</strong> — the DSN reveal from chapter <a href="/docs/connect-db" class="text-eurobase-700 hover:underline cursor-pointer">25</a>.</li>
+					<li><strong>Signed compliance documents</strong> — a countersigned DPA / AVV with the technical and organisational measures, and a signed sub-processor confirmation, on request (section 5 below).</li>
 				</ul>
 
 				<div class="rounded-md bg-blue-50 border border-blue-200 p-3 text-xs text-blue-900">
@@ -130,7 +131,19 @@
 					walks that path in detail.
 				</p>
 
-				<h3 class="text-base font-semibold text-gray-900 pt-2">5. Known rough edges (beta)</h3>
+				<h3 class="text-base font-semibold text-gray-900 pt-2">5. Signed compliance documents</h3>
+				<p class="text-sm text-gray-700">
+					The DPA you accepted when you signed up is already a valid contract under Art. 28 GDPR. When your auditor,
+					board or customer needs a signed copy, open the Team project's <strong>Compliance</strong> page and click
+					<strong>Request signed documents</strong> in the <strong>Legal documents</strong> card. Choose the documents
+					(signed DPA / AVV with the technical and organisational measures, signed sub-processor confirmation, or
+					something else), the language (English or German), and give your company's legal name, address and who signs
+					on your side. We send the signed PDFs to your account's email address. The same card links the current DPA,
+					sub-processor list, Terms, SLA and Privacy Policy on every plan. More in chapter
+					<a href="/docs/compliance" class="text-eurobase-700 hover:underline cursor-pointer">17</a>.
+				</p>
+
+				<h3 class="text-base font-semibold text-gray-900 pt-2">6. Known rough edges (beta)</h3>
 				<ul class="list-disc pl-5 text-sm text-gray-700 space-y-1">
 					<li>No progress indicator during provisioning; refresh to check.</li>
 					<li>Downgrade Team → Free/Pro is not implemented. Once a project is on a dedicated instance, it stays there for the beta.</li>
