@@ -32,6 +32,9 @@ export interface SubProcessor {
 	privacy_url?: string;
 	cloud_act_risk: boolean;
 	added_at: string;
+	// Engaged only for projects that switch on one of enabled_by.
+	when_enabled?: boolean;
+	enabled_by?: string[];
 }
 
 export const load: PageServerLoad = async ({ fetch }) => {
