@@ -40,7 +40,7 @@ These are required for the platform to function for any customer.
 
 - **Role:** Hosting (Kubernetes Kapsule), managed PostgreSQL, transactional email (TEM), object storage (S3-compatible), managed Redis.
 - **Data location:** France (Paris region, DC-PAR1 / DC-PAR2).
-- **Certifications:** ISO 27001, ISO 27017, ISO 27018, HDS, SecNumCloud (where applicable).
+- **Certifications:** ISO 27001, HDS.
 - **DPA:** https://www.scaleway.com/en/data-protection-agreement/
 - **Privacy:** https://www.scaleway.com/en/privacy-policy/
 
@@ -103,6 +103,7 @@ These only process data when you enable the corresponding feature on your Projec
 
 ## Changelog
 
+- **9 December 2026** — Scaleway's certifications corrected to ISO 27001 and HDS (Scaleway's SecNumCloud qualification is still pending). No sub-processor change.
 - **v2.2 (30 November 2026)** — Added mailbox.org (Heinlein Hosting GmbH, Germany) for Eurobase's own mailboxes.
 - **v2.1 (2 October 2026)** — Doc-set version bumped in step with terms.md v2.1 (Free-tier non-commercial clause added in Terms §5). No sub-processor change.
 - **v2.0 (22 July 2026)** — Estonia re-incorporation; entity switched to Eurobase OÜ.
