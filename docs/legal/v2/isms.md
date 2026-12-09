@@ -85,11 +85,11 @@ The full register is internal; the top-tier residual risks summarised for custom
 
 | Surface | Algorithm | Notes |
 |-|-|-|
-| Data in transit — all HTTP endpoints | TLS 1.3 (fallback 1.2) | Managed by Scaleway load balancers. HSTS with 1-year max-age. |
-| Data in transit — SDK ↔ platform | TLS 1.3 | Same as above. |
-| Data at rest — Postgres | AES-256 (Scaleway managed) | Scaleway RDB default disk encryption. |
-| Data at rest — S3-compatible object storage | AES-256 (SSE-S3) | Scaleway managed. |
-| Vault secrets | AES-256-GCM with per-tenant key | Application-layer envelope encryption; key rotated per major release. |
+| Data in transit — all HTTP endpoints | TLS 1.2 and 1.3 | Terminated at the ingress controller behind a Scaleway load balancer. HSTS with 1-year max-age and includeSubDomains. |
+| Data in transit — SDK ↔ platform | TLS 1.2 and 1.3 | Same as above. |
+| Data at rest — Postgres | AES-256 (Scaleway managed) | Scaleway RDB encryption at rest, a setting per instance (off by default on Scaleway). Dedicated databases are created with it; the shared platform database has it switched on in a maintenance window. |
+| Data at rest — S3-compatible object storage | Not yet encrypted at rest | Scaleway's server-side encryption (SSE-ONE) is opt-in per bucket and not yet enabled on project buckets. Planned, together with re-encrypting existing objects. |
+| Vault secrets | AES-256-GCM with per-tenant key | Application-layer encryption; each project's key is derived (HKDF) from a platform master key held in a Kubernetes Secret. |
 | Platform JWT signing | HMAC-SHA256 | Secret in Kubernetes Secret; not in code, not in logs. |
 | Webhook signing | HMAC-SHA256 | Per-webhook secret; signature includes timestamp for replay protection. |
 | Unsubscribe token signing | HMAC-SHA256 | Domain-separated from JWT secret via SHA-256 derivation. |
@@ -168,25 +168,28 @@ None of the above are US-headquartered or US-owned. Full list in the sub-process
 
 | Scenario | RTO (recovery time objective) | RPO (recovery point objective) |
 |-|-|-|
-| Single-tenant data corruption | 4 hours (from PITR snapshot) | 5 minutes |
-| Platform-wide gateway outage | 30 minutes (Kubernetes rolling restart / rollback) | 0 minutes (no data loss — DB unaffected) |
-| Full Scaleway region loss (fr-par) | 4 hours | 24 hours (last cross-region backup) |
+| Single-tenant data corruption | Hours: restore the latest backup to a new instance, then copy the tenant's data back | Up to 24 hours (daily backup); on plans with their own database, the customer's last on-demand backup |
+| Platform-wide gateway outage | 30 minutes (Kubernetes restart / rollback) | 0 minutes (no data loss — DB unaffected) |
+| Shared platform database lost | Several hours: restore the latest backup to a new instance (restore time grows with database size) | Up to 24 hours |
+| Full Scaleway region loss (fr-par) | Days; no copy outside fr-par exists yet | Up to 24 hours only if backups are reachable; otherwise data since the last export |
 | Founder incapacitation | 90 days | n/a (handover to contact person under 1Password credential escrow) |
 
-The single-region worst case is the currently-highest residual risk in §3.2 and is being actively addressed by the fr-par → nl-ams evaluation. Update expected end of Q4 2026.
+A full loss of the fr-par region is the highest residual risk in §3.2: backups are kept in the same region. A copy of the backups in a second EU region is planned.
 
 ### 7.2 Backup regime
 
-- **Postgres**: Scaleway automated backups at 1-hour granularity, retained 7 days.
-- **Point-in-time recovery**: within any 7-day window at 1-minute resolution.
-- **Cross-region backup**: nightly encrypted snapshot to nl-ams (Scaleway Amsterdam). RPO 24 hours.
+- **Postgres**: Scaleway automated backups once a day, retained 7 days (dedicated databases: retention per plan).
+- **On-demand backups**: customers on plans with their own database can take one at any time (up to 5 a day) and restore it.
+- **Point-in-time recovery**: not available (Scaleway does not offer it for managed PostgreSQL).
+- **Cross-region backup**: none yet; backups stay in fr-par. Planned.
+- **Restore tests**: restores are rehearsed on separate instances before risky changes, following a runbook.
 - **Object storage**: Scaleway Object Storage cross-zone replication within fr-par (default).
 - **Code + build artefacts**: GitHub retention + Scaleway Container Registry; not required for RTO but supports rollback.
 
 ### 7.3 Testing
 
-- Quarterly disaster-recovery drill against a fresh Neon-style branch of the platform database. First formal drill: 15 October 2026.
-- Post-drill report attached to the ISMS review.
+- Restore drills: a backup of the platform database is restored onto a separate instance and checked against the source (first full drill: December 2026). Target: at least twice a year, and before any change to the database's storage or node type.
+- Drill results are recorded with the ISMS review.
 
 ---
 

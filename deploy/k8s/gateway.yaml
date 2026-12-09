@@ -114,17 +114,18 @@ spec:
                   name: eurobase-config
                   key: environment
             # Closes #173 (Tier-1 GDPR #1, data residency). These three
-            # values feed the DPA report's `data_flow` section. Defaults
-            # baked into the binary already match production, so the
-            # explicit values here are an operator attestation rather
-            # than a code requirement — see docs/compliance/data-
-            # residency.md for the contract.
+            # values feed the DPA report's `data_flow` section. They are
+            # an operator attestation: set each one only after the check
+            # in docs/compliance/data-residency.md passes.
+            # ENCRYPTION_AT_REST stays "false" until the database and the
+            # project buckets are both encrypted at rest; TLS_MIN is the
+            # lowest version the ingress accepts.
             - name: RESIDENCY_REGION
               value: "France (Scaleway DC-PAR1 / DC-PAR2)"
             - name: ENCRYPTION_AT_REST
-              value: "true"
+              value: "false"
             - name: TLS_MIN
-              value: "TLS 1.3"
+              value: "TLS 1.2"
             # Team-tier SDK routing: routes /v1/* traffic for
             # Team-tier / Legal-Team projects (HasDedicatedDB=true)
             # to the dedicated Scaleway RDB instance instead of the
