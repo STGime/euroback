@@ -789,7 +789,7 @@
 						</span>
 					</div>
 					{#if !report.data_flow.encryption_at_rest}
-						<p class="mt-1 text-xs text-gray-500">Encryption at rest is not yet confirmed for every place your data is stored (database and file storage). Data in transit always uses TLS 1.2 or later.</p>
+						<p class="mt-1 text-xs text-gray-500">Encryption at rest is not yet confirmed for all storage. Data in transit always uses TLS 1.2 or later.</p>
 					{/if}
 				</div>
 				<div class="sm:col-span-2">
