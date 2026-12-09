@@ -12,7 +12,7 @@ DPA report reflects only what the runtime can prove.
 
 ```
 RESIDENCY_REGION      "France (Scaleway DC-PAR1 / DC-PAR2)"
-ENCRYPTION_AT_REST    true
+ENCRYPTION_AT_REST    false
 TLS_MIN               "TLS 1.2"
 ```
 
@@ -158,7 +158,7 @@ After this PR, the `data_flow` section of `GET
 {
   "data_flow": {
     "storage_location": "France (Scaleway DC-PAR1 / DC-PAR2)",
-    "encryption_at_rest": true,
+    "encryption_at_rest": false,
     "encryption_in_transit": true,
     "tls_min": "TLS 1.2",
     "cross_border_transfers": false
@@ -187,7 +187,7 @@ When deploying to a new environment:
    visually compare the `data_flow` fields with the verification
    commands above.
 
-When a step would fail (e.g. a bucket without server-side encryption), **don't lie in the env vars** — set `TLS_MIN=""` and
-let the report reflect reality. The whole point of #173 is that the
+When a step would fail (e.g. a bucket without server-side encryption), **don't lie in the env vars** — set `ENCRYPTION_AT_REST=false` (or
+`TLS_MIN=""` for a missing TLS floor) and let the report reflect reality. The whole point of #173 is that the
 report is grep-able for what the runtime actually enforces, not what the
 deployment doc aspired to.
