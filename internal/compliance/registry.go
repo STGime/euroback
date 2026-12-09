@@ -74,9 +74,9 @@ type ComplianceService struct {
 //
 // All three fields are populated by env vars on the gateway
 // (RESIDENCY_REGION / ENCRYPTION_AT_REST / TLS_MIN). The defaults
-// returned by DefaultResidencyConfig() match production today, so an
-// operator who forgets to set them gets the truth as-is rather than a
-// lie. See docs/compliance/data-residency.md for the chain.
+// returned by DefaultResidencyConfig() claim no more than is always
+// true, so an operator who forgets to set them under-claims rather
+// than over-claims. See docs/compliance/data-residency.md for the chain.
 type ResidencyConfig struct {
 	// StorageLocation is the human-readable jurisdiction, e.g.
 	// "France (Scaleway DC-PAR1 / DC-PAR2)". Drives DPA report's
@@ -84,26 +84,26 @@ type ResidencyConfig struct {
 	StorageLocation string
 
 	// EncryptionAtRest reports whether all customer-data volumes
-	// (Postgres RDB, Object Storage, etcd) are encrypted at rest by
-	// the underlying provider. On Scaleway this is always true, but
-	// the env var lets the runtime *assert* the operator's intent
-	// rather than have the report quietly lie.
+	// (Postgres RDB, Object Storage) are encrypted at rest. On Scaleway
+	// that is a per-instance / per-bucket setting, off by default, so
+	// the operator asserts it only after checking (see
+	// docs/compliance/data-residency.md).
 	EncryptionAtRest bool
 
-	// TLSMin is the floor enforced at the ingress, e.g. "TLS 1.3".
+	// TLSMin is the lowest TLS version the ingress accepts, e.g. "TLS 1.2".
 	// Empty string means "operator did not assert" and the report
 	// surfaces "unknown" rather than claiming a floor it can't prove.
 	TLSMin string
 }
 
-// DefaultResidencyConfig returns the production posture (FR + at-rest
-// + TLS 1.3). Useful as a fallback so a missing env var gives the
-// real shipped configuration, not "unknown" everywhere.
+// DefaultResidencyConfig returns the conservative posture (FR, no
+// at-rest claim, TLS 1.2): a missing env var must never make the report
+// claim more than has been checked.
 func DefaultResidencyConfig() ResidencyConfig {
 	return ResidencyConfig{
 		StorageLocation:  "France (Scaleway DC-PAR1 / DC-PAR2)",
-		EncryptionAtRest: true,
-		TLSMin:           "TLS 1.3",
+		EncryptionAtRest: false,
+		TLSMin:           "TLS 1.2",
 	}
 }
 
@@ -119,7 +119,7 @@ func DefaultResidencyConfig() ResidencyConfig {
 //	ENCRYPTION_AT_REST    → ResidencyConfig.EncryptionAtRest
 //	                        (any of "1","true","yes","on" → true;
 //	                         "0","false","no","off" → false;
-//	                         anything else → default true with WARN)
+//	                         anything else → default false with WARN)
 //	TLS_MIN               → ResidencyConfig.TLSMin
 //	                        (only "TLS 1.2" / "TLS 1.3" pass through;
 //	                         other non-empty values are normalised to

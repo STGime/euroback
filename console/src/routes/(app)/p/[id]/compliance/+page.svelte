@@ -788,6 +788,9 @@
 							In transit
 						</span>
 					</div>
+					{#if !report.data_flow.encryption_at_rest}
+						<p class="mt-1 text-xs text-gray-500">Encryption at rest is not yet confirmed for all storage. Data in transit always uses TLS 1.2 or later.</p>
+					{/if}
 				</div>
 				<div class="sm:col-span-2">
 					<p class="text-xs font-medium uppercase tracking-wider text-gray-500">Cross-Border Transfers</p>

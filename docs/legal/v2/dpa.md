@@ -87,7 +87,7 @@ We remain fully liable to Customer for the acts and omissions of our sub-process
 
 ## 8. International transfers
 
-Eurobase processes Customer Data in the European Union by default. The only routine non-EU transfer is when Customer enables a US-based OAuth provider (Google, GitHub) for its own end-users; in that case the transfer relies on the **EU-US Data Privacy Framework** and on the supplementary measures the providers publish. Customer can keep its Project EU-only by leaving those OAuth providers disabled.
+Eurobase processes Customer Data in the European Union by default. The only routine non-EU transfer is when Customer enables a sign-in provider based in the United States (Google, GitHub, Apple, Microsoft or LinkedIn) for its own end-users; in that case the transfer relies on the **EU-US Data Privacy Framework** and on the supplementary measures the providers publish. Customer can keep its Project EU-only by leaving those sign-in providers disabled.
 
 If we ever propose a non-EU transfer outside this scope, we will use a transfer mechanism approved under Chapter V GDPR (e.g. SCCs) and notify Customer in advance under Section 7.
 
@@ -95,7 +95,7 @@ If we ever propose a non-EU transfer outside this scope, we will use a transfer 
 
 On Customer's reasonable written request, and not more than once per year, Eurobase will:
 
-- Provide our latest TOMs documentation, security certifications, and pen-test summaries;
+- Provide our latest TOMs documentation, our sub-processors' security certifications, and summaries of any penetration tests carried out;
 - Answer reasonable written questions about our compliance with this DPA.
 
 Where that information is not sufficient to demonstrate compliance, or where a supervisory authority requires it, Eurobase will allow an audit of its own systems, processes and records by Customer or an independent auditor bound by confidentiality, at Customer's expense and with at least 30 days' notice. Such audits are carried out remotely or by document review wherever possible. The once-per-year limit does not apply to audits required by a supervisory authority or following a personal-data breach affecting Customer Data.
@@ -150,20 +150,20 @@ The exact subset that applies to a given Project depends on the features the Cus
 **Integrity**
 - Bcrypt password hashing (cost 12).
 - Audit log of administrative actions in the platform console.
-- Database backups managed by Scaleway, restore-from-backup and on-demand-snapshot paths available (see Recovery objectives below).
+- Daily database backups managed by Scaleway, kept for a period that depends on the plan; on plans with their own database, Customer can also take on-demand backups and restore them (see Recovery objectives below).
 
 **Availability and resilience**
-- Managed PostgreSQL with automated failover (when Customer enables HA).
-- Kubernetes Kapsule cluster with multi-node redundancy and auto-healing.
-- Periodic backup restore tests (see `docs/runbooks/backup-pitr-test.md` and the monthly automated regression at `deploy/k8s/backup-pitr-monthly-test-cronjob.yaml`).
-- **Recovery objectives (measured, not aspirational).** Numbers below come from `scripts/ops/monthly-backup-pitr-test.sh` runs against a throwaway Scaleway RDB instance; procedure documented in the runbook. Same runbook, same script re-measures on the 1st of every month once the monthly CronJob's ops image lands.
-    - **RTO** — measured restore time at ~5 MB dataset: **16 seconds** (fixed provisioning + plumbing overhead — dominates at small data volumes). Restore time increases with database size; for Team-tier workloads above ~100 MB, Eurobase provides a bespoke measurement on request rather than a linear extrapolation. Test executed 2026-09-06 via the customer-facing `backup create → backup restore` path.
-    - **RPO** — **up to 24 hours** between the scheduled backups Scaleway RDB takes automatically. Team-tier customers can take on-demand snapshots at any point to reduce this window to a duration of their own choosing — a snapshot taken immediately before a risky migration reduces the RPO on that specific recovery to seconds. Tighter default guarantees (continuous replication to a warm standby) are a deliberate future scope-out on cost grounds, not a technical limit.
+- Managed PostgreSQL (Scaleway) on single-node instances; there is no standby replica or automatic failover to another node.
+- Managed Kubernetes (Scaleway Kapsule) that restarts failed services automatically.
+- Backup restore tests carried out periodically, following a documented runbook.
+- **Recovery objectives.**
+    - **RTO** — no fixed restore time is guaranteed. Restoring a backup takes from minutes for a small database to several hours for a large one; Eurobase gives an estimate for Customer's database on request.
+    - **RPO** — **up to 24 hours**, the interval between the daily backups Scaleway takes automatically. On plans with their own database, Customer can take an on-demand backup at any time (for example just before a risky migration), which shortens the RPO for that recovery to the moment of the backup. Continuous replication to a standby is not offered.
 
 **Process**
 - Vulnerability monitoring and timely patching (e.g. CVE-2026-31431 mitigated within hours of disclosure).
 - Documented incident-response runbook; 24-hour breach-notification SLA to Controllers.
-- Access to production restricted by SSO and audit-logged.
+- Access to production limited to named Eurobase personnel with individual accounts; administrative actions in the platform are audit-logged.
 - Personnel sign confidentiality undertakings; access reviews quarterly (when team size warrants).
 
 **Customer-facing endpoints to assist Art. 12–22 requests**
@@ -173,16 +173,19 @@ The exact subset that applies to a given Project depends on the features the Cus
 
 ## Annex 3 — Authorised sub-processors
 
-The current list, with country, role, security certifications, and a link to each provider's own DPA, is published at **/legal/sub-processors**. As of 30 November 2026:
+The current list, with country, role, security certifications, and a link to each provider's own DPA, is published at **/legal/sub-processors**. As of 9 December 2026:
 
 | Sub-processor | Country | Role | Certs |
 |---|---|---|---|
-| Scaleway SAS | France | Hosting, managed PostgreSQL, object storage, transactional email, Kubernetes | ISO 27001, HDS, SecNumCloud (where applicable) |
+| Scaleway SAS | France | Hosting, managed PostgreSQL, object storage, transactional email, Kubernetes | ISO 27001, HDS |
 | mailbox.org (Heinlein Hosting GmbH) | Germany | Eurobase's own mailboxes, including support correspondence | ISO 27001, BSI C5 Type 1 |
 | GatewayAPI (OnlineCity ApS) | Denmark | SMS for phone authentication (when Customer enables it) | ISO 27001 |
 | Mollie B.V. | Netherlands | Payment processing (when paid plans are active) | PCI DSS Level 1 |
 | Google LLC | United States | Google OAuth (when Customer enables it for its own end-users) | EU-US DPF, ISO 27001, SOC 2 |
 | GitHub, Inc. (Microsoft) | United States | GitHub OAuth (when Customer enables it for its own end-users) | EU-US DPF, SOC 2 |
+| Apple Inc. | United States | Sign in with Apple (when Customer enables it for its own end-users) | EU-US DPF |
+| Microsoft Corporation | United States | Sign in with Microsoft (when Customer enables it for its own end-users) | EU-US DPF |
+| LinkedIn Corporation | United States | Sign in with LinkedIn (when Customer enables it for its own end-users) | EU-US DPF |
 
 Eurobase will give Customer at least 30 days' notice before adding or replacing any of these.
 
