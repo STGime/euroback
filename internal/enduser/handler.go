@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/eurobase/euroback/internal/locale"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -247,9 +248,28 @@ func HandleSignOut(svc *AuthService) http.HandlerFunc {
 			return
 		}
 
+		// Body is optional: a bare sign-out (no refresh_token) is valid and
+		// relies on the access token to identify the session. Tolerate an
+		// empty body; only reject malformed JSON.
 		var req RefreshRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 			http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
+			return
+		}
+
+		// Identify the caller from the access token, if present and valid,
+		// so a bare sign-out (no refresh_token) still ends the session.
+		var userID string
+		if ah := r.Header.Get("Authorization"); strings.HasPrefix(ah, "Bearer ") {
+			if claims, verr := auth.ValidateEndUserJWT(strings.TrimPrefix(ah, "Bearer "), pc.JWTSecret); verr == nil {
+				userID = claims.UserID
+			}
+		}
+
+		if userID == "" && req.RefreshToken == "" {
+			// Nothing identifies a session — before, this silently returned
+			// 200 and revoked nothing (logout that didn't log out).
+			http.Error(w, `{"error":"sign-out requires a valid access token or a refresh_token"}`, http.StatusBadRequest)
 			return
 		}
 
@@ -261,7 +281,19 @@ func HandleSignOut(svc *AuthService) http.HandlerFunc {
 		// mid-sign-out must not cancel it.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), signOutTimeout)
 		defer cancel()
-		if err := svc.SignOut(ctx, pc.SchemaName, req.RefreshToken); err != nil {
+
+		// A refresh_token in the body means "sign out THIS session" — honour
+		// it (per-device logout), even when an access token is also present
+		// (the SDK sends both). Only a bare sign-out with just the access
+		// token revokes ALL the user's sessions (the token has no per-session
+		// id to target one).
+		var err error
+		if req.RefreshToken != "" {
+			err = svc.SignOut(ctx, pc.SchemaName, req.RefreshToken)
+		} else {
+			err = svc.SignOutAll(ctx, pc.SchemaName, userID)
+		}
+		if err != nil {
 			slog.Error("signout failed", "error", err, "project_id", pc.ProjectID)
 			writeJSON(w, map[string]string{"error": "sign-out failed, try again"}, http.StatusInternalServerError)
 			return

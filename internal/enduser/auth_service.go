@@ -116,11 +116,15 @@ type AuthService struct {
 	// passwordChangedHook, when set (tests), is called instead of sending
 	// the "password changed" notice.
 	passwordChangedHook func(projectID, userEmail string)
+
+	// banCache backs IsBanned (the data-plane suspension recheck). Short
+	// TTL so a suspend takes effect quickly without a DB hit per request.
+	banCache *ttlCache
 }
 
 // NewAuthService creates a new end-user auth service.
 func NewAuthService(pool *pgxpool.Pool) *AuthService {
-	return &AuthService{pool: pool}
+	return &AuthService{pool: pool, banCache: newTTLCache(banCacheTTL, banCacheMaxEntries)}
 }
 
 // SetEmailService sets the email service for sending verification/reset emails.
@@ -520,6 +524,23 @@ func (s *AuthService) SignOut(ctx context.Context, schemaName, rawRefreshToken s
 	})
 }
 
+// SignOutAll revokes every live refresh token for userID — a full sign-out
+// across all that user's sessions/devices. Used when sign-out is
+// authenticated by the access token (so a bare POST /v1/auth/signout, with
+// no refresh_token in the body, still ends the session instead of silently
+// no-op'ing). Idempotent.
+func (s *AuthService) SignOutAll(ctx context.Context, schemaName, userID string) error {
+	q := fmt.Sprintf(
+		`UPDATE %s.refresh_tokens SET revoked_at = now()
+		 WHERE user_id = $1::uuid AND revoked_at IS NULL`,
+		quoteIdent(schemaName),
+	)
+	return s.asService(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, q, userID)
+		return err
+	})
+}
+
 // GetUser retrieves an end-user by ID.
 func (s *AuthService) GetUser(ctx context.Context, schemaName, userID string) (*User, error) {
 	var user User
@@ -573,12 +594,29 @@ func (s *AuthService) createRefreshToken(ctx context.Context, schemaName, userID
 	return rawToken, nil
 }
 
+// accessTokenMaxTTLSeconds caps an end-user access token's lifetime,
+// independent of the project's (longer, revocable) session_duration. Access
+// tokens carry no jti and aren't individually revocable, so this bounds the
+// exposure of a leaked / signed-out / just-suspended token; clients renew
+// with the refresh token. 1 hour.
+const accessTokenMaxTTLSeconds = 3600
+
 // generateAccessToken creates an end-user access token, signed with HS256
 // or ES256 depending on ENDUSER_JWT_ALG (auth.SignEndUserToken, #809).
 func generateAccessToken(userID, email, projectID, secret string, sessionDurationSecs int) (string, int, error) {
 	expiresIn := sessionDurationSecs
 	if expiresIn <= 0 {
 		expiresIn = 3600 // fallback to 1 hour
+	}
+	// Cap the access token well below the session. Access tokens carry no
+	// jti and aren't individually revocable, so this bounds how long a
+	// leaked, signed-out, or just-suspended token keeps working on the data
+	// plane; the client renews with the refresh token (the real, revocable
+	// session, which suspend/sign-out revoke). Before this, the access
+	// token lived the full session_duration (up to 7 days by default), so a
+	// banned or signed-out user kept reading and writing for up to a week.
+	if expiresIn > accessTokenMaxTTLSeconds {
+		expiresIn = accessTokenMaxTTLSeconds
 	}
 	now := time.Now()
 
