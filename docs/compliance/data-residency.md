@@ -52,8 +52,10 @@ Rules:
 - Dedicated databases are created with encryption on (`ensureEncrypted`
   in `internal/dbprovider`); provisioning fails rather than hand out an
   instance without it.
-- The shared cluster must have it switched on in a maintenance window
-  (the instance restarts).
+- The shared cluster has it on since December 2026 (switched on in a
+  maintenance window; the instance restarts). Dedicated databases
+  created before encryption at create was added are switched on the
+  same way.
 - Project buckets need SSE-ONE on the bucket, plus a rewrite of objects
   uploaded before that, before storage counts as encrypted.
 - Set `ENCRYPTION_AT_REST=true` only once the PostgreSQL and Object
