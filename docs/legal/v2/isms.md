@@ -87,7 +87,7 @@ The full register is internal; the top-tier residual risks summarised for custom
 |-|-|-|
 | Data in transit — all HTTP endpoints | TLS 1.2 and 1.3 | Terminated at the ingress controller behind a Scaleway load balancer. HSTS with 1-year max-age and includeSubDomains. |
 | Data in transit — SDK ↔ platform | TLS 1.2 and 1.3 | Same as above. |
-| Data at rest — Postgres | AES-256 (Scaleway managed) | Scaleway RDB encryption at rest, a setting per instance (off by default on Scaleway). On for the shared platform database since December 2026. Dedicated databases are created with it; ones created before that are switched on in a maintenance window. |
+| Data at rest — Postgres | AES-256 (Scaleway managed) | Scaleway RDB encryption at rest, a setting per instance (off by default on Scaleway). On for the shared platform database since December 2026. Dedicated databases created since December 2026 have it from creation. |
 | Vault secrets | AES-256-GCM with per-tenant key | Application-layer encryption; each project's key is derived (HKDF) from a platform master key held in a Kubernetes Secret. |
 | Platform JWT signing | HMAC-SHA256 | Secret in Kubernetes Secret; not in code, not in logs. |
 | Webhook signing | HMAC-SHA256 | Per-webhook secret; signature includes timestamp for replay protection. |
