@@ -183,6 +183,12 @@ func BootstrapDedicated(
 	}
 	logger.Info("dedicated bootstrap SQL applied")
 
+	// Step 1b: pgcrypto + ext_pgcrypto, as on the shared cluster. Not
+	// fatal: the worker's periodic pass installs it when it's missing.
+	if err := EnsurePgcrypto(ctx, conn); err != nil {
+		logger.Error("dedicated bootstrap: pgcrypto not installed; the worker retries", "error", err)
+	}
+
 	// Step 2: set the runtime password. Deterministic — every
 	// bootstrap call for the same project sets the identical
 	// value, so concurrent runners can't diverge Scaleway from
@@ -364,5 +370,44 @@ func FuncRoleReady(ctx context.Context, db interface {
 	err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)
 		AND to_regprocedure(quote_ident($2) || '.runner_vault_get(text)') IS NOT NULL`,
 		schema+"_func", schema).Scan(&ok)
+	return ok, err
+}
+
+//go:embed dedicated_pgcrypto.sql
+var dedicatedPgcryptoSQL string
+
+// EnsurePgcrypto installs pgcrypto and its ext_pgcrypto wrappers on a
+// dedicated instance, as its owner, laid out as on the shared cluster
+// (migration 000170), so project SQL that uses digest(), crypt() … runs
+// the same on both. Idempotent; refuses (error) when pgcrypto already
+// lives in a schema other than public.
+func EnsurePgcrypto(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("ensure pgcrypto: begin: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	// It's the customer's database: don't queue behind their locks, and
+	// don't run without a bound (the bootstrap passes its parent context).
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'`); err != nil {
+		return fmt.Errorf("ensure pgcrypto: %w", err)
+	}
+	if _, err := tx.Exec(ctx, dedicatedPgcryptoSQL); err != nil {
+		return fmt.Errorf("apply dedicated_pgcrypto.sql: %w", err)
+	}
+	return tx.Commit(ctx)
+}
+
+// PgcryptoReady reports whether the ext_pgcrypto schema exists on a
+// dedicated instance. The worker's periodic pass only runs EnsurePgcrypto
+// when it doesn't, so it never redoes what a customer changed on their
+// own database.
+func PgcryptoReady(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) (bool, error) {
+	var ok bool
+	err := db.QueryRow(ctx, `SELECT to_regnamespace('ext_pgcrypto') IS NOT NULL`).Scan(&ok)
 	return ok, err
 }
