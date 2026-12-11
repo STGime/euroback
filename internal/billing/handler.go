@@ -243,6 +243,8 @@ func HandleNewProjectCheckout(svc *Service) http.HandlerFunc {
 				writeJSONError(w, http.StatusServiceUnavailable, "team_checkout_unavailable", "Team projects can't be bought yet")
 			case errors.Is(err, ErrProPlusCheckoutDisabled):
 				writeJSONError(w, http.StatusServiceUnavailable, "pro_plus_checkout_unavailable", "Pro+ projects can't be bought yet")
+			case errors.Is(err, ErrProPlusAccessRequired):
+				writeJSONError(w, http.StatusForbidden, "pro_plus_access_required", "Pro+ is available to selected accounts for now")
 			case errors.Is(err, ErrPlanNotPriced):
 				writeJSONError(w, http.StatusBadRequest, "plan_not_priced", "this plan is not available for direct checkout")
 			case errors.Is(err, ErrSlugTaken):
@@ -293,16 +295,21 @@ type configResponse struct {
 	// TeamCheckout: Team can be paid for (TEAM_CHECKOUT_ENABLED); the
 	// console shows the Team payment buttons only then.
 	TeamCheckout bool `json:"team_checkout"`
-	// ProPlusCheckout: Pro+ can be bought (PRO_PLUS_CHECKOUT_ENABLED);
-	// the console offers Pro+ only then.
+	// ProPlusCheckout: the caller can buy Pro+ (PRO_PLUS_CHECKOUT_ENABLED,
+	// and pro_plus_access in allowlist mode); the console offers Pro+
+	// only then.
 	ProPlusCheckout bool `json:"pro_plus_checkout"`
+	// ProPlusRenewal: an existing Pro+ project can be paid for
+	// (PRO_PLUS_CHECKOUT_ENABLED true or allowlist; the allowlist only
+	// limits new Pro+ projects). The project billing page uses this.
+	ProPlusRenewal bool `json:"pro_plus_renewal"`
 }
 
 // HandleGetConfig is GET /platform/billing/config. Returns the
 // current billing feature-flag state and Mollie environment so the
 // console can render a test-mode banner on billing surfaces. Kept
-// deliberately shallow — no secrets, no per-user state — so it's
-// cheap to hit on every billing-page mount.
+// deliberately shallow — no secrets; the only per-user field is
+// pro_plus_checkout (one indexed lookup in allowlist mode).
 //
 // Unlike the other billing handlers, this one does NOT 503 when
 // billing is disabled — the console needs to know that fact to
@@ -315,7 +322,8 @@ func HandleGetConfig(svc *Service) http.HandlerFunc {
 			Enabled:         svc.Enabled(),
 			Mode:            svc.Mode(),
 			TeamCheckout:    svc.Enabled() && svc.config.TeamCheckoutEnabled,
-			ProPlusCheckout: svc.ProPlusCheckoutOpen(),
+			ProPlusCheckout: svc.ProPlusListedFor(r),
+			ProPlusRenewal:  svc.Enabled() && svc.config.ProPlusCheckoutEnabled,
 		})
 	}
 }

@@ -288,6 +288,8 @@ export interface SignupUserEntry {
 	project_count: number;
 	team_beta_access: boolean;
 	legal_team_beta_access: boolean;
+	/** May buy Pro+ while PRO_PLUS_CHECKOUT_ENABLED=allowlist. */
+	pro_plus_access: boolean;
 	/** Product updates reach this address: verified, not opted out,
 	 *  not bounced, not a reserved domain. */
 	mailable: boolean;
@@ -2895,6 +2897,20 @@ export class EurobaseAPI {
 		});
 	}
 
+	// ---- Pro+ allowlist (PRO_PLUS_CHECKOUT_ENABLED=allowlist) ----
+
+	async adminGrantProPlusAccess(userId: string): Promise<void> {
+		return this.fetch(`/platform/admin/pro-plus-access/${encodeURIComponent(userId)}`, {
+			method: 'POST'
+		});
+	}
+
+	async adminRevokeProPlusAccess(userId: string): Promise<void> {
+		return this.fetch(`/platform/admin/pro-plus-access/${encodeURIComponent(userId)}`, {
+			method: 'DELETE'
+		});
+	}
+
 	/**
 	 * Send an HTML email to one or more recipients. Server validates each
 	 * address is either on public.platform_allowlist OR has a
@@ -3738,8 +3754,12 @@ export interface BillingConfig {
 	mode: 'test' | 'live' | '';
 	/** Team can be paid for (new projects and beta projects converting). */
 	team_checkout?: boolean;
-	/** Pro+ can be bought (PRO_PLUS_CHECKOUT_ENABLED). */
+	/** This account can buy a new Pro+ project (PRO_PLUS_CHECKOUT_ENABLED,
+	 *  and Pro+ access in allowlist mode). */
 	pro_plus_checkout?: boolean;
+	/** An existing Pro+ project can be paid for (renewal, subscribing
+	 *  again), whatever the allowlist. */
+	pro_plus_renewal?: boolean;
 }
 
 /** Live subscription for a project, returned by

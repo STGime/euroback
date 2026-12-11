@@ -1001,6 +1001,10 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 			r.Get("/legal-team-beta", tenant.AdminListLegalTeamBetaUsers(pool))
 			r.Post("/legal-team-beta/{id}", tenant.AdminGrantLegalTeamBeta(pool))
 			r.Delete("/legal-team-beta/{id}", tenant.AdminRevokeLegalTeamBeta(pool))
+			// Pro+ allowlist (PRO_PLUS_CHECKOUT_ENABLED=allowlist).
+			r.Get("/pro-plus-access", tenant.AdminListProPlusAccessUsers(pool))
+			r.Post("/pro-plus-access/{id}", tenant.AdminGrantProPlusAccess(pool))
+			r.Delete("/pro-plus-access/{id}", tenant.AdminRevokeProPlusAccess(pool))
 			// Signup-users dashboard (public-beta launch observability).
 			// One row per platform_users + derived plan / MRR / project count.
 			r.Get("/signup-users", tenant.AdminListSignupUsers(pool))
@@ -1059,7 +1063,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				})
 			}
 			if limitsSvc != nil {
-				r.Get("/plans", plans.HandleGetPlans(limitsSvc, billingSvc.ProPlusCheckoutOpen))
+				r.Get("/plans", plans.HandleGetPlans(limitsSvc, billingSvc.ProPlusListedFor))
 			}
 		})
 

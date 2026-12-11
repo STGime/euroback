@@ -56,6 +56,10 @@ Rules:
   maintenance window; the instance restarts). A dedicated database
   created before encryption at create was added has it only once it is
   switched on the same way; check each one with the command above.
+- Buckets of projects with a database of their own (Pro+, Team, Legal
+  Team) get SSE-ONE when they are created. If that keeps failing, ops
+  get an alert to switch it on by hand (the project stays up). Buckets
+  created before that, and Free and Pro buckets, have it off.
 - Project buckets need SSE-ONE on the bucket, plus a rewrite of objects
   uploaded before that, before storage counts as encrypted.
 - Set `ENCRYPTION_AT_REST=true` only once the PostgreSQL and Object

@@ -55,10 +55,16 @@ export const PRO_PLUS_PRICE_LABEL = '€49/mo';
  */
 export function dedicatedCheckoutOpen(
 	plan: string | null | undefined,
-	cfg: { enabled?: boolean; team_checkout?: boolean; pro_plus_checkout?: boolean } | null | undefined
+	cfg:
+		| { enabled?: boolean; team_checkout?: boolean; pro_plus_checkout?: boolean; pro_plus_renewal?: boolean }
+		| null
+		| undefined
 ): boolean {
 	if (!cfg?.enabled) return false;
-	if (plan === 'pro_plus') return !!cfg.pro_plus_checkout;
+	// pro_plus_renewal: paying for an existing Pro+ project, open to its
+	// owner in allowlist mode too (pro_plus_checkout is only about buying
+	// a new one). Falls back for a gateway without the field.
+	if (plan === 'pro_plus') return !!(cfg.pro_plus_renewal ?? cfg.pro_plus_checkout);
 	if (plan === 'team') return !!cfg.team_checkout;
 	return false;
 }
