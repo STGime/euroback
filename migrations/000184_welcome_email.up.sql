@@ -1,4 +1,4 @@
--- 000180_welcome_email.up.sql
+-- 000184_welcome_email.up.sql
 --
 -- The welcome email to a project's app users (auth_config
 -- send_welcome_email, off by default) goes out once per user. This table

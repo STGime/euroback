@@ -110,7 +110,7 @@ func TestEmailLog_ProductionRoles(t *testing.T) {
 		t.Errorf("after cleanup: %+v", entries)
 	}
 
-	// The password-changed notice (#822) and the welcome email (000180)
+	// The password-changed notice (#822) and the welcome email (000184)
 	// are accepted flows; unknown ones aren't.
 	for _, flow := range []string{FlowPasswordChanged, FlowWelcome} {
 		if _, err := admin.Exec(ctx, `INSERT INTO public.project_email_log (project_id, flow, recipient, outcome)
