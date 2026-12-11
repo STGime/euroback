@@ -800,6 +800,19 @@ func main() {
 	// 404-as-success.
 	workers.StartDeprovisionSweeper(ctx, pool, riverClient)
 
+	// ── Missing dedicated database ──
+	// Hourly: a Pro+ / Team / Legal Team project whose provisioning job
+	// was never queued (CreateProject only logs a failed enqueue) gets it
+	// queued now, and ops get an alert.
+	{
+		alertURL := os.Getenv("DISCORD_ALERTS_WEBHOOK")
+		workers.StartMissingDatabaseSweeper(ctx, pool, riverClient, func(title, description string) {
+			tenant.PostDiscordAlert(alertURL, "missing_db", map[string]any{
+				"title": "🟠 " + title, "description": description, "color": 0xf59e0b,
+			})
+		})
+	}
+
 	// ── Backup-schedule reconcile sweeper (M3 follow-up, #457) ──
 	// Hourly ticker: fans out ReconcileBackupScheduleArgs jobs
 	// (100/tick) for project_databases rows where

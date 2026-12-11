@@ -215,6 +215,9 @@ type Payment struct {
 	Status         string  `json:"status"`
 	Amount         Amount  `json:"amount"`
 	AmountRefunded *Amount `json:"amountRefunded,omitempty"`
+	// AmountRemaining is what can still be refunded; it drops as soon as
+	// a refund is created, before the refund is paid out.
+	AmountRemaining *Amount `json:"amountRemaining,omitempty"`
 	// AmountChargedBack is the total charged back by the cardholder's
 	// bank; Mollie omits it while that is zero. A chargeback leaves the
 	// payment's status at "paid".

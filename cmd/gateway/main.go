@@ -799,7 +799,9 @@ func main() {
 		// checkout (#406). Same shape as the downgrade sweep;
 		// unresolved rows past 24h are deleted, resolved-but-stale
 		// rows are logged for ops attention.
-		pendingSweeper := billing.NewPendingSweeper(pool)
+		// A checkout with a payment the webhook didn't finish is
+		// resumed by the sweep (ResumePendingActivation).
+		pendingSweeper := billing.NewPendingSweeper(pool).WithResume(billingSvc.ResumePendingActivation)
 		pendingSweeper.StartLoop(ctx)
 	}
 
