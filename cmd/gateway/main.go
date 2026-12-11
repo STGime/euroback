@@ -769,14 +769,17 @@ func main() {
 	// writes, and the invoice-render JOIN on it). Migration 000106
 	// REVOKEs billing_profiles from gateway, so those queries will
 	// fail 42501 without this — see PR #443 review.
+	proPlusOn, proPlusAllowlist := proPlusCheckoutMode(os.Getenv("PRO_PLUS_CHECKOUT_ENABLED"))
 	billingSvc := billing.NewService(pool, mollieClient, billing.Config{
 		ConsoleBaseURL: consoleBaseURL,
 		WebhookBaseURL: platformBaseURL,
 		Mode:           string(mollieEnv),
 		// Buying a Team project (#1060); off until Team launches.
 		TeamCheckoutEnabled: os.Getenv("TEAM_CHECKOUT_ENABLED") == "true",
-		// Buying a Pro+ project (#1057); off until Pro+ launches.
-		ProPlusCheckoutEnabled: os.Getenv("PRO_PLUS_CHECKOUT_ENABLED") == "true",
+		// Buying a Pro+ project (#1057): off, allowlisted accounts only,
+		// or everyone (proPlusCheckoutMode).
+		ProPlusCheckoutEnabled: proPlusOn,
+		ProPlusAllowlistOnly:   proPlusAllowlist,
 	}, billingEnabled).WithMetrics(metricsReg).WithStorage(s3Client).WithInvoiceMailer(emailService).WithDeveloperPool(developerPool).
 		WithOpsAlerts(os.Getenv("DISCORD_ALERTS_WEBHOOK"))
 	if billingEnabled {
@@ -1000,5 +1003,23 @@ func parseLogLevel(level string) slog.Level {
 		return slog.LevelError
 	default:
 		return slog.LevelInfo
+	}
+}
+
+// proPlusCheckoutMode reads PRO_PLUS_CHECKOUT_ENABLED: "true" opens Pro+
+// to every account, "allowlist" to accounts with pro_plus_access only;
+// unset or "false" keeps it off. Any other value keeps it off and is
+// logged (fail closed).
+func proPlusCheckoutMode(v string) (on, allowlistOnly bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true":
+		return true, false
+	case "allowlist":
+		return true, true
+	case "", "false":
+		return false, false
+	default:
+		slog.Error("PRO_PLUS_CHECKOUT_ENABLED has an unknown value; Pro+ checkout stays off", "value", v)
+		return false, false
 	}
 }

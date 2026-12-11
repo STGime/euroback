@@ -56,15 +56,33 @@ func TestNewProjectCheckout_ProPlus(t *testing.T) {
 		if _, err := off.NewProjectCheckout(ctx, owner, req); !errors.Is(err, ErrProPlusCheckoutDisabled) {
 			t.Fatalf("Pro+ checkout (%s): err = %v, want ErrProPlusCheckoutDisabled", name, err)
 		}
-		if off.ProPlusCheckoutOpen() {
-			t.Errorf("ProPlusCheckoutOpen (%s) = true", name)
+		if off.ProPlusCheckoutOpenFor(ctx, owner) {
+			t.Errorf("ProPlusCheckoutOpenFor (%s) = true", name)
 		}
+	}
+	// Allowlist mode: refused (before any payment) until the account has
+	// pro_plus_access.
+	allow := NewService(pool, client, Config{ProPlusCheckoutEnabled: true, ProPlusAllowlistOnly: true}, true).WithProjectCreator(creator)
+	if _, err := allow.NewProjectCheckout(ctx, owner, req); !errors.Is(err, ErrProPlusAccessRequired) {
+		t.Fatalf("Pro+ checkout (allowlist, no access): err = %v, want ErrProPlusAccessRequired", err)
+	}
+	if allow.ProPlusCheckoutOpenFor(ctx, owner) {
+		t.Error("ProPlusCheckoutOpenFor (allowlist, no access) = true")
 	}
 	if len(fake.createdPay) != 0 {
 		t.Fatalf("refused checkout created %d Mollie payments", len(fake.createdPay))
 	}
-	if !svc.ProPlusCheckoutOpen() {
-		t.Fatal("ProPlusCheckoutOpen = false with the flag on")
+	if _, err := pool.Exec(ctx, `UPDATE platform_users SET pro_plus_access = true WHERE id = $1`, owner); err != nil {
+		t.Fatal(err)
+	}
+	if !allow.ProPlusCheckoutOpenFor(ctx, owner) {
+		t.Fatal("ProPlusCheckoutOpenFor (allowlist, with access) = false")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE platform_users SET pro_plus_access = false WHERE id = $1`, owner); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.ProPlusCheckoutOpenFor(ctx, owner) {
+		t.Fatal("ProPlusCheckoutOpenFor = false with the flag on")
 	}
 	// The Pro+ flag doesn't open Team.
 	teamReq := NewProjectCheckoutRequest{Name: "T", Slug: slug + "-t", Region: "fr-par", Plan: "team"}

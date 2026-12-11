@@ -285,6 +285,8 @@ export interface SignupUserEntry {
 	project_count: number;
 	team_beta_access: boolean;
 	legal_team_beta_access: boolean;
+	/** May buy Pro+ while PRO_PLUS_CHECKOUT_ENABLED=allowlist. */
+	pro_plus_access: boolean;
 	/** Product updates reach this address: verified, not opted out,
 	 *  not bounced, not a reserved domain. */
 	mailable: boolean;
@@ -2888,6 +2890,20 @@ export class EurobaseAPI {
 
 	async adminRevokeLegalTeamBeta(userId: string): Promise<void> {
 		return this.fetch(`/platform/admin/legal-team-beta/${encodeURIComponent(userId)}`, {
+			method: 'DELETE'
+		});
+	}
+
+	// ---- Pro+ allowlist (PRO_PLUS_CHECKOUT_ENABLED=allowlist) ----
+
+	async adminGrantProPlusAccess(userId: string): Promise<void> {
+		return this.fetch(`/platform/admin/pro-plus-access/${encodeURIComponent(userId)}`, {
+			method: 'POST'
+		});
+	}
+
+	async adminRevokeProPlusAccess(userId: string): Promise<void> {
+		return this.fetch(`/platform/admin/pro-plus-access/${encodeURIComponent(userId)}`, {
 			method: 'DELETE'
 		});
 	}

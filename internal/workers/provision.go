@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/eurobase/euroback/internal/jobs"
+	"github.com/eurobase/euroback/internal/plans"
 	"github.com/eurobase/euroback/internal/storage"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
@@ -40,6 +41,23 @@ func (w *ProvisionProjectWorker) Work(ctx context.Context, job *river.Job[jobs.P
 		logger.Error("failed to create s3 bucket", "error", err)
 		w.markFailed(ctx, args.ProjectID)
 		return fmt.Errorf("create s3 bucket: %w", err)
+	}
+	// Plans with a database of their own (Pro+, Team, Legal Team) also
+	// get their files encrypted at rest. Run on every attempt, after
+	// CreateBucket (which succeeds without doing anything when an
+	// earlier attempt created the bucket), so a retry finishes it.
+	if plans.IsDedicatedPlan(args.Plan) {
+		if err := w.S3.EnableDefaultEncryption(ctx, bucketName); err != nil {
+			logger.Error("failed to enable s3 bucket encryption", "bucket", bucketName,
+				"attempt", job.Attempt, "max_attempts", job.MaxAttempts, "error", err)
+			// River retries the job; the project is marked failed only
+			// when no attempt is left, so a passing error doesn't take
+			// a paid project offline.
+			if job.Attempt >= job.MaxAttempts {
+				w.markFailed(ctx, args.ProjectID)
+			}
+			return fmt.Errorf("enable s3 bucket encryption: %w", err)
+		}
 	}
 
 	logger.Info("async project provisioning completed successfully")

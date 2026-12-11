@@ -138,6 +138,48 @@ func (s *S3Client) CreateBucketWithObjectLock(ctx context.Context, bucketName st
 	return nil
 }
 
+// EnableDefaultEncryption turns on server-side encryption at rest for
+// every object written to the bucket from now on (Scaleway SSE-ONE:
+// PutBucketEncryption with AES256, keys managed by Scaleway), then reads
+// the setting back. Objects uploaded before it stay as they are.
+// Idempotent. A server without bucket encryption (Garage, the
+// local-dev / test S3) answers NotImplemented, which is accepted with a
+// warning; Scaleway implements it, so any other error fails.
+func (s *S3Client) EnableDefaultEncryption(ctx context.Context, bucketName string) error {
+	_, err := s.client.PutBucketEncryption(ctx, &s3.PutBucketEncryptionInput{
+		Bucket: aws.String(bucketName),
+		ServerSideEncryptionConfiguration: &types.ServerSideEncryptionConfiguration{
+			Rules: []types.ServerSideEncryptionRule{{
+				ApplyServerSideEncryptionByDefault: &types.ServerSideEncryptionByDefault{
+					SSEAlgorithm: types.ServerSideEncryptionAes256,
+				},
+			}},
+		},
+	})
+	if err != nil {
+		var apiErr interface{ ErrorCode() string } // smithy.APIError
+		if errors.As(err, &apiErr) && apiErr.ErrorCode() == "NotImplemented" {
+			slog.Warn("s3 server doesn't implement bucket encryption; bucket left unencrypted", "bucket", bucketName)
+			return nil
+		}
+		return fmt.Errorf("enable encryption on bucket %s: %w", bucketName, err)
+	}
+	out, err := s.client.GetBucketEncryption(ctx, &s3.GetBucketEncryptionInput{Bucket: aws.String(bucketName)})
+	if err != nil {
+		return fmt.Errorf("read encryption of bucket %s: %w", bucketName, err)
+	}
+	if out.ServerSideEncryptionConfiguration != nil {
+		for _, r := range out.ServerSideEncryptionConfiguration.Rules {
+			if r.ApplyServerSideEncryptionByDefault != nil && r.ApplyServerSideEncryptionByDefault.SSEAlgorithm != "" {
+				slog.Info("s3 bucket encryption on", "bucket", bucketName,
+					"algorithm", string(r.ApplyServerSideEncryptionByDefault.SSEAlgorithm))
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("bucket %s: encryption not on after enabling it", bucketName)
+}
+
 // DeleteBucket deletes all objects in the bucket, then deletes the bucket itself.
 func (s *S3Client) DeleteBucket(ctx context.Context, bucketName string) error {
 	slog.Info("deleting s3 bucket", "bucket", bucketName)

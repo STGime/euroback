@@ -90,7 +90,7 @@ func TestHandleGetPlans_ProPlusBehindFlag_DB(t *testing.T) {
 		t.Skipf("cannot ping: %v", err)
 	}
 	svc := NewLimitsService(pool)
-	listed := func(open func() bool) []string {
+	listed := func(open func(*http.Request) bool) []string {
 		rec := httptest.NewRecorder()
 		HandleGetPlans(svc, open)(rec, httptest.NewRequest(http.MethodGet, "/platform/config/plans", nil))
 		if rec.Code != http.StatusOK {
@@ -106,12 +106,12 @@ func TestHandleGetPlans_ProPlusBehindFlag_DB(t *testing.T) {
 		}
 		return names
 	}
-	for name, open := range map[string]func() bool{"nil": nil, "closed": func() bool { return false }} {
+	for name, open := range map[string]func(*http.Request) bool{"nil": nil, "closed": func(*http.Request) bool { return false }} {
 		if got := listed(open); slices.Contains(got, "pro_plus") || !slices.Contains(got, "pro") {
 			t.Errorf("%s: plans = %v, want pro without pro_plus", name, got)
 		}
 	}
-	if got := listed(func() bool { return true }); !slices.Contains(got, "pro_plus") {
+	if got := listed(func(*http.Request) bool { return true }); !slices.Contains(got, "pro_plus") {
 		t.Errorf("open: plans = %v, want pro_plus listed", got)
 	}
 }

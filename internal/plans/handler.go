@@ -59,12 +59,13 @@ func HandleGetUsage(svc *LimitsService, pool *pgxpool.Pool) http.HandlerFunc {
 }
 
 // HandleGetPlans returns an HTTP handler that responds with all available
-// plan limits as a JSON array. Pro+ is listed only while it can be bought
-// (listProPlus: PRO_PLUS_CHECKOUT_ENABLED); nil means never.
-func HandleGetPlans(svc *LimitsService, listProPlus func() bool) http.HandlerFunc {
+// plan limits as a JSON array. Pro+ is listed only while the caller can
+// buy it (listProPlus: PRO_PLUS_CHECKOUT_ENABLED, and pro_plus_access in
+// allowlist mode); nil means never.
+func HandleGetPlans(svc *LimitsService, listProPlus func(*http.Request) bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		hide := "pro_plus"
-		if listProPlus != nil && listProPlus() {
+		if listProPlus != nil && listProPlus(r) {
 			hide = ""
 		}
 		rows, err := svc.pool.Query(r.Context(),

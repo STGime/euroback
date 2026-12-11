@@ -456,6 +456,8 @@
 					return 'Paid plans are temporarily unavailable. Create a Free project or contact support.';
 				case 'pro_plus_checkout_unavailable':
 					return 'Pro+ projects can\'t be bought right now. Please try again later or write to contact@eurobase.app.';
+				case 'pro_plus_access_required':
+					return 'Pro+ is open to selected accounts for now. Write to contact@eurobase.app if you\'d like to try it.';
 				case 'team_checkout_unavailable':
 					return 'Team projects can\'t be bought right now. Please try again later or write to contact@eurobase.app.';
 				case 'team_beta_ended':
