@@ -1,15 +1,12 @@
 package tenant
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/eurobase/euroback/internal/audit"
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -18,23 +15,6 @@ import (
 // platform_users.pro_plus_access can see and buy Pro+ projects. Same
 // shape as the Legal-Team beta handlers; kept as a file of its own so
 // "who can buy Pro+" stays one search.
-
-// UserHasProPlusAccess reads platform_users.pro_plus_access. A missing
-// user has no access.
-func UserHasProPlusAccess(ctx context.Context, pool *pgxpool.Pool, userID string) (bool, error) {
-	if userID == "" {
-		return false, nil
-	}
-	var granted bool
-	err := pool.QueryRow(ctx,
-		`SELECT COALESCE(pro_plus_access, false) FROM public.platform_users WHERE id = $1::uuid`,
-		userID,
-	).Scan(&granted)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return granted, err
-}
 
 // AdminListProPlusAccessUsers lists every account with Pro+ access and
 // the number of active Pro+ projects it owns. Superadmin only (gated

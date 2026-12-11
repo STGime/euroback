@@ -72,3 +72,16 @@ func TestEnableDefaultEncryption(t *testing.T) {
 		})
 	}
 }
+
+func TestIsScaleway(t *testing.T) {
+	for ep, want := range map[string]bool{
+		"https://s3.fr-par.scw.cloud": true,
+		"https://S3.NL-AMS.SCW.CLOUD": true,
+		"http://localhost:3900":       false,
+		"http://garage:3900":          false,
+	} {
+		if got := (&S3Client{endpoint: ep}).isScaleway(); got != want {
+			t.Errorf("isScaleway(%q) = %v, want %v", ep, got, want)
+		}
+	}
+}

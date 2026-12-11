@@ -3751,8 +3751,12 @@ export interface BillingConfig {
 	mode: 'test' | 'live' | '';
 	/** Team can be paid for (new projects and beta projects converting). */
 	team_checkout?: boolean;
-	/** Pro+ can be bought (PRO_PLUS_CHECKOUT_ENABLED). */
+	/** This account can buy a new Pro+ project (PRO_PLUS_CHECKOUT_ENABLED,
+	 *  and Pro+ access in allowlist mode). */
 	pro_plus_checkout?: boolean;
+	/** An existing Pro+ project can be paid for (renewal, subscribing
+	 *  again), whatever the allowlist. */
+	pro_plus_renewal?: boolean;
 }
 
 /** Live subscription for a project, returned by

@@ -299,6 +299,10 @@ type configResponse struct {
 	// and pro_plus_access in allowlist mode); the console offers Pro+
 	// only then.
 	ProPlusCheckout bool `json:"pro_plus_checkout"`
+	// ProPlusRenewal: an existing Pro+ project can be paid for
+	// (PRO_PLUS_CHECKOUT_ENABLED true or allowlist; the allowlist only
+	// limits new Pro+ projects). The project billing page uses this.
+	ProPlusRenewal bool `json:"pro_plus_renewal"`
 }
 
 // HandleGetConfig is GET /platform/billing/config. Returns the
@@ -319,6 +323,7 @@ func HandleGetConfig(svc *Service) http.HandlerFunc {
 			Mode:            svc.Mode(),
 			TeamCheckout:    svc.Enabled() && svc.config.TeamCheckoutEnabled,
 			ProPlusCheckout: svc.ProPlusListedFor(r),
+			ProPlusRenewal:  svc.Enabled() && svc.config.ProPlusCheckoutEnabled,
 		})
 	}
 }

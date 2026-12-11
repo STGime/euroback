@@ -252,9 +252,21 @@ func main() {
 
 	// ── Register River workers ──
 	riverWorkers := river.NewWorkers()
+	alertsWebhook := os.Getenv("DISCORD_ALERTS_WEBHOOK")
 	river.AddWorker(riverWorkers, &workers.ProvisionProjectWorker{
 		S3:     s3Client,
 		DBPool: pool,
+		OnEncryptionFailure: func(ctx context.Context, projectID, slug string, err error) {
+			msg := err.Error()
+			if len(msg) > 200 {
+				msg = msg[:200] + "…"
+			}
+			tenant.PostDiscordAlert(alertsWebhook, "bucket_encryption_failed", map[string]any{
+				"title":       "🟠 Bucket encryption could not be switched on",
+				"description": fmt.Sprintf("**%s** (`%s`): the project is up, but its bucket `eurobase-%s` is not encrypted. Switch SSE-ONE on by hand (`aws s3api put-bucket-encryption`).\n`%s`", slug, projectID, slug, msg),
+				"color":       0xf59e0b,
+			})
+		},
 	})
 	// Exports read tenant tables as eurobase_developer itself (no SET
 	// ROLE): it owns the tables legacy MCP DDL created and, via INHERIT,

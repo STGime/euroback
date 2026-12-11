@@ -144,7 +144,8 @@ func (s *S3Client) CreateBucketWithObjectLock(ctx context.Context, bucketName st
 // the setting back. Objects uploaded before it stay as they are.
 // Idempotent. A server without bucket encryption (Garage, the
 // local-dev / test S3) answers NotImplemented, which is accepted with a
-// warning; Scaleway implements it, so any other error fails.
+// warning; on Scaleway (endpoint *.scw.cloud) every error fails,
+// NotImplemented included.
 func (s *S3Client) EnableDefaultEncryption(ctx context.Context, bucketName string) error {
 	_, err := s.client.PutBucketEncryption(ctx, &s3.PutBucketEncryptionInput{
 		Bucket: aws.String(bucketName),
@@ -158,7 +159,7 @@ func (s *S3Client) EnableDefaultEncryption(ctx context.Context, bucketName strin
 	})
 	if err != nil {
 		var apiErr interface{ ErrorCode() string } // smithy.APIError
-		if errors.As(err, &apiErr) && apiErr.ErrorCode() == "NotImplemented" {
+		if errors.As(err, &apiErr) && apiErr.ErrorCode() == "NotImplemented" && !s.isScaleway() {
 			slog.Warn("s3 server doesn't implement bucket encryption; bucket left unencrypted", "bucket", bucketName)
 			return nil
 		}
@@ -178,6 +179,11 @@ func (s *S3Client) EnableDefaultEncryption(ctx context.Context, bucketName strin
 		}
 	}
 	return fmt.Errorf("bucket %s: encryption not on after enabling it", bucketName)
+}
+
+// isScaleway reports whether the client talks to Scaleway Object Storage.
+func (s *S3Client) isScaleway() bool {
+	return strings.Contains(strings.ToLower(s.endpoint), ".scw.cloud")
 }
 
 // DeleteBucket deletes all objects in the bucket, then deletes the bucket itself.
