@@ -29,6 +29,9 @@ on:
       - internal/workers/email_bounces*.go
       - internal/email/bounce_blocks*.go
       - internal/email/service.go
+      - internal/email/handler.go
+      - internal/email/sender*.go
+      - internal/email/template_locale*.go
       - internal/email/locale*.go
       - internal/email/locales/**
       - internal/locale/**
@@ -173,7 +176,7 @@ jobs:
           EMAIL_LOG_TEST_ADMIN_URL: postgres://postgres:export-ci-ephemeral@localhost:5432/eurobase?sslmode=disable
           EMAIL_LOG_TEST_GATEWAY_URL: postgres://eurobase_gateway:localdev@localhost:5432/eurobase?sslmode=require
           EMAIL_LOG_TEST_DEVELOPER_URL: postgres://eurobase_developer:localdev@localhost:5432/eurobase?sslmode=require
-        run: go test -count=1 -v ./internal/email/ -run 'TestEmailLog_ProductionRoles|TestBounceBlocks_ProductionRoles|TestSenderLoad_TestSendGetsPassword'
+        run: go test -count=1 -v ./internal/email/ -run 'TestEmailLog_ProductionRoles|TestBounceBlocks_ProductionRoles|TestSenderLoad_TestSendGetsPassword|TestTemplateLocales'
 
       # The SQL log (000139): the gateway may only insert, the developer
       # pool lists and cleans up.

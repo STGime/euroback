@@ -146,10 +146,13 @@ func TestEnglishTemplatesUnchanged(t *testing.T) {
 }
 
 func TestExpiresInCustomBodyStaysEnglish(t *testing.T) {
-	if expiresIn("de", "", "24h") != "24 Stunden" {
+	if expiresIn("de", customTemplate{}, "24h") != "24 Stunden" {
 		t.Error("built-in template: want the translated duration")
 	}
-	if expiresIn("de", "<p>{{.ExpiresIn}}</p>", "24h") != "24 hours" {
-		t.Error("custom body: want the English duration, as before languages existed")
+	if expiresIn("de", customTemplate{BodyHTML: "<p>{{.ExpiresIn}}</p>"}, "24h") != "24 hours" {
+		t.Error("custom body for all languages: want the English duration, as before languages existed")
+	}
+	if expiresIn("de", customTemplate{BodyHTML: "<p>{{.ExpiresIn}}</p>", Locale: "de"}, "24h") != "24 Stunden" {
+		t.Error("custom body written in German: want the German duration")
 	}
 }

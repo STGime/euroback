@@ -2459,37 +2459,38 @@ export class EurobaseAPI {
 
 	// ---- Email template management ----
 
-	/** List all email templates for a project. */
-	async listEmailTemplates(projectId: string): Promise<EmailTemplate[]> {
-		return this.fetch<EmailTemplate[]>(`/platform/projects/${projectId}/email-templates`);
+	/** List all email templates for a project, as an app user with
+	 *  `locale` gets them ('' = the version for all languages). */
+	async listEmailTemplates(projectId: string, locale = ''): Promise<EmailTemplate[]> {
+		return this.fetch<EmailTemplate[]>(`/platform/projects/${projectId}/email-templates${localeQuery(locale)}`);
 	}
 
-	/** Update (upsert) a custom email template. */
-	async updateEmailTemplate(projectId: string, type: string, data: { subject: string; body_html: string }): Promise<{ status: string }> {
-		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}`, {
+	/** Update (upsert) a custom email template in `locale` ('' = all languages). */
+	async updateEmailTemplate(projectId: string, type: string, data: { subject: string; body_html: string }, locale = ''): Promise<{ status: string }> {
+		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}${localeQuery(locale)}`, {
 			method: 'PUT',
 			body: JSON.stringify(data)
 		});
 	}
 
-	/** Delete a custom email template (reset to default). */
-	async deleteEmailTemplate(projectId: string, type: string): Promise<{ status: string }> {
-		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}`, {
+	/** Delete a custom email template in `locale` ('' = all languages). */
+	async deleteEmailTemplate(projectId: string, type: string, locale = ''): Promise<{ status: string }> {
+		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}${localeQuery(locale)}`, {
 			method: 'DELETE'
 		});
 	}
 
-	/** Preview a rendered email template. */
-	async previewEmailTemplate(projectId: string, type: string, data: { subject: string; body_html: string }): Promise<{ subject: string; body: string }> {
-		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}/preview`, {
+	/** Preview a rendered email template in `locale`. */
+	async previewEmailTemplate(projectId: string, type: string, data: { subject: string; body_html: string }, locale = ''): Promise<{ subject: string; body: string }> {
+		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}/preview${localeQuery(locale)}`, {
 			method: 'POST',
 			body: JSON.stringify(data)
 		});
 	}
 
-	/** Send a test email using the current template. */
-	async testEmailTemplate(projectId: string, type: string): Promise<{ status: string; sent_to: string }> {
-		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}/test`, {
+	/** Send a test email: the template an app user with `locale` gets. */
+	async testEmailTemplate(projectId: string, type: string, locale = ''): Promise<{ status: string; sent_to: string }> {
+		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}/test${localeQuery(locale)}`, {
 			method: 'POST'
 		});
 	}
@@ -3257,6 +3258,16 @@ export interface EmailTemplate {
 	subject: string;
 	body_html: string;
 	is_custom: boolean;
+	/** Where subject / body_html come from for the language asked for:
+	 *  a custom version in that language, the custom version for all
+	 *  languages, or the built-in template in that language. */
+	source: 'language' | 'all_languages' | 'default';
+	/** The language described ('' = all languages). */
+	locale: string;
+	/** Languages with a custom version of their own. */
+	custom_locales: string[];
+	/** Whether a custom version for all languages exists. */
+	has_all_languages: boolean;
 }
 
 export interface EndUser {
@@ -3864,3 +3875,8 @@ export interface UpgradeRecord {
 }
 
 export const api = new EurobaseAPI();
+
+/** `?locale=xx` for the email template routes; nothing for all languages. */
+function localeQuery(locale: string): string {
+	return locale ? `?locale=${encodeURIComponent(locale)}` : '';
+}

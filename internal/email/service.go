@@ -315,18 +315,18 @@ func (s *EmailService) sendVerificationEmail(ctx context.Context, projectID, pro
 		return Delivery{}, fmt.Errorf("store verification token: %w", err)
 	}
 
-	customSubject, customHTML, err := s.loadCustomTemplate(ctx, projectID, "verification")
+	lang := s.Locale(ctx, projectID, schemaName, userID)
+	custom, err := s.loadCustomTemplate(ctx, projectID, "verification", lang)
 	if err != nil {
 		slog.Warn("failed to load custom template, using default", "error", err)
 	}
 
-	lang := s.Locale(ctx, projectID, schemaName, userID)
 	actionURL := linkWithLocale(ctx, appendTokenQuery(redirectURL, rawToken), lang)
-	subject, body, err := RenderTemplateLocale("verification", lang, customSubject, customHTML, TemplateData{
+	subject, body, err := RenderTemplateLocale("verification", lang, custom.Subject, custom.BodyHTML, TemplateData{
 		UserEmail:   userEmail,
 		ProjectName: s.displayName(ctx, projectID, projectName),
 		ActionURL:   actionURL,
-		ExpiresIn:   expiresIn(lang, customHTML, "24h"),
+		ExpiresIn:   expiresIn(lang, custom, "24h"),
 	})
 	if err != nil {
 		return Delivery{Locale: lang}, fmt.Errorf("render verification email: %w", err)
@@ -361,18 +361,18 @@ func (s *EmailService) sendPasswordResetEmail(ctx context.Context, projectID, pr
 		return Delivery{}, fmt.Errorf("store password reset token: %w", err)
 	}
 
-	customSubject, customHTML, err := s.loadCustomTemplate(ctx, projectID, "password_reset")
+	lang := s.Locale(ctx, projectID, schemaName, userID)
+	custom, err := s.loadCustomTemplate(ctx, projectID, "password_reset", lang)
 	if err != nil {
 		slog.Warn("failed to load custom template, using default", "error", err)
 	}
 
-	lang := s.Locale(ctx, projectID, schemaName, userID)
 	actionURL := linkWithLocale(ctx, appendTokenQuery(redirectURL, rawToken), lang)
-	subject, body, err := RenderTemplateLocale("password_reset", lang, customSubject, customHTML, TemplateData{
+	subject, body, err := RenderTemplateLocale("password_reset", lang, custom.Subject, custom.BodyHTML, TemplateData{
 		UserEmail:   userEmail,
 		ProjectName: s.displayName(ctx, projectID, projectName),
 		ActionURL:   actionURL,
-		ExpiresIn:   expiresIn(lang, customHTML, "1h"),
+		ExpiresIn:   expiresIn(lang, custom, "1h"),
 	})
 	if err != nil {
 		return Delivery{Locale: lang}, fmt.Errorf("render password reset email: %w", err)
@@ -393,12 +393,12 @@ func (s *EmailService) SendPasswordChangedEmail(ctx context.Context, projectID, 
 }
 
 func (s *EmailService) sendPasswordChangedEmail(ctx context.Context, projectID, projectName, schemaName, userID, userEmail string) (Delivery, error) {
-	customSubject, customHTML, err := s.loadCustomTemplate(ctx, projectID, "password_changed")
+	lang := s.Locale(ctx, projectID, schemaName, userID)
+	custom, err := s.loadCustomTemplate(ctx, projectID, "password_changed", lang)
 	if err != nil {
 		slog.Warn("failed to load custom template, using default", "error", err)
 	}
-	lang := s.Locale(ctx, projectID, schemaName, userID)
-	subject, body, err := RenderTemplateLocale("password_changed", lang, customSubject, customHTML, TemplateData{
+	subject, body, err := RenderTemplateLocale("password_changed", lang, custom.Subject, custom.BodyHTML, TemplateData{
 		UserEmail:   userEmail,
 		ProjectName: s.displayName(ctx, projectID, projectName),
 	})
@@ -434,18 +434,18 @@ func (s *EmailService) sendMagicLinkEmail(ctx context.Context, projectID, projec
 		return Delivery{}, fmt.Errorf("store magic link token: %w", err)
 	}
 
-	customSubject, customHTML, err := s.loadCustomTemplate(ctx, projectID, "magic_link")
+	lang := s.Locale(ctx, projectID, schemaName, userID)
+	custom, err := s.loadCustomTemplate(ctx, projectID, "magic_link", lang)
 	if err != nil {
 		slog.Warn("failed to load custom template, using default", "error", err)
 	}
 
-	lang := s.Locale(ctx, projectID, schemaName, userID)
 	actionURL := linkWithLocale(ctx, appendTokenQuery(redirectURL, rawToken), lang)
-	subject, body, err := RenderTemplateLocale("magic_link", lang, customSubject, customHTML, TemplateData{
+	subject, body, err := RenderTemplateLocale("magic_link", lang, custom.Subject, custom.BodyHTML, TemplateData{
 		UserEmail:   userEmail,
 		ProjectName: s.displayName(ctx, projectID, projectName),
 		ActionURL:   actionURL,
-		ExpiresIn:   expiresIn(lang, customHTML, "15m"),
+		ExpiresIn:   expiresIn(lang, custom, "15m"),
 	})
 	if err != nil {
 		return Delivery{Locale: lang}, fmt.Errorf("render magic link email: %w", err)
@@ -664,30 +664,47 @@ func ProjectDisplayName(ctx context.Context, pool *pgxpool.Pool, projectID strin
 	return name, err
 }
 
-func (s *EmailService) loadCustomTemplate(ctx context.Context, projectID, templateType string) (string, string, error) {
-	var subject, bodyHTML string
-	err := s.pool.QueryRow(ctx,
-		`SELECT subject, body_html FROM public.email_templates
-		 WHERE project_id = $1 AND template_type = $2`,
-		projectID, templateType,
-	).Scan(&subject, &bodyHTML)
-	if err != nil {
-		if err == pgx.ErrNoRows {
-			return "", "", nil
-		}
-		return "", "", err
+// customTemplate is a project's custom auth email template. Locale is the
+// language it was written for ("" = all languages without their own).
+type customTemplate struct {
+	Subject, BodyHTML, Locale string
+}
+
+// customTemplateFor returns the project's custom template of templateType
+// for lang: the version written in lang, else the one for all languages
+// (locale ""), else none (zero value, nil).
+func customTemplateFor(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, projectID, templateType, lang string) (customTemplate, error) {
+	var t customTemplate
+	err := q.QueryRow(ctx,
+		`SELECT subject, body_html, locale FROM public.email_templates
+		 WHERE project_id = $1 AND template_type = $2 AND locale IN ($3, '')
+		 ORDER BY locale = '' LIMIT 1`,
+		projectID, templateType, lang,
+	).Scan(&t.Subject, &t.BodyHTML, &t.Locale)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return customTemplate{}, nil
+	}
+	return t, err
+}
+
+func (s *EmailService) loadCustomTemplate(ctx context.Context, projectID, templateType, lang string) (customTemplate, error) {
+	t, err := customTemplateFor(ctx, s.pool, projectID, templateType, lang)
+	if err != nil || t.BodyHTML == "" && t.Subject == "" {
+		return customTemplate{}, err
 	}
 	// Saved on a plan that included them, but the project has since
 	// moved off it: send the default. A failed plan lookup keeps the
 	// custom template (a paying project most likely; cosmetic either way).
 	if s.templateGate != nil {
 		if gerr := s.templateGate.CheckCustomTemplates(ctx, projectID); errors.Is(gerr, plans.ErrNotOnPlan) {
-			return "", "", nil
+			return customTemplate{}, nil
 		} else if gerr != nil {
 			slog.Warn("custom templates: plan check failed, using the saved template", "project_id", projectID, "error", gerr)
 		}
 	}
-	return subject, bodyHTML, nil
+	return t, nil
 }
 
 func generateToken() (string, string, error) {
@@ -763,10 +780,11 @@ func appendLocaleQuery(link, lang string) string {
 }
 
 // expiresIn is the {{.ExpiresIn}} text: in the email's language for the
-// built-in templates, English (as before languages existed) for a
-// project's custom body, which may be written in any language.
-func expiresIn(lang, customHTML, key string) string {
-	if customHTML != "" {
+// built-in templates and for a custom body written for that language;
+// English (as before languages existed) for a custom body for all
+// languages, which may be written in any language.
+func expiresIn(lang string, custom customTemplate, key string) string {
+	if custom.BodyHTML != "" && custom.Locale == "" {
 		return Duration(locale.Default, key)
 	}
 	return Duration(lang, key)
