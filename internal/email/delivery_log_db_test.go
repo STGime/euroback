@@ -110,10 +110,13 @@ func TestEmailLog_ProductionRoles(t *testing.T) {
 		t.Errorf("after cleanup: %+v", entries)
 	}
 
-	// The password-changed notice (#822) is an accepted flow; unknown ones aren't.
-	if _, err := admin.Exec(ctx, `INSERT INTO public.project_email_log (project_id, flow, recipient, outcome)
-		VALUES ($1, $2, 'p****@example.com', 'sent')`, projectID, FlowPasswordChanged); err != nil {
-		t.Errorf("flow %s: %v", FlowPasswordChanged, err)
+	// The password-changed notice (#822) and the welcome email (000184)
+	// are accepted flows; unknown ones aren't.
+	for _, flow := range []string{FlowPasswordChanged, FlowWelcome} {
+		if _, err := admin.Exec(ctx, `INSERT INTO public.project_email_log (project_id, flow, recipient, outcome)
+			VALUES ($1, $2, 'p****@example.com', 'sent')`, projectID, flow); err != nil {
+			t.Errorf("flow %s: %v", flow, err)
+		}
 	}
 	if _, err := admin.Exec(ctx, `INSERT INTO public.project_email_log (project_id, flow, recipient, outcome)
 		VALUES ($1, 'no_such_flow', 'x', 'sent')`, projectID); err == nil || !strings.Contains(err.Error(), "check constraint") {

@@ -64,6 +64,7 @@
 	let emailVerificationUrl = $state('');
 	let appName = $state('');
 	let emailLocale = $state('');
+	let sendWelcomeEmail = $state(false);
 	let passwordResetUrl = $state('');
 	let magicLinkUrl = $state('');
 	// #630: end-user passkeys (per-project WebAuthn relying party).
@@ -223,7 +224,8 @@
 		verification: 'Email confirmation',
 		password_reset: 'Password reset',
 		magic_link: 'Magic link',
-		password_changed: 'Password changed notice'
+		password_changed: 'Password changed notice',
+		welcome: 'Welcome'
 	};
 
 	// Why an email wasn't sent, in words. Keep in sync with the reasons in
@@ -493,6 +495,7 @@
 			emailVerificationUrl = projectCtx.project?.auth_config?.email_verification_url ?? '';
 			appName = projectCtx.project?.auth_config?.app_name ?? '';
 			emailLocale = projectCtx.project?.auth_config?.email_locale ?? '';
+			sendWelcomeEmail = projectCtx.project?.auth_config?.send_welcome_email ?? false;
 			passwordResetUrl = projectCtx.project?.auth_config?.password_reset_url ?? '';
 			magicLinkUrl = projectCtx.project?.auth_config?.magic_link_url ?? '';
 
@@ -732,7 +735,9 @@
 				cors_origins: corsOrigins.split('\n').map(u => u.trim()).filter(Boolean),
 				// undefined drops the key, so clearing the field falls back to the project name.
 				app_name: appName.trim() || undefined,
-				email_locale: emailLocale || undefined
+				email_locale: emailLocale || undefined,
+				// undefined drops the key: off is the default.
+				send_welcome_email: sendWelcomeEmail || undefined
 			};
 			// #630: passkeys. Send the block when the toggle is on or there's
 			// leftover config; the backend validates (origin host must be
@@ -1635,6 +1640,24 @@
 						</select>
 					</div>
 
+					<!-- Welcome email -->
+					<div class="mt-4 flex items-start justify-between gap-4">
+						<div>
+							<p class="text-sm font-medium text-gray-700">Send a welcome email</p>
+							<p class="text-xs text-gray-400 mt-0.5">Once to each new user, when their account is ready: right after sign-up, or when they confirm their email address if confirmation is required, and on their first sign-in with a social provider. Uses the Welcome template (Email Templates tab). Users who are already confirmed, suspended users, users without an email address and users you add as confirmed don't get it. Without email confirmation, it goes to whatever address someone signs up with, so turn on confirmation if you want it to reach proven addresses only.</p>
+						</div>
+						<button
+							type="button"
+							role="switch"
+							aria-checked={sendWelcomeEmail}
+							aria-label="Send a welcome email"
+							onclick={() => sendWelcomeEmail = !sendWelcomeEmail}
+							class="relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-eurobase-600 focus:ring-offset-2 {sendWelcomeEmail ? 'bg-eurobase-600' : 'bg-gray-200'}"
+						>
+							<span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out {sendWelcomeEmail ? 'translate-x-4' : 'translate-x-0'}"></span>
+						</button>
+					</div>
+
 					<!-- Email-flow redirect URLs (#260, part of #257) -->
 					<div class="mt-4 rounded-lg border border-gray-200 bg-gray-50 p-4">
 						<h3 class="text-sm font-semibold text-gray-900">Email-flow redirect URLs</h3>
@@ -1831,6 +1854,9 @@
 									{#if !templateLocale && tmpl.custom_locales.length > 0}
 										<p class="text-xs text-gray-400 mt-0.5">Own versions: {tmpl.custom_locales.map(languageName).join(', ')}</p>
 									{/if}
+								{/if}
+								{#if tt.type === 'welcome' && !(projectCtx.project?.auth_config?.send_welcome_email)}
+									<p class="text-xs text-amber-600 mt-0.5">Not sent: switch on "Send a welcome email" in Settings.</p>
 								{/if}
 							</div>
 							<div class="flex items-center gap-2">

@@ -71,6 +71,9 @@ export interface AuthConfig {
 	 * supported one; it beats the browser's language. Absent = Automatic
 	 * (the browser's language, else English). */
 	email_locale?: string;
+	/** Send the Welcome template once to each new app user when their
+	 * account is ready to use. Absent = off. */
+	send_welcome_email?: boolean;
 	/** URL the password-reset email links to. Same allowlist rule. */
 	password_reset_url?: string;
 	/** URL the magic-link email links to. Same allowlist rule. */
@@ -155,7 +158,7 @@ export interface ProjectEmailSender {
 export interface EmailLogEntry {
 	id: number;
 	created_at: string;
-	flow: 'verification' | 'password_reset' | 'magic_link' | 'password_changed';
+	flow: 'verification' | 'password_reset' | 'magic_link' | 'password_changed' | 'welcome';
 	recipient: string;
 	outcome: 'sent' | 'skipped' | 'failed';
 	reason?: string;
