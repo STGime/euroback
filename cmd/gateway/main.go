@@ -250,6 +250,9 @@ func main() {
 		// Refuse platform signups whose email domain can't receive mail
 		// (no MX / A records); a failed lookup is logged and allowed.
 		platformAuthSvc.EnableMailDomainCheck(net.DefaultResolver)
+		// The contact form too: a reply could never reach such an
+		// address, and automated scanners fill it with made-up ones.
+		tenant.SetContactMailDomainCheck(platformAuthSvc.RefuseUndeliverableDomain)
 	}
 	// Every IP-keyed limiter and audit-IP capture (platform auth routes,
 	// contact/support/sovereignty forms) resolves the client from the

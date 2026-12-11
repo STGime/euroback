@@ -1,6 +1,8 @@
 package tenant
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -140,5 +142,34 @@ func TestContactSource(t *testing.T) {
 		if got := contactSource(in); got != want {
 			t.Errorf("contactSource(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestContactAddressUnusable(t *testing.T) {
+	ctx := context.Background()
+	prev := contactMailDomainCheck
+	t.Cleanup(func() { contactMailDomainCheck = prev })
+
+	// Without the DNS check only reserved test domains are refused.
+	contactMailDomainCheck = nil
+	if !contactAddressUnusable(ctx, "a@example.com") {
+		t.Error("reserved domain example.com should be refused")
+	}
+	if contactAddressUnusable(ctx, "sample@email.tst") {
+		t.Error("without the DNS check a non-reserved domain should pass")
+	}
+
+	// With it, the check's verdict decides.
+	contactMailDomainCheck = func(_ context.Context, email string) error {
+		if strings.HasSuffix(email, ".tst") {
+			return errors.New("no mail domain")
+		}
+		return nil
+	}
+	if !contactAddressUnusable(ctx, "sample@email.tst") {
+		t.Error("domain without mail should be refused")
+	}
+	if contactAddressUnusable(ctx, "someone@eurobase.app") {
+		t.Error("deliverable domain should pass")
 	}
 }
