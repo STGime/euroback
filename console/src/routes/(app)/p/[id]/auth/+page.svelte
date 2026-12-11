@@ -1644,7 +1644,7 @@
 					<div class="mt-4 flex items-start justify-between gap-4">
 						<div>
 							<p class="text-sm font-medium text-gray-700">Send a welcome email</p>
-							<p class="text-xs text-gray-400 mt-0.5">Once to each new user, when their account is ready: right after sign-up, or when they confirm their email address if confirmation is required, and on their first sign-in with a social provider. Uses the Welcome template (Email Templates tab). Users who are already confirmed, users without an email address and users you add as confirmed don't get it.</p>
+							<p class="text-xs text-gray-400 mt-0.5">Once to each new user, when their account is ready: right after sign-up, or when they confirm their email address if confirmation is required, and on their first sign-in with a social provider. Uses the Welcome template (Email Templates tab). Users who are already confirmed, suspended users, users without an email address and users you add as confirmed don't get it. Without email confirmation, it goes to whatever address someone signs up with, so turn on confirmation if you want it to reach proven addresses only.</p>
 						</div>
 						<button
 							type="button"

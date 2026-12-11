@@ -779,9 +779,10 @@ func (s *AuthService) ResetPassword(ctx context.Context, schemaName, projectID s
 	// Update password + revoke all refresh tokens in a single service-role tx.
 	// Following the emailed reset link proves the address: confirm it too.
 	// The CTE reads the row as it was before the update, so wasUnconfirmed
-	// says whether this reset confirmed the address (welcome email).
+	// says whether this reset confirmed the address (welcome email); a
+	// suspended user counts as confirmed, so they get no welcome email.
 	updateQ := fmt.Sprintf(
-		`WITH prev AS (SELECT email_confirmed_at IS NULL AS unconfirmed FROM %[1]s.users WHERE id = $2)
+		`WITH prev AS (SELECT email_confirmed_at IS NULL AND banned_at IS NULL AS unconfirmed FROM %[1]s.users WHERE id = $2)
 		 UPDATE %[1]s.users SET password_hash = $1, email_confirmed_at = COALESCE(email_confirmed_at, now()), updated_at = now()
 		 WHERE id = $2
 		 RETURNING (SELECT unconfirmed FROM prev)`, quoteIdent(schemaName))
@@ -828,7 +829,7 @@ func (s *AuthService) VerifyEmail(ctx context.Context, schemaName, projectID str
 
 	// See ResetPassword for the CTE: was the address unconfirmed until now?
 	q := fmt.Sprintf(
-		`WITH prev AS (SELECT email_confirmed_at IS NULL AS unconfirmed FROM %[1]s.users WHERE id = $1)
+		`WITH prev AS (SELECT email_confirmed_at IS NULL AND banned_at IS NULL AS unconfirmed FROM %[1]s.users WHERE id = $1)
 		 UPDATE %[1]s.users SET email_confirmed_at = now(), updated_at = now() WHERE id = $1
 		 RETURNING COALESCE(email, ''), (SELECT unconfirmed FROM prev)`, quoteIdent(schemaName))
 	var userEmail string

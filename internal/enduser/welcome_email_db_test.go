@@ -193,6 +193,25 @@ func TestWelcomeEmail_DB(t *testing.T) {
 	}
 	expect("project-added user confirming", "added@example.com")
 
+	// Suspended before confirming: an old verification link or a reset
+	// confirms the address but sends no welcome.
+	for _, typ := range []string{"verification", "password_reset"} {
+		banned := signUp(c, "banned-"+typ+"@example.com")
+		if _, err := pool.Exec(ctx, fmt.Sprintf(`UPDATE %s.users SET banned_at = now() WHERE id = $1`, schema), banned); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if typ == "verification" {
+			err = svc.VerifyEmail(ctx, schema, pid, c, token(banned, typ))
+		} else {
+			err = svc.ResetPassword(ctx, schema, pid, c, token(banned, typ), "new-password-4")
+		}
+		if err != nil {
+			t.Fatalf("%s of a suspended user: %v", typ, err)
+		}
+		expect(typ + " of a suspended user")
+	}
+
 	// Two confirmations at once: one welcome.
 	both := signUp(c, "both@example.com")
 	t1, t2 := token(both, "verification"), token(both, "verification")
