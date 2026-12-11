@@ -1290,6 +1290,11 @@ func (h *StorageHandler) ListFiles(w http.ResponseWriter, r *http.Request) {
 		// Console: the bucket's S3 listing (export archives hidden from
 		// callers who may not read them).
 		result, err := h.s3.ListObjects(r.Context(), bucket, prefix, limit, cursor)
+		if errors.Is(err, ErrBucketNotFound) {
+			// A new project's bucket is created just after the project:
+			// nothing to list yet.
+			result, err = &ListResult{}, nil
+		}
 		if err != nil {
 			slog.Error("storage list failed", "error", err, "bucket", bucket, "prefix", prefix)
 			http.Error(w, `{"error":"failed to list files"}`, http.StatusInternalServerError)

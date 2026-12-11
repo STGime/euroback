@@ -547,6 +547,19 @@ func indexFold(s, substr string) int {
 	return -1
 }
 
+// ErrBucketNotFound: the bucket doesn't exist (yet). A new project's
+// bucket is created by a background job a moment after the project.
+var ErrBucketNotFound = errors.New("bucket not found")
+
+func isNoSuchBucket(err error) bool {
+	var nsb *types.NoSuchBucket
+	if errors.As(err, &nsb) {
+		return true
+	}
+	var apiErr interface{ ErrorCode() string } // smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchBucket"
+}
+
 // ListObjects lists objects in a bucket with optional prefix filtering and
 // pagination via continuation tokens.
 func (s *S3Client) ListObjects(ctx context.Context, bucketName, prefix string, limit int, continuationToken string) (*ListResult, error) {
@@ -565,6 +578,9 @@ func (s *S3Client) ListObjects(ctx context.Context, bucketName, prefix string, l
 
 	output, err := s.client.ListObjectsV2(ctx, input)
 	if err != nil {
+		if isNoSuchBucket(err) {
+			return nil, fmt.Errorf("list objects %s: %w", bucketName, ErrBucketNotFound)
+		}
 		return nil, fmt.Errorf("list objects %s: %w", bucketName, err)
 	}
 
