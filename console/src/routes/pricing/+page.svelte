@@ -149,7 +149,7 @@
 		{ category: 'Auth & API' },
 		{ label: 'Monthly active users', free: kmau(freePlan?.mau_limit, '5k'), pro: kmau(proPlan?.mau_limit, '100k'), team: kmau(teamPlan?.mau_limit, '1M'), legal: kmau(legalPlan?.mau_limit, '1M') },
 		{ label: 'API rate limit', free: (freePlan?.rate_limit_rps ?? 100) + ' rps', pro: (proPlan?.rate_limit_rps ?? 1000) + ' rps', team: (teamPlan?.rate_limit_rps ?? 5000) + ' rps', legal: (legalPlan?.rate_limit_rps ?? 5000) + ' rps' },
-		{ label: 'Realtime concurrent connections', free: String(freePlan?.ws_connections ?? 50), pro: kmau(proPlan?.ws_connections, '10k'), team: kmau(teamPlan?.ws_connections, '50k'), legal: kmau(legalPlan?.ws_connections, '50k') },
+		{ label: 'Realtime concurrent connections (up to)', free: String(freePlan?.ws_connections ?? 50), pro: kmau(proPlan?.ws_connections, '10k'), team: kmau(teamPlan?.ws_connections, '50k'), legal: kmau(legalPlan?.ws_connections, '50k') },
 		{ label: 'Email + password, magic links, social login (Google / GitHub / LinkedIn / Apple)', free: true, pro: true, team: true, legal: true },
 		{ label: 'Phone (SMS OTP) sign-in', free: false, pro: true, team: true, legal: true },
 		{ label: 'Passkey multi-factor authentication for console sign-in (Face ID, Touch ID, Windows Hello, security keys)', free: true, pro: true, team: true, legal: true },
@@ -211,7 +211,7 @@
 		'Dedicated Postgres instance': true,
 		'Daily backups + on-demand snapshots (7-day retention)': true,
 		'Monthly active users': kmau(proPlusPlan?.mau_limit, '250k'),
-		'Realtime concurrent connections': kmau(proPlusPlan?.ws_connections, '25k'),
+		'Realtime concurrent connections (up to)': kmau(proPlusPlan?.ws_connections, '25k'),
 		// The rest from the pro_plus row too, so the column follows
 		// plan_limits if the row ever stops matching Pro's.
 		'Upload size': (proPlusPlan?.upload_size_mb ?? 50) + ' MB',
@@ -341,7 +341,7 @@
 				<ul class="mt-6 space-y-2 text-sm text-gray-700">
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{fmt(freePlan?.db_size_mb, '500 MB')} database, {fmt(freePlan?.storage_mb, '500 MB')} file storage</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{kmau(freePlan?.mau_limit, '5k')} monthly active users</span></li>
-					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.ws_connections ?? 50} realtime connections</span></li>
+					<li class="flex gap-2"><span class="text-gray-400">•</span><span>Up to {freePlan?.ws_connections ?? 50} realtime connections</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.edge_function_limit ?? 50} edge functions, {freePlan?.webhook_limit ?? 3} webhooks</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.project_limit ?? 2} Free projects per account</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>EU-hosted, GDPR-by-design</span></li>
@@ -362,7 +362,7 @@
 				<ul class="mt-6 space-y-2 text-sm text-gray-700">
 					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{fmt(proPlan?.db_size_mb, '5 GB')} database, {fmt(proPlan?.storage_mb, '50 GB')} file storage</span></li>
 					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{kmau(proPlan?.mau_limit, '100k')} MAU, {(proPlan?.rate_limit_rps ?? 1000)} rps</span></li>
-					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{kmau(proPlan?.ws_connections, '10k')} realtime connections</span></li>
+					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>Up to {kmau(proPlan?.ws_connections, '10k')} realtime connections</span></li>
 					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{proPlan?.edge_function_limit ?? 500} edge functions, unlimited cron &amp; webhooks</span></li>
 					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{proPlan?.log_retention_days ?? 30}-day log retention, custom email templates</span></li>
 					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>BYO SMTP for auth mail</span></li>
@@ -386,7 +386,7 @@
 						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span><strong>Dedicated Postgres</strong> with a direct connection URL, encrypted at rest</span></li>
 						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>Daily backups (7 days) and on-demand snapshots</span></li>
 						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{fmt(proPlusPlan.db_size_mb, '25 GB')} database, {fmt(proPlusPlan.storage_mb, '200 GB')} file storage</span></li>
-						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{kmau(proPlusPlan.mau_limit, '250k')} MAU, {kmau(proPlusPlan.ws_connections, '25k')} realtime connections</span></li>
+						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{kmau(proPlusPlan.mau_limit, '250k')} MAU, up to {kmau(proPlusPlan.ws_connections, '25k')} realtime connections</span></li>
 					</ul>
 				</div>
 			{/if}
