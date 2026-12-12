@@ -410,9 +410,15 @@ func (inv *FunctionInvoker) Invoke(ctx context.Context, call FunctionCall) error
 	if resp.StatusCode >= 400 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		body := strings.TrimSpace(string(respBody))
-		// Unlike an HTTP caller, nobody sees this response: keep the
-		// body for every failed status, not only 5xx.
-		inv.record(ctx, call, resp.StatusCode, start, body, logLines)
+		// Like the gateway's invoke path: keep the body as the error only
+		// for 5xx. A 4xx reply is the function's own answer and may echo
+		// app data (a trigger's event); its log lines still show what
+		// happened.
+		errMsg := ""
+		if resp.StatusCode >= 500 {
+			errMsg = body
+		}
+		inv.record(ctx, call, resp.StatusCode, start, errMsg, logLines)
 		return &ErrFunctionStatus{Status: resp.StatusCode, Body: body}
 	}
 	// Drain so the connection can be reused by http.Client's transport pool.
@@ -431,7 +437,9 @@ func (inv *FunctionInvoker) record(ctx context.Context, call FunctionCall, statu
 	if method == "" {
 		method = "CRON"
 	}
-	inv.Record(ctx, call.FunctionID, call.ProjectID, status, int(time.Since(start).Milliseconds()), errMsg, method, logLines)
+	// WithoutCancel: a worker shutting down mid-job still records the
+	// run it already made.
+	inv.Record(context.WithoutCancel(ctx), call.FunctionID, call.ProjectID, status, int(time.Since(start).Milliseconds()), errMsg, method, logLines)
 }
 
 // runInTenantTx runs a cron action as the tenant: a short-lived

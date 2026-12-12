@@ -48,7 +48,7 @@ func TestFunctionInvoker_RecordsInvocations(t *testing.T) {
 		}
 	})
 
-	t.Run("failed status keeps the body", func(t *testing.T) {
+	t.Run("4xx records the status, not the body", func(t *testing.T) {
 		var got []recorded
 		inv := &FunctionInvoker{RunnerURL: failing.URL, Record: recorderFor(&got)}
 		c := call
@@ -58,7 +58,21 @@ func TestFunctionInvoker_RecordsInvocations(t *testing.T) {
 		if !errors.As(err, &st) || st.Status != 400 {
 			t.Fatalf("err = %v", err)
 		}
-		if len(got) != 1 || got[0].status != 400 || got[0].method != "TRIGGER" || got[0].errMsg != `{"error":"bad input"}` {
+		if len(got) != 1 || got[0].status != 400 || got[0].method != "TRIGGER" || got[0].errMsg != "" {
+			t.Fatalf("recorded %+v", got)
+		}
+	})
+
+	t.Run("5xx keeps the body as the error", func(t *testing.T) {
+		boom := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"crashed"}`))
+		}))
+		defer boom.Close()
+		var got []recorded
+		inv := &FunctionInvoker{RunnerURL: boom.URL, Record: recorderFor(&got)}
+		_ = inv.Invoke(context.Background(), call)
+		if len(got) != 1 || got[0].status != 500 || got[0].errMsg != `{"error":"crashed"}` {
 			t.Fatalf("recorded %+v", got)
 		}
 	})
