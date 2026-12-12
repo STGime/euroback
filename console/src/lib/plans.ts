@@ -23,6 +23,11 @@ export function isTeamTier(plan: string | null | undefined): boolean {
 	return plan === 'team' || plan === 'legal_team';
 }
 
+/** Legal Team only: the German legal-tech retention features. */
+export function isLegalTeam(plan: string | null | undefined): boolean {
+	return plan === 'legal_team';
+}
+
 /** Display name of a plan, like the backend's PlanDisplayName. */
 export function planLabel(plan: string | null | undefined): string {
 	switch (plan) {
