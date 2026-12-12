@@ -61,8 +61,8 @@ func TestDedicatedPlans_MatchPlanLimits_DB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pp.PriceCents == nil || *pp.PriceCents != 4900 {
-		t.Errorf("pro_plus price_cents = %v, want 4900", pp.PriceCents)
+	if pp.PriceCents == nil || *pp.PriceCents != 5900 {
+		t.Errorf("pro_plus price_cents = %v, want 5900", pp.PriceCents)
 	}
 	if pp.RateLimitRPS != pro.RateLimitRPS || pp.UploadSizeMB != pro.UploadSizeMB ||
 		pp.EdgeFunctionLimit != pro.EdgeFunctionLimit || pp.LogRetentionDays != pro.LogRetentionDays {

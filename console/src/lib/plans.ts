@@ -45,7 +45,7 @@ export function planLabel(plan: string | null | undefined): string {
 }
 
 /** Monthly price of a paid Pro+ project, as shown in the console. */
-export const PRO_PLUS_PRICE_LABEL = '€49/mo';
+export const PRO_PLUS_PRICE_LABEL = '€59/mo';
 
 /**
  * Whether a project on this dedicated-database plan can be paid for in
