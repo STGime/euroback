@@ -30,14 +30,17 @@ import (
 // names are different so signatures can't be replayed across
 // directions.
 //
-// Routing: mounted under `/internal/functions/storage/*`. The cluster
-// Ingress routes only `/v1`, `/platform` and `/health` to the gateway
-// (deploy/k8s/ingress.yaml), so this path is unreachable from outside the
-// cluster; the runner reaches it via the in-cluster Service
-// (GATEWAY_INTERNAL_URL). Only the runner pod has the HMAC secret, and
-// the upload handler verifies the HMAC before buffering the body
-// (storageHeaderContentHash) so an unauthenticated caller can't make the
-// gateway allocate a large body even if it does reach the port.
+// Routing / isolation: mounted under `/internal/functions/storage/*`. The
+// cluster Ingress routes only `/v1`, `/platform` and `/health` to the
+// gateway (deploy/k8s/ingress.yaml), so this path is unreachable from
+// outside the cluster — that is the primary isolation; the runner reaches
+// it via the in-cluster Service (GATEWAY_INTERNAL_URL) and only it has the
+// HMAC secret. Defence in depth: when the runner sends the body hash
+// (storageHeaderContentHash) the upload handler verifies the HMAC before
+// buffering the body, so a forged request on that path is rejected before
+// the body is read. A legacy runner that omits the header still falls back
+// to read-then-verify (see readUploadBody) — in-cluster only, pending the
+// header being made mandatory after the runner rollout.
 
 // InternalStorageHandler bundles dependencies for the runner-facing
 // storage RPC endpoints.
@@ -159,32 +162,36 @@ func (h *InternalStorageHandler) recordUpload(ctx context.Context, pool *pgxpool
 	})
 }
 
-// upload accepts a raw body PUT; key is in X-Storage-Key, content type
-// in Content-Type. HMAC covers project / schema / user / key / body
-// hash.
+// writeJSONError writes {"error": reason} with the reason safely encoded.
+func writeJSONError(w http.ResponseWriter, status int, reason string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": reason})
+}
+
 // readUploadBody authenticates the upload and returns the body. When the
 // runner supplies the content-hash header (the normal path) it verifies the
-// HMAC before reading the body, so an unsigned/forged request is rejected
-// before the body is allocated; it then reads under the cap and checks the
-// body matches the signed hash. A legacy runner without the header falls
-// back to read-then-verify. On failure it returns the HTTP status and an
-// error whose message is the client-facing reason.
-func (h *InternalStorageHandler) readUploadBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
+// HMAC before reading the body, so a forged request is rejected before the
+// body is allocated; it then reads under the cap and checks the body matches
+// the signed hash. A legacy runner without the header falls back to
+// read-then-verify. On failure it returns the HTTP status and a client-facing
+// reason; reason is "" on success.
+func (h *InternalStorageHandler) readUploadBody(w http.ResponseWriter, r *http.Request) ([]byte, int, string) {
 	const maxBody = 50 << 20
 	if signedHash := r.Header.Get(storageHeaderContentHash); signedHash != "" {
 		if err := VerifyStorage(h.hmacSecret, r.Header, StorageOpUpload, signedHash, VerifyOptions{}); err != nil {
 			slog.Warn("internal storage upload: HMAC verify failed", "error", err)
-			return nil, http.StatusUnauthorized, errors.New("unauthorized")
+			return nil, http.StatusUnauthorized, "unauthorized"
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 		if err != nil {
-			return nil, http.StatusBadRequest, errors.New("body too large or read failure")
+			return nil, http.StatusBadRequest, "body too large or read failure"
 		}
 		if SHA256Hex(body) != signedHash {
 			// Body doesn't match the signed hash (tampered or truncated).
-			return nil, http.StatusBadRequest, errors.New("body hash mismatch")
+			return nil, http.StatusBadRequest, "body hash mismatch"
 		}
-		return body, http.StatusOK, nil
+		return body, http.StatusOK, ""
 	}
 
 	// Legacy runner (no content-hash header): read then verify. Only an
@@ -193,26 +200,28 @@ func (h *InternalStorageHandler) readUploadBody(w http.ResponseWriter, r *http.R
 	// trusted traffic during a runner rollout.
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
-		return nil, http.StatusBadRequest, errors.New("body too large or read failure")
+		return nil, http.StatusBadRequest, "body too large or read failure"
 	}
 	if err := VerifyStorage(h.hmacSecret, r.Header, StorageOpUpload, SHA256Hex(body), VerifyOptions{}); err != nil {
 		slog.Warn("internal storage upload: HMAC verify failed", "error", err)
-		return nil, http.StatusUnauthorized, errors.New("unauthorized")
+		return nil, http.StatusUnauthorized, "unauthorized"
 	}
-	return body, http.StatusOK, nil
+	return body, http.StatusOK, ""
 }
 
+// upload accepts a raw body PUT; key is in X-Storage-Key, content type in
+// Content-Type. HMAC covers project / schema / user / key / body hash.
 func (h *InternalStorageHandler) upload(w http.ResponseWriter, r *http.Request) {
 	// Authenticate before buffering the body. The runner sends the body's
 	// SHA-256 in a header (it computes it anyway to sign the canonical
-	// message), so the HMAC is verified up front and an unsigned or forged
-	// request is rejected before any of the (up to 50 MiB) body is read —
-	// no unauthenticated caller can make the gateway allocate the body.
-	// The body is still read under the cap and its hash compared to the
+	// message), so on that path the HMAC is verified up front and a forged
+	// request is rejected before any of the (up to 50 MiB) body is read;
+	// the body is then read under the cap and its hash compared to the
 	// signed value, so a wrong header can't get an unsigned body accepted.
-	body, status, err := h.readUploadBody(w, r)
-	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, status)
+	// (A legacy runner without the header falls back to read-then-verify.)
+	body, status, reason := h.readUploadBody(w, r)
+	if reason != "" {
+		writeJSONError(w, status, reason)
 		return
 	}
 
