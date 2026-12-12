@@ -137,7 +137,7 @@
 					board or customer needs a signed copy, open the Team project's <strong>Compliance</strong> page and click
 					<strong>Request signed documents</strong> in the <strong>Legal documents</strong> card. Choose the documents
 					(signed DPA / AVV with the technical and organisational measures, signed sub-processor confirmation, or
-					something else), the language (English or German), and give your company's legal name, address and who signs
+					something else; the documents are in English), and give your company's legal name, address and who signs
 					on your side. We send the signed PDFs to your account's email address. The same card links the current DPA,
 					sub-processor list, Terms, SLA and Privacy Policy on every plan. More in chapter
 					<a href="/docs/compliance" class="text-eurobase-700 hover:underline cursor-pointer">17</a>.

@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/eurobase/euroback/internal/auth"
+	"github.com/eurobase/euroback/internal/plans"
 	"github.com/eurobase/euroback/internal/ratelimit"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -75,7 +76,15 @@ type SupportRequestBody struct {
 	Priority  string  `json:"priority,omitempty"`  // default: "normal"
 	OrgID     *string `json:"org_id,omitempty"`
 	ProjectID *string `json:"project_id,omitempty"`
+	// Kind "signed_documents" is the console's request for signed
+	// compliance documents (DPA / AVV, sub-processor confirmation). It is
+	// open to members of any project with its own database (Pro+, Team,
+	// Legal Team); every other ticket stays Team-only.
+	Kind string `json:"kind,omitempty"`
 }
+
+// SupportKindSignedDocuments: see SupportRequestBody.Kind.
+const SupportKindSignedDocuments = "signed_documents"
 
 // SupportHandler wraps the developer pool + rate limiter for the
 // submit endpoint. Constructed once at gateway startup and shared.
@@ -110,6 +119,11 @@ func (h *SupportHandler) HandleSubmitSupportRequest() http.HandlerFunc {
 		body.Message = strings.TrimSpace(body.Message)
 		body.Category = strings.TrimSpace(body.Category)
 		body.Priority = strings.TrimSpace(body.Priority)
+		body.Kind = strings.TrimSpace(body.Kind)
+		if body.Kind != "" && body.Kind != SupportKindSignedDocuments {
+			writeJSONErr(w, http.StatusBadRequest, "kind must be empty or \"signed_documents\"")
+			return
+		}
 		if body.Category == "" {
 			body.Category = "question"
 		}
@@ -125,9 +139,15 @@ func (h *SupportHandler) HandleSubmitSupportRequest() http.HandlerFunc {
 		// of the Team project the ticket is about (a paid Team project's
 		// members don't need the beta flag). Fresh DB reads, so a
 		// revocation takes effect immediately.
+		// A signed-documents request needs only membership of a project with
+		// its own database (Pro+ included).
 		granted, err := UserHasTeamBetaAccess(r.Context(), h.Pool, userID)
 		if err == nil && !granted && body.ProjectID != nil && *body.ProjectID != "" {
-			granted, err = userIsTeamProjectMember(r.Context(), h.Pool, userID, *body.ProjectID)
+			memberOf := "('team', 'legal_team')"
+			if body.Kind == SupportKindSignedDocuments {
+				memberOf = plans.DedicatedPlansSQL
+			}
+			granted, err = userIsProjectMemberOnPlans(r.Context(), h.Pool, userID, *body.ProjectID, memberOf)
 		}
 		if err != nil {
 			slog.Error("support: tier check failed", "error", err, "user_id", userID)
@@ -322,11 +342,12 @@ func userIsProjectMember(ctx context.Context, pool *pgxpool.Pool, userID, projec
 	return exists, nil
 }
 
-// userIsTeamProjectMember: the project is on Team / Legal Team (support
-// tickets are a Team feature, plans.IsTeamTier — not every plan with a
-// dedicated database) and the user owns it or is a project member (not
-// org-only access, like userIsProjectMember).
-func userIsTeamProjectMember(ctx context.Context, pool *pgxpool.Pool, userID, projectID string) (bool, error) {
+// userIsProjectMemberOnPlans: the project is on one of the plans (planList:
+// a constant SQL list, never caller input — Team / Legal Team for support
+// tickets, every plan with its own database for signed documents) and the
+// user owns it or is a project member (not org-only access, like
+// userIsProjectMember).
+func userIsProjectMemberOnPlans(ctx context.Context, pool *pgxpool.Pool, userID, projectID, planList string) (bool, error) {
 	// Canonical form only: uuid.Parse also accepts urn:uuid:… and braces,
 	// which the ::uuid cast below refuses.
 	if len(projectID) != 36 {
@@ -339,7 +360,7 @@ func userIsTeamProjectMember(ctx context.Context, pool *pgxpool.Pool, userID, pr
 	err := pool.QueryRow(ctx, `
 		SELECT EXISTS(
 			SELECT 1 FROM public.projects p
-			 WHERE p.id = $1::uuid AND p.plan IN ('team', 'legal_team')
+			 WHERE p.id = $1::uuid AND p.plan IN `+planList+`
 			   AND (p.owner_id = $2::uuid
 			        OR EXISTS(SELECT 1 FROM public.project_members pm
 			                   WHERE pm.project_id = p.id AND pm.user_id = $2::uuid))
