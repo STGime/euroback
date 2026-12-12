@@ -120,7 +120,11 @@ func NewLimitsService(pool *pgxpool.Pool) *LimitsService {
 // (where the schema does not exist for Team-tier). Free/Pro projects
 // return nil from the resolver and stay on the shared pool.
 func (s *LimitsService) WithPoolResolver(r PoolResolver) *LimitsService {
+	// Locked: the gateway wires the resolver after the usage-alert loop
+	// has started.
+	s.mu.Lock()
 	s.poolResolver = r
+	s.mu.Unlock()
 	return s
 }
 
@@ -152,25 +156,28 @@ var errDedicatedNotServing = errors.New("dedicated database not serving yet")
 // An error means a dedicated database that can't be used right now:
 // never answered from the shared cluster.
 func (s *LimitsService) tenantPools(ctx context.Context, projectID string) (tenant, catalog *pgxpool.Pool, err error) {
-	if s.poolResolver != nil {
-		p, err := s.poolResolver(ctx, projectID)
+	s.mu.RLock()
+	resolve := s.poolResolver
+	s.mu.RUnlock()
+	if resolve != nil {
+		p, err := resolve(ctx, projectID)
 		if err != nil {
 			return nil, nil, err
 		}
 		if p != nil {
 			return p, p, nil
 		}
-		// No usable pool. That is also what the resolver answers while a
-		// dedicated database is still being set up (no host yet), so ask
-		// the plan: a plan with its own database is never measured on the
-		// shared cluster.
-		plan, err := s.projectPlan(ctx, projectID)
-		if err != nil {
-			return nil, nil, fmt.Errorf("project plan lookup: %w", err)
-		}
-		if IsDedicatedPlan(plan) {
-			return nil, nil, errDedicatedNotServing
-		}
+	}
+	// No usable pool: a shared-cluster project, or a dedicated database
+	// still being set up (the resolver answers the same), or no resolver
+	// wired (yet). Ask the plan: a plan with its own database is never
+	// measured on the shared cluster.
+	plan, err := s.projectPlan(ctx, projectID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("project plan lookup: %w", err)
+	}
+	if IsDedicatedPlan(plan) {
+		return nil, nil, errDedicatedNotServing
 	}
 	catalog = s.catalog
 	if catalog == nil {
