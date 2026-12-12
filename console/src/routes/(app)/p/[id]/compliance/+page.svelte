@@ -843,7 +843,7 @@
 		</div>
 	{/if}
 
-{:else}
+{:else if activeTab === 'audit'}
 	<!-- Audit Log Tab -->
 	<div class="flex items-center justify-between">
 		<h2 class="text-lg font-semibold text-gray-900">Audit Log</h2>
