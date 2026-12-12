@@ -559,6 +559,52 @@ func (r *Repo) ListActiveWithoutRuntime(ctx context.Context, limit int) ([]Recor
 	return out, rows.Err()
 }
 
+// ListActive returns every live, active dedicated database (one row per
+// project at most), oldest first. Used by the disk-usage check.
+func (r *Repo) ListActive(ctx context.Context) ([]Record, error) {
+	const q = `
+		SELECT id, project_id, provider, provider_instance_id, host, port,
+		       database_name, username, password_ciphertext, password_nonce,
+		       password_key_version,
+		       runtime_username, runtime_password_ciphertext,
+		       runtime_password_nonce, runtime_password_key_version,
+		       readonly_username, readonly_password_ciphertext,
+		       readonly_password_nonce, readonly_password_key_version,
+		       region, state,
+		       superseded_by, created_at, updated_at, deleted_at
+		  FROM public.project_databases
+		 WHERE state = 'active'
+		   AND deleted_at IS NULL
+		   AND superseded_by IS NULL
+		 ORDER BY created_at ASC
+		 LIMIT 500
+	`
+	rows, err := r.pool.Query(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("dbprovider.Repo.ListActive: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Record, 0, 16)
+	for rows.Next() {
+		var rec Record
+		if err := rows.Scan(
+			&rec.ID, &rec.ProjectID, &rec.Provider, &rec.ProviderInstanceID,
+			&rec.Host, &rec.Port, &rec.DatabaseName, &rec.Username,
+			&rec.PasswordCiphertext, &rec.PasswordNonce, &rec.PasswordKeyVersion,
+			&rec.RuntimeUsername, &rec.RuntimePasswordCiphertext,
+			&rec.RuntimePasswordNonce, &rec.RuntimePasswordKeyVersion,
+			&rec.ReadonlyUsername, &rec.ReadonlyPasswordCiphertext,
+			&rec.ReadonlyPasswordNonce, &rec.ReadonlyPasswordKeyVersion,
+			&rec.Region, &rec.State,
+			&rec.SupersededBy, &rec.CreatedAt, &rec.UpdatedAt, &rec.DeletedAt,
+		); err != nil {
+			return nil, fmt.Errorf("dbprovider.Repo.ListActive: scan: %w", err)
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
 // BackupScheduleCandidate is the minimal shape the reconcile-schedule
 // sweeper needs to enqueue a job — just the project_databases row
 // id. The worker re-resolves the project's plan via
