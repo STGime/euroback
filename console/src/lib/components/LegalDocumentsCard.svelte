@@ -19,6 +19,11 @@
 		{ href: '/legal/privacy', title: 'Privacy Policy', note: '' },
 	];
 
+	// A watermarked example of what a request returns (made-up customer, no
+	// signature). Rebuild with scripts/legal/build-sample-signed-documents.mjs
+	// after changing the DPA.
+	const SAMPLE_PDF = '/downloads/sample-signed-documents.pdf';
+
 	const documentOptions = [
 		'Signed DPA / AVV (Art. 28 GDPR) with the technical and organisational measures',
 		'Signed confirmation of the sub-processor list',
@@ -119,6 +124,7 @@
 	{#if canRequest}
 		<p class="mt-3 text-xs text-gray-500">
 			Need copies signed by Eurobase OÜ, for example for your lawyer or auditor? Request them here; we sign and send them to your account's email address as PDF.
+			<a href={SAMPLE_PDF} target="_blank" rel="noopener" class="font-medium text-eurobase-700 hover:underline">See a sample (PDF) ↗</a>
 		</p>
 	{/if}
 </div>
@@ -145,6 +151,10 @@
 			{:else}
 				<h3 id="signed-docs-title" class="text-lg font-semibold text-gray-900">Request signed documents</h3>
 				<p class="mt-1 text-sm text-gray-500">For project <span class="font-medium text-gray-700">{projectName}</span>. The documents name your company as the controller.</p>
+				<p class="mt-2 text-sm text-gray-500">
+					<a href={SAMPLE_PDF} target="_blank" rel="noopener" class="font-medium text-eurobase-700 hover:underline">See a sample set (PDF) ↗</a>
+					to check the format first: the DPA with its annexes and a signature page, and the sub-processor confirmation.
+				</p>
 
 				<fieldset class="mt-4">
 					<legend class="text-sm font-medium text-gray-700">Documents</legend>
