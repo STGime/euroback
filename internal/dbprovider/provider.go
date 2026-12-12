@@ -64,6 +64,10 @@ type Instance struct {
 	// status "ready"), not restarting or reconfiguring. StateActive also
 	// covers a restart in progress.
 	Settled bool
+	// VolumeBytes: size of the instance's storage volume as the provider
+	// reports it (0 when unknown). The disk-usage check compares the
+	// database size with it.
+	VolumeBytes int64
 }
 
 // Snapshot is a point-in-time backup on the provider side. Retention

@@ -196,6 +196,14 @@ type scalewayInstance struct {
 	Tags       []string                  `json:"tags,omitempty"`
 	InitSets   []scalewayInstanceSetting `json:"init_settings,omitempty"`
 	Encryption *scalewayEncryption       `json:"encryption,omitempty"`
+	Volume     *scalewayVolume           `json:"volume,omitempty"`
+}
+
+// scalewayVolume is the instance's storage volume (RDB v1 `volume`;
+// size in bytes).
+type scalewayVolume struct {
+	Type string `json:"type"`
+	Size int64  `json:"size"`
 }
 
 // scalewayEncryption is the instance's encryption at rest (RDB v1
@@ -795,18 +803,23 @@ func mapScalewayStatus(status string) State {
 
 func mapScalewayInstance(in *scalewayInstance, region, username, password string) *Instance {
 	host, port := pickEndpoint(in.Endpoints)
+	var volumeBytes int64
+	if in.Volume != nil {
+		volumeBytes = in.Volume.Size
+	}
 	return &Instance{
-		Encrypted:  in.Encryption != nil && in.Encryption.Enabled,
-		Settled:    strings.EqualFold(in.Status, "ready"),
-		ProviderID: in.ID,
-		Host:       host,
-		Port:       port,
-		DBName:     "rdb", // Scaleway creates the maintenance DB as `rdb`; app DBs are provisioned via CREATE DATABASE later
-		Username:   username,
-		Password:   password,
-		State:      mapScalewayStatus(in.Status),
-		Region:     region,
-		CreatedAt:  in.CreatedAt,
+		VolumeBytes: volumeBytes,
+		Encrypted:   in.Encryption != nil && in.Encryption.Enabled,
+		Settled:     strings.EqualFold(in.Status, "ready"),
+		ProviderID:  in.ID,
+		Host:        host,
+		Port:        port,
+		DBName:      "rdb", // Scaleway creates the maintenance DB as `rdb`; app DBs are provisioned via CREATE DATABASE later
+		Username:    username,
+		Password:    password,
+		State:       mapScalewayStatus(in.Status),
+		Region:      region,
+		CreatedAt:   in.CreatedAt,
 	}
 }
 

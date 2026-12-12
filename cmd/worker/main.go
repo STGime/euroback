@@ -812,6 +812,22 @@ func main() {
 	// 404-as-success.
 	workers.StartDeprovisionSweeper(ctx, pool, riverClient)
 
+	// ── Disk usage of dedicated databases ──
+	// Hourly: alert ops when a Pro+ / Team / Legal Team database fills
+	// 80 % (and 90 %) of its volume, which doesn't grow on its own.
+	{
+		alertURL := os.Getenv("DISCORD_ALERTS_WEBHOOK")
+		workers.StartDedicatedDiskCheck(ctx, pool, providerRepo, providerRegistry, cipher, func(title, description string, critical bool) {
+			icon, color := "🟠 ", 0xf59e0b
+			if critical {
+				icon, color = "🔴 ", 0xdc2626
+			}
+			tenant.PostDiscordAlert(alertURL, "dedicated_disk", map[string]any{
+				"title": icon + title, "description": description, "color": color,
+			})
+		})
+	}
+
 	// ── Missing dedicated database ──
 	// Hourly: a Pro+ / Team / Legal Team project whose provisioning job
 	// was never queued (CreateProject only logs a failed enqueue) gets it
