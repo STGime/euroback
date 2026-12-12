@@ -3122,6 +3122,9 @@ export class EurobaseAPI {
 		priority?: 'normal' | 'urgent';
 		org_id?: string | null;
 		project_id?: string | null;
+		// 'signed_documents': open to members of any project with its own
+		// database (Pro+ included); other tickets are Team-only.
+		kind?: 'signed_documents';
 	}): Promise<{ id: string; status: string }> {
 		return this.fetch<{ id: string; status: string }>('/platform/support/request', {
 			method: 'POST',
