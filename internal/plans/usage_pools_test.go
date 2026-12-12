@@ -19,10 +19,21 @@ func TestTenantPools(t *testing.T) {
 		t.Fatalf("no resolver: got %p %p %v", tp, cp, err)
 	}
 
+	plan := "pro"
+	s.planLookup = func(context.Context, string) (string, error) { return plan, nil }
 	s.WithPoolResolver(func(context.Context, string) (*pgxpool.Pool, error) { return nil, nil })
 	if tp, cp, err := s.tenantPools(ctx, "p"); err != nil || tp != shared || cp != catalog {
 		t.Fatalf("shared project: got %p %p %v", tp, cp, err)
 	}
+
+	// No pool yet for a plan with its own database (being set up): never
+	// the shared cluster.
+	for _, plan = range []string{"pro_plus", "team", "legal_team"} {
+		if tp, cp, err := s.tenantPools(ctx, "p"); err == nil || tp != nil || cp != nil {
+			t.Fatalf("%s without a pool: got %p %p %v", plan, tp, cp, err)
+		}
+	}
+	plan = "pro"
 
 	s.WithPoolResolver(func(context.Context, string) (*pgxpool.Pool, error) { return dedicated, nil })
 	if tp, cp, err := s.tenantPools(ctx, "p"); err != nil || tp != dedicated || cp != dedicated {

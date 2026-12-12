@@ -3,6 +3,7 @@ package plans
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -99,8 +100,10 @@ type LimitsService struct {
 	// catalog answers catalog reads (database size) on the shared
 	// cluster; nil uses pool.
 	catalog *pgxpool.Pool
-	mu      sync.RWMutex
-	cache   map[string]*PlanLimits
+	// planLookup replaces the project plan query (tests).
+	planLookup func(ctx context.Context, projectID string) (string, error)
+	mu         sync.RWMutex
+	cache      map[string]*PlanLimits
 }
 
 // NewLimitsService creates a new LimitsService backed by the given connection pool.
@@ -128,6 +131,20 @@ func (s *LimitsService) WithCatalogPool(p *pgxpool.Pool) *LimitsService {
 	return s
 }
 
+// projectPlan reads a project's plan; planLookup replaces it in tests.
+func (s *LimitsService) projectPlan(ctx context.Context, projectID string) (string, error) {
+	if s.planLookup != nil {
+		return s.planLookup(ctx, projectID)
+	}
+	var plan string
+	err := s.pool.QueryRow(ctx, `SELECT plan::text FROM public.projects WHERE id = $1`, projectID).Scan(&plan)
+	return plan, err
+}
+
+// errDedicatedNotServing: the project is on a plan with its own database,
+// which has no usable pool yet (still being set up).
+var errDedicatedNotServing = errors.New("dedicated database not serving yet")
+
 // tenantPools resolves where a project's tenant schema lives: for a
 // dedicated database its pool answers both the tenant and the catalog
 // reads; for a shared-cluster project the tenant reads go to the shared
@@ -142,6 +159,17 @@ func (s *LimitsService) tenantPools(ctx context.Context, projectID string) (tena
 		}
 		if p != nil {
 			return p, p, nil
+		}
+		// No usable pool. That is also what the resolver answers while a
+		// dedicated database is still being set up (no host yet), so ask
+		// the plan: a plan with its own database is never measured on the
+		// shared cluster.
+		plan, err := s.projectPlan(ctx, projectID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("project plan lookup: %w", err)
+		}
+		if IsDedicatedPlan(plan) {
+			return nil, nil, errDedicatedNotServing
 		}
 	}
 	catalog = s.catalog
