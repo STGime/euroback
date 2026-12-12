@@ -85,10 +85,12 @@ func legacyFreeLimits(current *PlanLimits) *PlanLimits {
 }
 
 // PoolResolver returns the pool that owns a project's tenant schema:
-// the project's dedicated managed-PG instance for Team-tier, nil for
-// Free/Pro (caller falls back to the shared platform pool). Set via
-// LimitsService.WithPoolResolver from the gateway boot path.
-type PoolResolver func(ctx context.Context, projectID string) *pgxpool.Pool
+// the project's dedicated instance (Pro+, Team, Legal Team), or nil, nil
+// for a project on the shared cluster. An error means the project has a
+// dedicated database that can't be used right now; callers must not fall
+// back to the shared cluster then. Set via LimitsService.WithPoolResolver
+// from the gateway boot path.
+type PoolResolver func(ctx context.Context, projectID string) (*pgxpool.Pool, error)
 
 // LimitsService provides plan limit lookups with in-memory caching.
 type LimitsService struct {
@@ -126,30 +128,27 @@ func (s *LimitsService) WithCatalogPool(p *pgxpool.Pool) *LimitsService {
 	return s
 }
 
-// catalogPool is tenantPool for catalog reads: the dedicated pool for a
-// Team project, else the catalog pool, else the shared pool.
-func (s *LimitsService) catalogPool(ctx context.Context, projectID string) *pgxpool.Pool {
+// tenantPools resolves where a project's tenant schema lives: for a
+// dedicated database its pool answers both the tenant and the catalog
+// reads; for a shared-cluster project the tenant reads go to the shared
+// pool and the catalog reads to the catalog pool (else the shared pool).
+// An error means a dedicated database that can't be used right now:
+// never answered from the shared cluster.
+func (s *LimitsService) tenantPools(ctx context.Context, projectID string) (tenant, catalog *pgxpool.Pool, err error) {
 	if s.poolResolver != nil {
-		if p := s.poolResolver(ctx, projectID); p != nil {
-			return p
+		p, err := s.poolResolver(ctx, projectID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if p != nil {
+			return p, p, nil
 		}
 	}
-	if s.catalog != nil {
-		return s.catalog
+	catalog = s.catalog
+	if catalog == nil {
+		catalog = s.pool
 	}
-	return s.pool
-}
-
-// tenantPool picks the dedicated pool for projectID when the resolver
-// is wired and the project has one, otherwise falls back to the shared
-// platform pool.
-func (s *LimitsService) tenantPool(ctx context.Context, projectID string) *pgxpool.Pool {
-	if s.poolResolver != nil {
-		if p := s.poolResolver(ctx, projectID); p != nil {
-			return p
-		}
-	}
-	return s.pool
+	return s.pool, catalog, nil
 }
 
 // planLimitsColumns / scanTargets: every plan_limits column PlanLimits

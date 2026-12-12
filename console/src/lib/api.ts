@@ -3260,6 +3260,9 @@ export interface ProjectUsage {
 		webhook_count: number;
 		project_count: number;
 		edge_function_count: number;
+		// The project's own database couldn't be reached (e.g. still
+		// being set up): database size, storage and MAU weren't measured.
+		tenant_unavailable?: boolean;
 	};
 	limits: PlanLimits;
 }
