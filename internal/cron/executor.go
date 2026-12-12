@@ -31,6 +31,11 @@ type FunctionInvoker struct {
 	RunnerURL string
 	Signer    *functions.Signer
 	Client    *http.Client
+	// Record, when set, writes each invocation to the function's
+	// invocation log (functions.Service.LogInvocation), as the gateway
+	// does for HTTP calls, so scheduled and triggered runs show up in
+	// the console's function logs. nil = not recorded (tests).
+	Record func(ctx context.Context, functionID, projectID string, status, durationMs int, errMsg, method string, logLines []byte)
 }
 
 // Executor runs due cron jobs on a schedule.
@@ -307,6 +312,7 @@ func (e *Executor) executeFunctionJob(ctx context.Context, job DueJob) error {
 		Body:            job.Payload,
 		Headers:         hdrs,
 		Reserved:        map[string]string{"X-Cron-Job-ID": job.ID},
+		Source:          "CRON",
 	})
 }
 
@@ -327,6 +333,9 @@ type FunctionCall struct {
 	// Reserved are platform headers set after the identity headers
 	// (e.g. X-Cron-Job-ID).
 	Reserved map[string]string
+	// Source is what the invocation log shows as the request method
+	// for this call ("CRON", "TRIGGER"); "" records "CRON".
+	Source string
 }
 
 // ErrFunctionStatus is wrapped by Invoke when the function answered with
@@ -390,18 +399,39 @@ func (inv *FunctionInvoker) Invoke(ctx context.Context, call FunctionCall) error
 	if client == nil {
 		client = functions.NewRunnerClient()
 	}
+	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
+		inv.record(ctx, call, http.StatusBadGateway, start, err.Error(), nil)
 		return fmt.Errorf("invoke function: %w", err)
 	}
 	defer resp.Body.Close()
+	logLines := functions.DecodeFunctionLogsHeader(resp.Header.Get("X-Function-Logs"))
 	if resp.StatusCode >= 400 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &ErrFunctionStatus{Status: resp.StatusCode, Body: strings.TrimSpace(string(respBody))}
+		body := strings.TrimSpace(string(respBody))
+		// Unlike an HTTP caller, nobody sees this response: keep the
+		// body for every failed status, not only 5xx.
+		inv.record(ctx, call, resp.StatusCode, start, body, logLines)
+		return &ErrFunctionStatus{Status: resp.StatusCode, Body: body}
 	}
 	// Drain so the connection can be reused by http.Client's transport pool.
 	io.Copy(io.Discard, resp.Body)
+	inv.record(ctx, call, resp.StatusCode, start, "", logLines)
 	return nil
+}
+
+// record writes one invocation to the function's log when Record is set.
+// ctx is the job's context, not the request's (which may have timed out).
+func (inv *FunctionInvoker) record(ctx context.Context, call FunctionCall, status int, start time.Time, errMsg string, logLines []byte) {
+	if inv.Record == nil || call.FunctionID == "" {
+		return
+	}
+	method := call.Source
+	if method == "" {
+		method = "CRON"
+	}
+	inv.Record(ctx, call.FunctionID, call.ProjectID, status, int(time.Since(start).Milliseconds()), errMsg, method, logLines)
 }
 
 // runInTenantTx runs a cron action as the tenant: a short-lived

@@ -72,6 +72,7 @@ func (w *InvokeFunctionTriggerWorker) Work(ctx context.Context, job *river.Job[j
 			"X-Function-Trigger-ID": a.TriggerID,
 			"X-Eurobase-Delivery":   a.EventID,
 		},
+		Source: "TRIGGER",
 	})
 	var status *cron.ErrFunctionStatus
 	if errors.As(err, &status) && status.Status < 500 && status.Status != 408 && status.Status != 429 {

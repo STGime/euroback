@@ -649,6 +649,9 @@ func main() {
 			RunnerURL: fnRunnerURL,
 			Signer:    signer,
 			Client:    &http.Client{Timeout: 65 * time.Second},
+			// Scheduled and triggered runs go to the function's invocation
+			// log like HTTP calls (the gateway's runtime role may INSERT).
+			Record: functions.NewService(pool, nil).LogInvocation,
 		}
 	}
 
