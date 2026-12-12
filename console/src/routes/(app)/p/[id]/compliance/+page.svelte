@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { isDedicatedPlan } from '$lib/plans';
+	import { isDedicatedPlan, isLegalTeam } from '$lib/plans';
 	import {
 		api,
 		APIError,
@@ -620,12 +620,14 @@
 		>
 			Data Export
 		</button>
-		<button
-			onclick={switchToRetention}
-			class="cursor-pointer rounded-md px-4 py-1.5 text-sm font-medium transition-colors {activeTab === 'retention' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'}"
-		>
-			Retention
-		</button>
+		{#if isLegalTeam(projectPlan)}
+			<button
+				onclick={switchToRetention}
+				class="cursor-pointer rounded-md px-4 py-1.5 text-sm font-medium transition-colors {activeTab === 'retention' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'}"
+			>
+				Retention
+			</button>
+		{/if}
 	</div>
 
 {#if activeTab === 'dpa'}
@@ -1235,8 +1237,8 @@
 		Retention tab. Two lists, one mental model:
 		  • Storage policies (top) — default WORM windows per prefix
 		  • Retention holds (bottom) — ad-hoc row/object holds
-		Both are Legal-Team-only; a Free/Pro/Team admin sees the
-		upgrade card branch below.
+		Both are Legal-Team-only; the tab is shown only on Legal Team
+		projects (a one-line note covers a 402 from the API).
 	-->
 
 	{#if retentionLoading}
@@ -1246,33 +1248,7 @@
 			<div class="h-32 animate-pulse rounded-lg bg-gray-100"></div>
 		</div>
 	{:else if retentionGated}
-		<div class="rounded-lg border-2 border-eurobase-200 bg-eurobase-50/30 p-6 space-y-4">
-			<div class="flex items-start gap-3">
-				<svg class="h-6 w-6 text-eurobase-600 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
-					<path stroke-linecap="round" stroke-linejoin="round" d="M12 2.25a.75.75 0 0 1 .53.22l6.72 6.72a.75.75 0 0 1 .22.53v10.28a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5V3.75a1.5 1.5 0 0 1 1.5-1.5h6ZM9 12a3 3 0 1 1 6 0 3 3 0 0 1-6 0Z" />
-				</svg>
-				<div class="flex-1">
-					<h2 class="text-lg font-semibold text-gray-900">German legal-tech retention — Legal Team tier</h2>
-					<p class="mt-1 text-sm text-gray-600 leading-relaxed">
-						Per-prefix WORM policies (S3 Object Lock) + row/object-scoped retention holds. Built for tenants subject to §50 BRAO (6y lawyer files), §257 HGB (10y commercial records) or §147 AO (10y tax records).
-					</p>
-				</div>
-			</div>
-
-			<ul class="text-sm text-gray-700 space-y-1.5 ml-9">
-				<li class="flex gap-2"><span class="text-eurobase-600">✓</span><span>Default per-prefix policies — every <code class="rounded bg-white border border-gray-200 px-1.5 py-0.5 font-mono text-[11px]">/invoices/*</code> retained 10y under §257 HGB, WORM-enforced by S3</span></li>
-				<li class="flex gap-2"><span class="text-eurobase-600">✓</span><span>Ad-hoc retention holds on specific rows / objects / tables when a customer cites a legal basis mid-lifetime</span></li>
-				<li class="flex gap-2"><span class="text-eurobase-600">✓</span><span>DSAR erasure refuses held items with a "retained under &lt;basis&gt;, purgeable after &lt;date&gt;" message the requester sees in their export</span></li>
-			</ul>
-
-			<div class="flex items-center gap-3 pt-2">
-				<a href="/pricing" class="cursor-pointer inline-flex items-center gap-2 rounded-lg bg-eurobase-600 px-4 py-2 text-sm font-medium text-white hover:bg-eurobase-700 transition-colors">
-					Upgrade to Legal Team
-					<svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>
-				</a>
-				<a href="/docs/legal-tech" class="text-sm text-eurobase-700 hover:text-eurobase-800 underline">Read the legal-tech guide</a>
-			</div>
-		</div>
+		<p class="text-sm text-gray-500">Retention policies and holds are part of the Legal Team plan.</p>
 	{:else}
 		<div class="space-y-8">
 			{#if retentionError}
