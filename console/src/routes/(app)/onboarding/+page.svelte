@@ -246,6 +246,10 @@
 		}
 		let stopped = false;
 		let timer: ReturnType<typeof setTimeout> | null = null;
+		// No database row yet is normal for a moment after payment (the
+		// provisioning job hasn't inserted it), so only call it failed
+		// after a grace period.
+		let emptySince: number | null = null;
 		dbSetup = 'provisioning';
 		const check = async () => {
 			try {
@@ -255,9 +259,18 @@
 					dbSetup = 'ready';
 					return;
 				}
-				if (st.state === 'failed' || (st.state === '' && st.retryable)) {
+				if (st.state === 'failed') {
 					dbSetup = 'failed';
 					return;
+				}
+				if (st.state === '' && st.retryable) {
+					emptySince ??= Date.now();
+					if (Date.now() - emptySince > 2 * 60_000) {
+						dbSetup = 'failed';
+						return;
+					}
+				} else {
+					emptySince = null;
 				}
 			} catch {
 				// keep polling on transient errors
