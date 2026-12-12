@@ -267,7 +267,7 @@
 				<div>
 					<p class="font-semibold">Provisioning your dedicated Postgres…</p>
 					<p class="mt-0.5 text-xs text-eurobase-800">
-						Scaleway takes 2–5 minutes to bring up a managed instance. Elapsed: <span class="font-mono">{elapsedLabel(elapsedSec)}</span>.
+						Setting up a dedicated database takes 2–5 minutes. Elapsed: <span class="font-mono">{elapsedLabel(elapsedSec)}</span>.
 						This page will update automatically when it's ready — no need to refresh.
 					</p>
 				</div>
@@ -289,7 +289,7 @@
 			</p>
 			<p class="mt-0.5 text-xs">
 				{#if dbState.state === 'failed'}
-					The Scaleway managed-PG provisioning didn't complete. Common causes: invalid Scaleway credentials in the worker, the region being at capacity, or a policy rejection at instance-create time. Click <strong>Retry</strong> to enqueue a fresh attempt; the previous failed row is cleaned up server-side.
+					Setting up your dedicated database didn't complete. Click <strong>Retry</strong> to try again; the failed attempt is cleaned up automatically. If it fails again, contact support.
 				{:else}
 					No provisioning job ever ran for this project (rare — usually means the enqueue failed at project-create time). Click <strong>Retry</strong> to start one now.
 				{/if}

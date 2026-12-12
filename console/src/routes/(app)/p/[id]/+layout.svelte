@@ -408,7 +408,7 @@
 			<div class="min-w-0 flex-1">
 				<p class="font-semibold">Provisioning your dedicated Postgres…</p>
 				<p class="mt-0.5 text-xs text-eurobase-800">
-					Scaleway takes 2–5 minutes. Elapsed: <span class="font-mono">{elapsedLabel(elapsedSec)}</span>.
+					This takes 2–5 minutes. Elapsed: <span class="font-mono">{elapsedLabel(elapsedSec)}</span>.
 					Tables, SQL, and SDK writes for this project will fail until it's ready.
 				</p>
 			</div>
