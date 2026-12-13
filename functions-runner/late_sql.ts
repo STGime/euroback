@@ -25,10 +25,10 @@ export function sqlOutcome(err: unknown): string {
   return typeof code === "string" && sqlstateRe.test(code) ? code : "error";
 }
 
-// lateSqlRecord returns the line to log, or null while the invocation's
-// budget (counted from invokedAt) hasn't passed.
+// lateSqlRecord returns the line to log, or null unless the invocation
+// has already answered 504.
 export function lateSqlRecord(o: {
-  invokedAt: number;
+  timedOut: boolean;
   callStartedAt: number;
   now: number;
   budgetMs: number;
@@ -37,7 +37,7 @@ export function lateSqlRecord(o: {
   requestId: string;
   err?: unknown;
 }): LateSqlRecord | null {
-  if (o.now - o.invokedAt < o.budgetMs) return null;
+  if (!o.timedOut) return null;
   return {
     msg: "ctx.db.sql finished after the invocation timed out",
     project_id: o.projectId,

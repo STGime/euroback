@@ -329,7 +329,8 @@ async function executeFunction(
   const plan = headers.get("X-Plan") ?? "free";
   const requestId = headers.get("X-Request-ID") ?? crypto.randomUUID();
   const functionId = headers.get("X-Function-ID") ?? "";
-  const invokedAt = Date.now();
+  // Set when the invocation answers 504 (runUserHandlerInWorker).
+  let timedOut = false;
 
   // Determine timeout based on plan.
   const timeoutMs = isPaidPlan(plan) ? 60_000 : 10_000;
@@ -418,7 +419,7 @@ async function executeFunction(
   // 504, so record how it ended (see late_sql.ts).
   function logIfLate(callStartedAt: number, ...err: unknown[]) {
     const rec = lateSqlRecord({
-      invokedAt, callStartedAt, now: Date.now(), budgetMs: timeoutMs,
+      timedOut, callStartedAt, now: Date.now(), budgetMs: timeoutMs,
       projectId, functionId, requestId, err: err.length ? err[0] : undefined,
     });
     if (rec) console.warn(JSON.stringify(rec));
@@ -579,6 +580,9 @@ async function executeFunction(
     vaultLookup,
     db,
     logCapture,
+    onTimeout: () => {
+      timedOut = true;
+    },
   });
 }
 
@@ -602,6 +606,8 @@ async function runUserHandlerInWorker(opts: {
   db: any;
   // deno-lint-ignore no-explicit-any
   logCapture: ReturnType<typeof createLogCapture>;
+  // Called when the invocation answers 504.
+  onTimeout?: () => void;
 }): Promise<Response> {
   const {
     worker,
@@ -617,6 +623,7 @@ async function runUserHandlerInWorker(opts: {
     vaultLookup,
     db,
     logCapture,
+    onTimeout,
   } = opts;
   const storageCtx = { projectID: projectId, schemaName, userID: userId };
 
@@ -695,6 +702,7 @@ async function runUserHandlerInWorker(opts: {
     };
 
     timeoutTimer = setTimeout(() => {
+      onTimeout?.();
       respondError(504, "Function timed out");
     }, timeoutMs);
 
