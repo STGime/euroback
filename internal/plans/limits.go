@@ -3,6 +3,7 @@ package plans
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -85,10 +86,12 @@ func legacyFreeLimits(current *PlanLimits) *PlanLimits {
 }
 
 // PoolResolver returns the pool that owns a project's tenant schema:
-// the project's dedicated managed-PG instance for Team-tier, nil for
-// Free/Pro (caller falls back to the shared platform pool). Set via
-// LimitsService.WithPoolResolver from the gateway boot path.
-type PoolResolver func(ctx context.Context, projectID string) *pgxpool.Pool
+// the project's dedicated instance (Pro+, Team, Legal Team), or nil, nil
+// for a project on the shared cluster. An error means the project has a
+// dedicated database that can't be used right now; callers must not fall
+// back to the shared cluster then. Set via LimitsService.WithPoolResolver
+// from the gateway boot path.
+type PoolResolver func(ctx context.Context, projectID string) (*pgxpool.Pool, error)
 
 // LimitsService provides plan limit lookups with in-memory caching.
 type LimitsService struct {
@@ -97,8 +100,10 @@ type LimitsService struct {
 	// catalog answers catalog reads (database size) on the shared
 	// cluster; nil uses pool.
 	catalog *pgxpool.Pool
-	mu      sync.RWMutex
-	cache   map[string]*PlanLimits
+	// planLookup replaces the project plan query (tests).
+	planLookup func(ctx context.Context, projectID string) (string, error)
+	mu         sync.RWMutex
+	cache      map[string]*PlanLimits
 }
 
 // NewLimitsService creates a new LimitsService backed by the given connection pool.
@@ -115,7 +120,11 @@ func NewLimitsService(pool *pgxpool.Pool) *LimitsService {
 // (where the schema does not exist for Team-tier). Free/Pro projects
 // return nil from the resolver and stay on the shared pool.
 func (s *LimitsService) WithPoolResolver(r PoolResolver) *LimitsService {
+	// Locked: the gateway wires the resolver after the usage-alert loop
+	// has started.
+	s.mu.Lock()
 	s.poolResolver = r
+	s.mu.Unlock()
 	return s
 }
 
@@ -126,30 +135,55 @@ func (s *LimitsService) WithCatalogPool(p *pgxpool.Pool) *LimitsService {
 	return s
 }
 
-// catalogPool is tenantPool for catalog reads: the dedicated pool for a
-// Team project, else the catalog pool, else the shared pool.
-func (s *LimitsService) catalogPool(ctx context.Context, projectID string) *pgxpool.Pool {
-	if s.poolResolver != nil {
-		if p := s.poolResolver(ctx, projectID); p != nil {
-			return p
-		}
+// projectPlan reads a project's plan; planLookup replaces it in tests.
+func (s *LimitsService) projectPlan(ctx context.Context, projectID string) (string, error) {
+	if s.planLookup != nil {
+		return s.planLookup(ctx, projectID)
 	}
-	if s.catalog != nil {
-		return s.catalog
-	}
-	return s.pool
+	var plan string
+	err := s.pool.QueryRow(ctx, `SELECT plan::text FROM public.projects WHERE id = $1`, projectID).Scan(&plan)
+	return plan, err
 }
 
-// tenantPool picks the dedicated pool for projectID when the resolver
-// is wired and the project has one, otherwise falls back to the shared
-// platform pool.
-func (s *LimitsService) tenantPool(ctx context.Context, projectID string) *pgxpool.Pool {
-	if s.poolResolver != nil {
-		if p := s.poolResolver(ctx, projectID); p != nil {
-			return p
+// errDedicatedNotServing: the project is on a plan with its own database,
+// which has no usable pool yet (still being set up).
+var errDedicatedNotServing = errors.New("dedicated database not serving yet")
+
+// tenantPools resolves where a project's tenant schema lives: for a
+// dedicated database its pool answers both the tenant and the catalog
+// reads; for a shared-cluster project the tenant reads go to the shared
+// pool and the catalog reads to the catalog pool (else the shared pool).
+// An error means a dedicated database that can't be used right now:
+// never answered from the shared cluster.
+func (s *LimitsService) tenantPools(ctx context.Context, projectID string) (tenant, catalog *pgxpool.Pool, err error) {
+	s.mu.RLock()
+	resolve := s.poolResolver
+	s.mu.RUnlock()
+	if resolve != nil {
+		p, err := resolve(ctx, projectID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if p != nil {
+			return p, p, nil
 		}
 	}
-	return s.pool
+	// No usable pool: a shared-cluster project, or a dedicated database
+	// still being set up (the resolver answers the same), or no resolver
+	// wired (yet). Ask the plan: a plan with its own database is never
+	// measured on the shared cluster.
+	plan, err := s.projectPlan(ctx, projectID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("project plan lookup: %w", err)
+	}
+	if IsDedicatedPlan(plan) {
+		return nil, nil, errDedicatedNotServing
+	}
+	catalog = s.catalog
+	if catalog == nil {
+		catalog = s.pool
+	}
+	return s.pool, catalog, nil
 }
 
 // planLimitsColumns / scanTargets: every plan_limits column PlanLimits

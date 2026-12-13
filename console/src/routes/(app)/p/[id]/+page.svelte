@@ -46,7 +46,10 @@
 		return 'bg-eurobase-500';
 	}
 
-	let storageUsed = $derived(usage ? formatMB(usage.usage.storage_size_mb) : '—');
+	// false while the project's own database can't be reached (still being
+	// set up): database size, storage and auth users weren't measured.
+	let measured = $derived(!!usage && !usage.usage.tenant_unavailable);
+	let storageUsed = $derived(usage && measured ? formatMB(usage.usage.storage_size_mb) : '—');
 
 	let stats = $derived([
 		{ label: 'Tables', value: tableCount, icon: 'table' },
@@ -261,25 +264,25 @@ const { data } = await eb.db.from('todos').select('*')`,
 			<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
 				<div class="rounded-lg border border-gray-200 bg-white p-4">
 					<p class="text-xs font-medium text-gray-500">Database</p>
-					<p class="mt-1 text-sm font-semibold text-gray-900">{formatMB(usage.usage.database_size_mb)} / {formatMB(usage.limits.db_size_mb)}</p>
+					<p class="mt-1 text-sm font-semibold text-gray-900">{measured ? formatMB(usage.usage.database_size_mb) : '—'} / {formatMB(usage.limits.db_size_mb)}</p>
 					<div class="mt-2 h-1.5 rounded-full bg-gray-100">
-						<div class="h-1.5 rounded-full {barColor(pct(usage.usage.database_size_mb, usage.limits.db_size_mb))}" style="width:{pct(usage.usage.database_size_mb, usage.limits.db_size_mb)}%"></div>
+						<div class="h-1.5 rounded-full {barColor(pct(usage.usage.database_size_mb, usage.limits.db_size_mb))}" style="width:{measured ? pct(usage.usage.database_size_mb, usage.limits.db_size_mb) : 0}%"></div>
 					</div>
 				</div>
 
 				<div class="rounded-lg border border-gray-200 bg-white p-4">
 					<p class="text-xs font-medium text-gray-500">Storage</p>
-					<p class="mt-1 text-sm font-semibold text-gray-900">{formatMB(usage.usage.storage_size_mb)} / {formatMB(usage.limits.storage_mb)}</p>
+					<p class="mt-1 text-sm font-semibold text-gray-900">{measured ? formatMB(usage.usage.storage_size_mb) : '—'} / {formatMB(usage.limits.storage_mb)}</p>
 					<div class="mt-2 h-1.5 rounded-full bg-gray-100">
-						<div class="h-1.5 rounded-full {barColor(pct(usage.usage.storage_size_mb, usage.limits.storage_mb))}" style="width:{pct(usage.usage.storage_size_mb, usage.limits.storage_mb)}%"></div>
+						<div class="h-1.5 rounded-full {barColor(pct(usage.usage.storage_size_mb, usage.limits.storage_mb))}" style="width:{measured ? pct(usage.usage.storage_size_mb, usage.limits.storage_mb) : 0}%"></div>
 					</div>
 				</div>
 
 				<div class="rounded-lg border border-gray-200 bg-white p-4">
 					<p class="text-xs font-medium text-gray-500">Auth Users</p>
-					<p class="mt-1 text-sm font-semibold text-gray-900">{usage.usage.mau_count.toLocaleString()} / {usage.limits.mau_limit.toLocaleString()}</p>
+					<p class="mt-1 text-sm font-semibold text-gray-900">{measured ? usage.usage.mau_count.toLocaleString() : '—'} / {usage.limits.mau_limit.toLocaleString()}</p>
 					<div class="mt-2 h-1.5 rounded-full bg-gray-100">
-						<div class="h-1.5 rounded-full {barColor(pct(usage.usage.mau_count, usage.limits.mau_limit))}" style="width:{pct(usage.usage.mau_count, usage.limits.mau_limit)}%"></div>
+						<div class="h-1.5 rounded-full {barColor(pct(usage.usage.mau_count, usage.limits.mau_limit))}" style="width:{measured ? pct(usage.usage.mau_count, usage.limits.mau_limit) : 0}%"></div>
 					</div>
 				</div>
 
