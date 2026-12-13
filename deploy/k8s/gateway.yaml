@@ -164,6 +164,11 @@ spec:
               value: "true"
             - name: MOLLIE_ENV
               value: "live"
+            # Buying new Pro+ projects: "true" = any account (launch),
+            # "allowlist" = accounts with platform_users.pro_plus_access,
+            # unset / "false" = off. Existing Pro+ projects renew either way.
+            - name: PRO_PLUS_CHECKOUT_ENABLED
+              value: "true"
             # Per-project login for SDK customer SQL (/v1/db/sql + RPC) —
             # the step-4 security remediation. Customer SQL runs as the
             # project's own `<schema>_func` role through the gateway
