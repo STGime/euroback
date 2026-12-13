@@ -92,7 +92,7 @@ eurobase switch floorball-test
 eurobase migrations up</pre>
 				</div>
 				<p class="text-sm text-gray-700 leading-relaxed">
-					You get the tables, foreign keys, CHECK constraints, RLS policies and functions &mdash; with no rows copied. There&rsquo;s no one-click &ldquo;schema-only export&rdquo; yet; on Team / Legal Team you can alternatively run <code class="bg-gray-100 rounded px-1">pg_dump --schema-only</code> over your <a href="/docs/connect-db" class="text-eurobase-600 hover:underline">direct connection</a> and load it into the new project.
+					You get the tables, foreign keys, CHECK constraints, RLS policies and functions &mdash; with no rows copied. There&rsquo;s no one-click &ldquo;schema-only export&rdquo; yet; on Pro+, Team and Legal Team you can alternatively run <code class="bg-gray-100 rounded px-1">pg_dump --schema-only</code> over your <a href="/docs/connect-db" class="text-eurobase-600 hover:underline">direct connection</a> and load it into the new project.
 				</p>
 
 				<h3 class="text-lg font-semibold text-gray-900 mt-6">Applying migrations over the API</h3>
