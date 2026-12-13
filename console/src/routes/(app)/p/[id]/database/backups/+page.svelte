@@ -123,8 +123,8 @@
 			<div>
 				<h1 class="text-lg font-semibold text-gray-900">Backups</h1>
 				<p class="mt-1 text-xs text-gray-500">
-					Automatic daily snapshots of your dedicated managed-PG instance
-					(7-day retention on Team, 30-day on Legal Team). Take an
+					Automatic daily snapshots of your project's own database
+					(kept for 7 days; 30 on Legal Team). Take an
 					<strong>on-demand snapshot</strong> before a risky migration and
 					tag it so you can find it later; restore from it if the migration
 					goes wrong.
@@ -179,6 +179,9 @@
 			onDismiss={() => {
 				activeRestoreId = null;
 				refresh();
+			}}
+			onFinished={async () => {
+				quota = await api.getRestoreQuota(projectId).catch(() => quota);
 			}}
 		/>
 	{/if}

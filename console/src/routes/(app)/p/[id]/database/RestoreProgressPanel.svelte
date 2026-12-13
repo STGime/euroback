@@ -4,11 +4,16 @@
 	// terminal state (complete or failed).
 	import { api, type RestoreOperation, type RestoreState } from '$lib/api.js';
 
-	let { projectId, restoreId, onDismiss = () => {} }: {
+	// onFinished runs once when the restore reaches complete or failed
+	// (the page refreshes its restore quota: a failed restore doesn't
+	// count against it).
+	let { projectId, restoreId, onDismiss = () => {}, onFinished = () => {} }: {
 		projectId: string;
 		restoreId: string;
 		onDismiss?: () => void;
+		onFinished?: (state: RestoreState) => void;
 	} = $props();
+	let finished = false;
 
 	let op = $state<RestoreOperation | null>(null);
 	let error = $state<string | null>(null);
@@ -20,6 +25,10 @@
 			if (op.state === 'complete' || op.state === 'failed') {
 				if (pollTimer) clearInterval(pollTimer);
 				pollTimer = null;
+				if (!finished) {
+					finished = true;
+					onFinished(op.state);
+				}
 			}
 		} catch (e: any) {
 			error = e?.message ?? 'Poll failed';

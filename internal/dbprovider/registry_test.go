@@ -19,13 +19,15 @@ func (s *stubProvider) Provision(context.Context, ProvisionOpts) (*Instance, err
 func (s *stubProvider) Snapshot(context.Context, string, SnapshotOpts) (*Snapshot, error) {
 	return nil, nil
 }
-func (s *stubProvider) ListSnapshots(context.Context, string) ([]Snapshot, error)    { return nil, nil }
-func (s *stubProvider) Restore(context.Context, string, RestoreSource) (*Instance, error) {
+func (s *stubProvider) ListSnapshots(context.Context, string) ([]Snapshot, error) { return nil, nil }
+func (s *stubProvider) CreateRestoreTarget(context.Context, string, RestoreTargetOpts) (*Instance, error) {
 	return nil, nil
 }
-func (s *stubProvider) Delete(context.Context, string) error         { return nil }
-func (s *stubProvider) EnableEncryption(context.Context, string) error { return nil }
-func (s *stubProvider) Health(context.Context, string) (State, error) { return StateActive, nil }
+func (s *stubProvider) RestoreSnapshot(context.Context, string, string) error   { return nil }
+func (s *stubProvider) SnapshotRestoring(context.Context, string) (bool, error) { return false, nil }
+func (s *stubProvider) Delete(context.Context, string) error                    { return nil }
+func (s *stubProvider) EnableEncryption(context.Context, string) error          { return nil }
+func (s *stubProvider) Health(context.Context, string) (State, error)           { return StateActive, nil }
 func (s *stubProvider) Describe(context.Context, string) (*Instance, error) {
 	return &Instance{State: StateActive}, nil
 }

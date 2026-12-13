@@ -569,6 +569,12 @@ func main() {
 		Registry: providerRegistry,
 		Cipher:   cipher,
 		Repo:     providerRepo,
+		// The restored instance gets the platform logins, grants and
+		// backup schedule a new one gets.
+		Setup: provisionTeamDBWorker,
+		// The cutover also rolls back tenant-migration history, which
+		// needs the migrator (nil in dev without a developer login).
+		MigratorPool: restoreMigratorPool(pool, developerPool),
 	})
 
 	// M2.5 part 2b backfill — runs BootstrapDedicated against
@@ -1008,4 +1014,13 @@ func riverMigrationPool(ctx context.Context, pool, developerPool *pgxpool.Pool) 
 		return err
 	}
 	return pgxpool.NewWithConfig(ctx, cfg)
+}
+
+// restoreMigratorPool: the developer pool when it is its own login (it
+// can SET ROLE eurobase_migrator), else nil.
+func restoreMigratorPool(pool, developerPool *pgxpool.Pool) *pgxpool.Pool {
+	if developerPool == pool {
+		return nil
+	}
+	return developerPool
 }
