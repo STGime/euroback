@@ -1,29 +1,38 @@
 package workers
 
 // RestoreTeamDatabaseWorker executes the two-instance restore state
-// machine (Team-tier M3):
+// machine for projects with a database of their own (Pro+, Team,
+// Legal Team):
 //
-//   1. Load the pending restore_operations row.
-//   2. Look up the OLD project_databases row from restore.old_instance_id.
-//   3. Ask Provider.Restore to spin up a NEW instance from the snapshot
-//      or PITR target — provider always returns a fresh instance
-//      (never mutates the source).
-//   4. Insert a NEW project_databases row (state='restoring').
-//   5. Poll Describe until state=active.
-//   6. Run a verification query (SELECT count(*) FROM
-//      information_schema.tables) to sanity-check the restore
-//      landed with schema data.
+//   1. Load the pending restore_operations row and the OLD
+//      project_databases row (restore.old_instance_id).
+//   2. Create a NEW, empty instance shaped like the old one
+//      (Provider.CreateRestoreTarget: node, volume, encryption at
+//      rest) whose owner login has the old instance's password, so the
+//      project's sealed owner credential stays valid.
+//   3. Insert the NEW project_databases row (state='restoring') and
+//      wait until the instance is ready and encrypted.
+//   4. Create the old instance's logins on it (NOLOGIN): the snapshot's
+//      GRANTs name them, and the provider's single-transaction restore
+//      rolls back completely on a missing one. Then restore the snapshot
+//      into it (Provider.RestoreSnapshot; the provider's restore always
+//      goes into an existing instance) and wait until the snapshot is
+//      no longer restoring.
+//   5. Verify: log in as the owner and find the project's schema with
+//      its tables.
+//   6. Set the instance up for the platform like a new one
+//      (bootstrapRuntime: runtime / read-only / function logins with
+//      the new row's passwords, provider grants, read-only lockdown;
+//      then the backup schedule).
 //   7. Atomic swap: new row → state='active'; old row →
-//      state='deleting', deleted_at=now(), superseded_by=new.
-//   8. Update restore_operations.state='complete'.
+//      state='deleting', deleted_at=now(), superseded_by=new; restore
+//      row → 'complete'.
 //
-// The M1 deprovision sweeper picks the old instance up 7 days later
-// (superseded_by is set so it's identifiable in reporting).
-//
-// On terminal failure at any step: bestEffortDelete the new
-// instance (if provisioned), MarkFailed the row (if inserted), set
-// restore_operations.state='failed' with the error message. The
-// project stays on the OLD instance — no data loss.
+// The deprovision sweeper picks the old instance up later
+// (superseded_by marks it). On a failure at any step the new instance
+// is deleted, its row marked deleted, and the restore row set to
+// 'failed' with the error: the project stays on the OLD instance — no
+// data loss, and a failed restore doesn't count against the quota.
 
 import (
 	"context"
@@ -34,6 +43,7 @@ import (
 
 	"github.com/eurobase/euroback/internal/dbprovider"
 	"github.com/eurobase/euroback/internal/jobs"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 )
@@ -44,12 +54,18 @@ type RestoreTeamDatabaseWorker struct {
 	Registry *dbprovider.Registry
 	Cipher   *dbprovider.Cipher
 	Repo     *dbprovider.Repo
+	// Setup sets the restored instance up like a newly provisioned one
+	// (its bootstrapRuntime and applyBackupSchedule, with the secrets
+	// and plan limits it was built with). Required: without it the
+	// restored database would have no runtime login for the gateway.
+	Setup *ProvisionTeamDatabaseWorker
 
-	// PollInterval defaults to 10 s. PollTimeout defaults to 15 min
-	// — restore takes longer than provision because Scaleway has to
-	// materialize the snapshot's WAL replay.
-	PollInterval time.Duration
-	PollTimeout  time.Duration
+	// PollInterval defaults to 10 s. PollTimeout (new instance ready)
+	// defaults to 15 min; RestoreTimeout (the data restore) to
+	// defaultRestoreDataTimeout.
+	PollInterval   time.Duration
+	PollTimeout    time.Duration
+	RestoreTimeout time.Duration
 }
 
 const (
@@ -61,7 +77,17 @@ const (
 	// in provision_team_db.go — asserted by
 	// TestRestoreTeamDatabaseWorker_Timeout.
 	restoreSlack = 5 * time.Minute
+	// defaultRestoreDataTimeout bounds the wait for the provider's
+	// restore of the snapshot into the new instance: minutes for a
+	// small database, the provider says up to several hours for a large
+	// one.
+	defaultRestoreDataTimeout = 4 * time.Hour
 )
+
+// restoreStartGrace: how long the snapshot may take to show
+// "restoring" after the restore was requested before a "not
+// restoring" read counts as finished. A var for tests.
+var restoreStartGrace = 30 * time.Second
 
 // Timeout overrides River's 1-minute default. Restore does a fresh
 // Scaleway RDB provision from a snapshot (WAL replay can push past
@@ -70,8 +96,14 @@ const (
 // swaps the state machine. See sibling comment on
 // ProvisionTeamDatabaseWorker.Timeout for why the River default kills
 // these workflows.
+//
+// The total is longer than River's stuck-job rescue (1 h by default),
+// so a long restore can be handed out a second time while the first
+// run still works on it. The second run stops at once: it only acts
+// on a restore row still in 'pending' (step 1), which the first run
+// left at its first step. Keep that check first.
 func (w *RestoreTeamDatabaseWorker) Timeout(*river.Job[jobs.RestoreTeamDatabaseArgs]) time.Duration {
-	return defaultRestorePollTimeout + defaultEncryptTimeout + restoreSlack
+	return defaultRestorePollTimeout + defaultEncryptTimeout + defaultRestoreDataTimeout + restoreSlack
 }
 
 func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[jobs.RestoreTeamDatabaseArgs]) error {
@@ -112,73 +144,68 @@ func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[job
 	if err != nil {
 		return w.fail(ctx, restoreID, fmt.Errorf("provider lookup: %w", err))
 	}
+	if w.Setup == nil {
+		return w.fail(ctx, restoreID, errors.New("restore worker not configured (no setup worker)"))
+	}
 
-	// 2. Build the RestoreSource. Snapshot-only since Scaleway
-	// removed PITR (see euroback#520). "pitr" kind rows may still
-	// exist on old restore_operations rows from before the CLI
-	// change — fail cleanly rather than mis-restore.
-	var src dbprovider.RestoreSource
+	// 2. Snapshot-only since the provider removed PITR (see
+	// euroback#520). "pitr" rows may still exist from before — fail
+	// cleanly rather than mis-restore.
 	switch kind {
 	case "snapshot":
-		src = dbprovider.RestoreSource{SnapshotID: sourceRef}
 	case "pitr":
 		return w.fail(ctx, restoreID, errors.New("pitr restore path removed; source snapshot required"))
 	default:
 		return w.fail(ctx, restoreID, fmt.Errorf("unknown restore kind: %s", kind))
 	}
+	snapshotID := sourceRef
 
-	// 3. Move to 'provisioning' state.
+	ownerPassword, err := w.Cipher.Open(oldRec.PasswordCiphertext, oldRec.PasswordNonce, oldRec.PasswordKeyVersion)
+	if err != nil {
+		return w.fail(ctx, restoreID, fmt.Errorf("open owner password: %w", err))
+	}
+
+	// 3. Create the target instance.
 	if err := w.setState(ctx, restoreID, "provisioning", ""); err != nil {
 		return fmt.Errorf("mark provisioning: %w", err)
 	}
-	logger.Info("calling provider.Restore")
-
-	newInst, err := provider.Restore(ctx, oldRec.ProviderInstanceID, src)
+	logger.Info("creating restore target instance", "source_instance", oldRec.ProviderInstanceID)
+	newInst, err := provider.CreateRestoreTarget(ctx, oldRec.ProviderInstanceID, dbprovider.RestoreTargetOpts{
+		ProjectID:      projectID,
+		OwnerPassword:  ownerPassword,
+		IdempotencyKey: "restore-" + restoreID,
+	})
 	if err != nil {
-		return w.fail(ctx, restoreID, fmt.Errorf("provider restore: %w", err))
+		return w.fail(ctx, restoreID, fmt.Errorf("create restore target: %w", err))
 	}
+	logger = logger.With("new_provider_instance_id", newInst.ProviderID)
 
-	// 4. Seal a placeholder password if the provider returned one
-	//    (Scaleway's snapshot-restore path doesn't; the new
-	//    instance inherits the source's credentials, so we reuse
-	//    the sealed password from oldRec).
-	var ct, nonce []byte
-	var ver int16
-	if newInst.Password != "" {
-		ct, nonce, ver, err = w.Cipher.Seal(newInst.Password)
-		if err != nil {
-			// Best-effort teardown of the just-provisioned instance
-			// so we don't leak Scaleway spend.
-			bestEffortDelete(context.WithoutCancel(ctx), provider, newInst.ProviderID, logger, "seal password failed")
-			return w.fail(ctx, restoreID, fmt.Errorf("seal restored password: %w", err))
-		}
-		newInst.Password = ""
-	} else {
-		// Inherit sealed credentials from the source row so the
-		// pool cache (M2.5) can build a DSN against the new
-		// instance without a fresh secrets round-trip.
-		ct = oldRec.PasswordCiphertext
-		nonce = oldRec.PasswordNonce
-		ver = oldRec.PasswordKeyVersion
-		newInst.Username = oldRec.Username
-	}
-
-	// 5. Insert the new project_databases row (state='restoring').
-	newRec, err := w.Repo.InsertProvisioning(ctx, projectID, newInst, provider.Name(), ct, nonce, ver)
+	// Same owner login and password as the old instance: reuse its
+	// sealed credential.
+	newInst.Username = oldRec.Username
+	newRec, err := w.Repo.InsertProvisioning(ctx, projectID, newInst, provider.Name(),
+		oldRec.PasswordCiphertext, oldRec.PasswordNonce, oldRec.PasswordKeyVersion)
 	if err != nil {
 		bestEffortDelete(context.WithoutCancel(ctx), provider, newInst.ProviderID, logger, "insert new row failed")
 		return w.fail(ctx, restoreID, fmt.Errorf("insert new project_databases: %w", err))
 	}
-	// InsertProvisioning wrote state='provisioning'; flip to 'restoring'
-	// so the console can distinguish the two lifecycle paths.
-	if err := w.Repo.UpdateState(ctx, newRec.ID, dbprovider.StateRestoring, newInst.Host, newInst.Port); err != nil {
-		return w.fail(ctx, restoreID, fmt.Errorf("flip to restoring: %w", err))
+	// From here on a failure deletes the new instance and its row.
+	abort := func(err error) error {
+		bestEffortDelete(context.WithoutCancel(ctx), provider, newInst.ProviderID, logger, "restore failed")
+		if mErr := w.Repo.MarkDeleted(context.WithoutCancel(ctx), newRec.ID); mErr != nil {
+			logger.Error("failed to mark the new row deleted", "error", mErr)
+		}
+		return w.fail(ctx, restoreID, err)
+	}
+	// InsertProvisioning wrote state='provisioning'; 'restoring' tells
+	// the two lifecycle paths apart (and keeps it out of the live set).
+	if err := w.Repo.UpdateState(ctx, newRec.ID, dbprovider.StateRestoring, "", 0); err != nil {
+		return abort(fmt.Errorf("flip to restoring: %w", err))
 	}
 	if err := w.setNewInstanceID(ctx, restoreID, newRec.ID); err != nil {
-		return w.fail(ctx, restoreID, fmt.Errorf("set new_instance_id: %w", err))
+		return abort(fmt.Errorf("set new_instance_id: %w", err))
 	}
 
-	// 6. Poll until active.
 	pollInterval := w.PollInterval
 	if pollInterval == 0 {
 		pollInterval = defaultRestorePollInterval
@@ -188,51 +215,97 @@ func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[job
 		timeout = defaultRestorePollTimeout
 	}
 	pollCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	active, err := pollUntilActive(pollCtx, provider, newInst.ProviderID, pollInterval, logger)
+	cancel()
 	if err == nil {
-		// A restored instance is never served without encryption at
-		// rest (the restore call can't request it).
+		// Requested at create; switched on here if the provider didn't.
 		active, err = ensureEncrypted(ctx, provider, active, pollInterval, logger)
 	}
 	if err != nil {
-		bestEffortDelete(context.WithoutCancel(ctx), provider, newInst.ProviderID, logger, "poll failed")
-		_ = w.Repo.MarkDeleted(context.WithoutCancel(ctx), newRec.ID)
-		return w.fail(ctx, restoreID, fmt.Errorf("poll for active: %w", err))
+		return abort(fmt.Errorf("wait for the new instance: %w", err))
 	}
-	// Do NOT flip the shadow row to 'active' here — that would open
-	// a window where two rows for the same project are simultaneously
-	// state='active' (violating the intent of the live-instance
-	// index and breaking any consumer that reads "the live row").
-	// The flip lives inside the cutover tx below.
 
-	// 7. Verify state (best-effort — a live SELECT would need us to
-	//    open a fresh pgxpool against the restored instance, which
-	//    ties this worker to the pool-cache design landing in M2.5).
-	//    For M3 we treat provider.State=Active as sufficient
-	//    verification; a follow-up will layer a real query when the
-	//    pool cache is available.
+	// 4. Restore the snapshot into it. The snapshot's GRANTs name the
+	// old instance's logins (runtime, read-only, function, any the
+	// customer made); the provider restores in one transaction, so a
+	// login missing on the new instance rolls the whole restore back
+	// (reported as done, nothing restored). Create them first, without
+	// a login; the setup step below gives the platform's their new
+	// passwords.
+	oldOwnerDSN := dbprovider.BuildOwnerDSN(oldRec.Username, ownerPassword, oldRec.Host, oldRec.Port, oldRec.DatabaseName)
+	newOwnerDSN := dbprovider.BuildOwnerDSN(oldRec.Username, ownerPassword, active.Host, active.Port, newRec.DatabaseName)
+	created, err := copyRoles(ctx, oldOwnerDSN, newOwnerDSN)
+	if err != nil {
+		return abort(fmt.Errorf("prepare logins on the new instance: %w", err))
+	}
+	logger.Info("logins prepared on the new instance", "created", created)
+
+	logger.Info("restoring snapshot into the new instance", "snapshot_id", snapshotID)
+	if err := provider.RestoreSnapshot(ctx, snapshotID, newInst.ProviderID); err != nil {
+		return abort(fmt.Errorf("provider restore: %w", err))
+	}
+	dataTimeout := w.RestoreTimeout
+	if dataTimeout == 0 {
+		dataTimeout = defaultRestoreDataTimeout
+	}
+	active, err = waitForRestore(ctx, provider, snapshotID, newInst.ProviderID, pollInterval, dataTimeout, logger)
+	if err != nil {
+		return abort(fmt.Errorf("wait for the restore: %w", err))
+	}
+
+	// 5. Verify the data is there.
 	if err := w.setState(ctx, restoreID, "verifying", ""); err != nil {
-		return w.fail(ctx, restoreID, fmt.Errorf("mark verifying: %w", err))
+		return abort(fmt.Errorf("mark verifying: %w", err))
 	}
-	logger.Info("skipping schema-query verification (M2.5 follow-up)", "new_host", active.Host)
+	var schemaName string
+	if err := w.Pool.QueryRow(ctx, `SELECT schema_name FROM public.projects WHERE id = $1::uuid`, projectID).Scan(&schemaName); err != nil {
+		return abort(fmt.Errorf("load project schema: %w", err))
+	}
+	newOwnerDSN = dbprovider.BuildOwnerDSN(oldRec.Username, ownerPassword, active.Host, active.Port, newRec.DatabaseName)
+	tables, err := countSchemaTables(ctx, newOwnerDSN, schemaName)
+	if err != nil {
+		return abort(fmt.Errorf("verify restored database: %w", err))
+	}
+	if tables == 0 {
+		return abort(fmt.Errorf("verify restored database: schema %s has no tables after the restore", schemaName))
+	}
+	logger.Info("restored database verified", "schema", schemaName, "tables", tables)
 
-	// 8. Atomic swap in a single tx: the OLD row exits the live set
+	// 6. Platform logins, grants and backup schedule, like a new
+	// instance. newRec gets the host/port the bootstrap connects to.
+	newRec.Host, newRec.Port = active.Host, active.Port
+	if err := w.Setup.bootstrapRuntime(ctx, provider, newRec, active, logger); err != nil {
+		return abort(fmt.Errorf("set up the restored instance: %w", err))
+	}
+	w.Setup.applyBackupSchedule(ctx, provider, newRec, logger)
+
+	// 7. Atomic swap in a single tx: the OLD row exits the live set
 	//    (state='deleting', deleted_at=now(), superseded_by=new) and
 	//    the NEW row enters it (state='active' with the polled host
 	//    /port). Migration 000092 drops 'restoring' from the live-
-	//    instance unique-index predicate so co-existence is legal
-	//    up to this moment; the tx flips the flags atomically so at
-	//    no time do two rows simultaneously satisfy the "live"
-	//    predicate. Also updates restore_operations to 'complete'
-	//    inside the same tx so a mid-cutover crash leaves an
-	//    internally-consistent state.
+	//    instance unique-index predicate so co-existence is legal up
+	//    to this moment; the tx flips both, so at no time do two rows
+	//    satisfy the "live" predicate. restore_operations goes to
+	//    'complete' in the same tx.
 	if err := w.setState(ctx, restoreID, "cutover", ""); err != nil {
-		return w.fail(ctx, restoreID, fmt.Errorf("mark cutover: %w", err))
+		return abort(fmt.Errorf("mark cutover: %w", err))
 	}
+	if err := w.cutover(ctx, restoreID, oldRec.ID, newRec.ID, active); err != nil {
+		return abort(err)
+	}
+
+	logger.Info("restore complete",
+		"new_instance_id", newRec.ID,
+		"new_host", active.Host,
+		"old_instance_id", oldRec.ID)
+	return nil
+}
+
+// cutover swaps the live row in one transaction (see step 7).
+func (w *RestoreTeamDatabaseWorker) cutover(ctx context.Context, restoreID, oldID, newID string, active *dbprovider.Instance) error {
 	tx, err := w.Pool.Begin(ctx)
 	if err != nil {
-		return w.fail(ctx, restoreID, fmt.Errorf("begin cutover tx: %w", err))
+		return fmt.Errorf("begin cutover tx: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // committed path returns before defer
 
@@ -242,22 +315,20 @@ func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[job
 		        deleted_at = now(),
 		        superseded_by = $2::uuid
 		  WHERE id = $1::uuid`,
-		oldRec.ID, newRec.ID,
+		oldID, newID,
 	); err != nil {
-		return w.fail(ctx, restoreID, fmt.Errorf("mark old instance superseded: %w", err))
+		return fmt.Errorf("mark old instance superseded: %w", err)
 	}
-
 	if _, err := tx.Exec(ctx,
 		`UPDATE public.project_databases
 		    SET state = 'active',
 		        host  = $2,
 		        port  = $3
 		  WHERE id = $1::uuid`,
-		newRec.ID, active.Host, active.Port,
+		newID, active.Host, active.Port,
 	); err != nil {
-		return w.fail(ctx, restoreID, fmt.Errorf("promote new instance to active: %w", err))
+		return fmt.Errorf("promote new instance to active: %w", err)
 	}
-
 	if _, err := tx.Exec(ctx,
 		`UPDATE public.restore_operations
 		    SET state = 'complete',
@@ -265,17 +336,128 @@ func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[job
 		  WHERE id = $1::uuid`,
 		restoreID,
 	); err != nil {
-		return w.fail(ctx, restoreID, fmt.Errorf("mark restore complete: %w", err))
+		return fmt.Errorf("mark restore complete: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return w.fail(ctx, restoreID, fmt.Errorf("commit cutover: %w", err))
+		return fmt.Errorf("commit cutover: %w", err)
+	}
+	return nil
+}
+
+// waitForRestore polls until the snapshot is no longer restoring and the
+// target instance is ready again with an endpoint. A "not restoring"
+// read within restoreStartGrace of the request doesn't count (the
+// provider may not have started yet), unless the instance has been
+// ready the whole time for that long.
+func waitForRestore(
+	ctx context.Context,
+	provider dbprovider.Provider,
+	snapshotID, instanceID string,
+	interval, timeout time.Duration,
+	logger *slog.Logger,
+) (*dbprovider.Instance, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	started := time.Now()
+	seenRestoring := false
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("restore not finished after %s: %w", timeout, ctx.Err())
+		case <-time.After(interval):
+		}
+		restoring, err := provider.SnapshotRestoring(ctx, snapshotID)
+		if err != nil {
+			if isNonRetryable(err) || errors.Is(err, dbprovider.ErrRestoreFailed) {
+				return nil, err
+			}
+			logger.Warn("snapshot state read failed during restore", "error", err)
+			continue
+		}
+		if restoring {
+			seenRestoring = true
+			continue
+		}
+		if !seenRestoring && time.Since(started) < restoreStartGrace {
+			continue
+		}
+		inst, err := provider.Describe(ctx, instanceID)
+		if err != nil {
+			if isNonRetryable(err) {
+				return nil, err
+			}
+			logger.Warn("describe failed during restore", "error", err)
+			continue
+		}
+		if inst.State == dbprovider.StateFailed {
+			return nil, errors.New("provider reports failed state during the restore")
+		}
+		if inst.Settled && inst.State == dbprovider.StateActive && inst.Host != "" && inst.Port != 0 {
+			return inst, nil
+		}
+	}
+}
+
+// copyRoles creates, on the new instance, every role the old one has
+// apart from the provider's own (pg_*, _rdb*) and the owner: NOLOGIN,
+// no password, no other attributes. Returns the names it created.
+// Roles that already exist are left alone.
+func copyRoles(ctx context.Context, oldOwnerDSN, newOwnerDSN string) ([]string, error) {
+	cctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	src, err := pgx.Connect(cctx, oldOwnerDSN)
+	if err != nil {
+		return nil, fmt.Errorf("connect to the old instance: %w", err)
+	}
+	defer src.Close(context.WithoutCancel(ctx))
+	rows, err := src.Query(cctx,
+		`SELECT rolname FROM pg_catalog.pg_roles
+		  WHERE rolname !~ '^(pg_|_rdb)' AND rolname <> current_user
+		  ORDER BY rolname`)
+	if err != nil {
+		return nil, fmt.Errorf("list roles: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list roles: %w", err)
 	}
 
-	logger.Info("restore complete",
-		"new_instance_id", newRec.ID,
-		"new_host", active.Host,
-		"old_instance_id", oldRec.ID)
-	return nil
+	dst, err := pgx.Connect(cctx, newOwnerDSN)
+	if err != nil {
+		return nil, fmt.Errorf("connect to the new instance: %w", err)
+	}
+	defer dst.Close(context.WithoutCancel(ctx))
+	var created []string
+	for _, name := range names {
+		var exists bool
+		if err := dst.QueryRow(cctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)`, name).Scan(&exists); err != nil {
+			return created, fmt.Errorf("check role %s: %w", name, err)
+		}
+		if exists {
+			continue
+		}
+		if _, err := dst.Exec(cctx, "CREATE ROLE "+pgx.Identifier{name}.Sanitize()+" NOLOGIN"); err != nil {
+			return created, fmt.Errorf("create role %s: %w", name, err)
+		}
+		created = append(created, name)
+	}
+	return created, nil
+}
+
+// countSchemaTables logs in as the owner on the restored instance and
+// counts the tables in the project's schema.
+func countSchemaTables(ctx context.Context, ownerDSN, schemaName string) (int, error) {
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(cctx, ownerDSN)
+	if err != nil {
+		return 0, fmt.Errorf("connect as owner: %w", err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	var n int
+	err = conn.QueryRow(cctx,
+		`SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = $1`, schemaName).Scan(&n)
+	return n, err
 }
 
 // ── helpers ──────────────────────────────────────────────────────

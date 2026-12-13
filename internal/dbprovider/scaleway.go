@@ -107,6 +107,10 @@ const (
 	// asking for 15k is the trigger for the #366 env-config
 	// follow-up — code shape doesn't need to change.
 	scalewayVolumeType = "sbs_5k"
+	// restoreDatabaseName is the database a snapshot is restored into
+	// on the target instance: the project database every dedicated
+	// instance uses (mapScalewayInstance's DBName, Snapshot's default).
+	restoreDatabaseName = "rdb"
 	// scalewayDefaultDB is the maintenance database Scaleway creates
 	// on every RDB instance. Also used as the DBName on our Instance
 	// returns; app DBs are created via CREATE DATABASE later.
@@ -279,12 +283,13 @@ type scalewayCreateBackupRequest struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
+// scalewayRestoreBackupRequest is RDB v1 RestoreDatabaseBackup
+// (POST …/backups/{id}/restore): the backup is restored into a
+// database on an EXISTING instance (instance_id is required; the API
+// can't create one from a backup).
 type scalewayRestoreBackupRequest struct {
-	// InstanceID is optional — omit to spawn a NEW instance from
-	// the backup. Two-instance restore always spawns fresh.
-	InstanceName string `json:"instance_name"`
-	NodeType     string `json:"node_type"`
-	IsHaCluster  bool   `json:"is_ha_cluster,omitempty"`
+	InstanceID   string `json:"instance_id"`
+	DatabaseName string `json:"database_name,omitempty"`
 }
 
 // ── Provider methods ───────────────────────────────────────────────
@@ -465,64 +470,108 @@ func (s *Scaleway) ListSnapshots(ctx context.Context, instanceID string) ([]Snap
 	return snaps, nil
 }
 
-// Restore — see Provider. Spawns a NEW instance from the source.
-// Never mutates the source instance.
-func (s *Scaleway) Restore(ctx context.Context, instanceID string, source RestoreSource) (*Instance, error) {
-	if err := source.Valid(); err != nil {
-		return nil, err
+// CreateRestoreTarget — see Provider. Creates an empty instance like
+// the source (node type, volume type, the source's volume size or
+// more, encryption at rest) with the owner login eurobase_owner and
+// opts.OwnerPassword. The name is the source's plus "-r-<hex>".
+func (s *Scaleway) CreateRestoreTarget(ctx context.Context, sourceInstanceID string, opts RestoreTargetOpts) (*Instance, error) {
+	if sourceInstanceID == "" {
+		return nil, fmt.Errorf("%w: source instance id required", ErrInvalidRestoreSource)
+	}
+	if opts.OwnerPassword == "" {
+		return nil, fmt.Errorf("%w: owner password required", ErrInvalidRequest)
 	}
 	region := s.defaultRegion
-
-	// Look up the source to inherit its node_type (restore requires
-	// same-or-larger). Skip HA flag propagation — the beta default
-	// is single-node.
-	src, err := s.getInstance(ctx, instanceID, region)
+	src, err := s.getInstance(ctx, sourceInstanceID, region)
 	if err != nil {
 		return nil, err
+	}
+	volType, volBytes := scalewayVolumeType, int64(0)
+	if src.Volume != nil {
+		if src.Volume.Type != "" {
+			volType = src.Volume.Type
+		}
+		volBytes = src.Volume.Size
+	}
+	if volBytes <= 0 {
+		return nil, fmt.Errorf("%w: source instance reports no volume size", ErrInvalidRequest)
 	}
 
 	suffix, err := randomHex(4)
 	if err != nil {
 		return nil, err
 	}
-	// Shorter marker (`-r-` vs `-restore-`) saves 6 chars vs the
-	// obvious composition. Even so, worst-case source names (58
-	// chars per Provision + sanitizeSlug's 40-char cap) plus the
-	// 12-char suffix would still overflow the 63-char limit, so
-	// cap defensively.
+	// Shorter marker (`-r-`) and a cap at Scaleway's 63-char limit:
+	// worst-case source names (58 chars per Provision) plus the suffix
+	// would overflow it.
 	base := strings.TrimSuffix(src.Name, "-")
-	restoredName := fmt.Sprintf("%s-r-%s", base, suffix)
-	if len(restoredName) > scalewayMaxInstanceName {
-		// Trim the source name portion so the composed result
-		// exactly hits the limit, then trim any trailing '-'
-		// left over from a mid-word cut.
-		overflow := len(restoredName) - scalewayMaxInstanceName
-		trimmed := base[:len(base)-overflow]
-		trimmed = strings.TrimRight(trimmed, "-")
-		restoredName = fmt.Sprintf("%s-r-%s", trimmed, suffix)
+	name := fmt.Sprintf("%s-r-%s", base, suffix)
+	if len(name) > scalewayMaxInstanceName {
+		overflow := len(name) - scalewayMaxInstanceName
+		trimmed := strings.TrimRight(base[:len(base)-overflow], "-")
+		name = fmt.Sprintf("%s-r-%s", trimmed, suffix)
 	}
 
-	// Snapshot-based restore. This is the only surviving customer-
-	// visible restore path — Scaleway removed PITR-to-timestamp from
-	// the CLI + API alongside migration 000111, so RestoreSource has
-	// only SnapshotID. RestoreSource.Valid() already rejected an
-	// empty ID up top, so no need for a source.SnapshotID != ""
-	// branch here.
-	req := scalewayRestoreBackupRequest{
-		InstanceName: restoredName,
-		NodeType:     src.NodeType,
+	tags := []string{"eurobase", "team-tier", "restore"}
+	if opts.ProjectID != "" {
+		tags = append(tags, "project:"+opts.ProjectID)
+	}
+	req := scalewayCreateInstanceRequest{
+		ProjectID:        s.projectID,
+		Name:             name,
+		Engine:           src.Engine,
+		UserName:         "eurobase_owner",
+		Password:         opts.OwnerPassword,
+		NodeType:         src.NodeType,
+		IsHaCluster:      false,
+		DisableBackup:    false,
+		Tags:             tags,
+		VolumeType:       volType,
+		VolumeSize:       volBytes,
+		BackupSameRegion: true,
+		Encryption:       &scalewayEncryption{Enabled: true},
+	}
+	if req.Engine == "" {
+		req.Engine = scalewayEngine
 	}
 	var out scalewayInstance
-	path := fmt.Sprintf("/rdb/v1/regions/%s/backups/%s/restore", region, source.SnapshotID)
-	if err := s.do(ctx, http.MethodPost, path, req, &out); err != nil {
+	path := fmt.Sprintf("/rdb/v1/regions/%s/instances", region)
+	if err := s.do(ctx, http.MethodPost, path, req, &out, withIdempotency(opts.IdempotencyKey)); err != nil {
 		return nil, err
 	}
-	// Restored instance keeps the source's credentials — we don't
-	// get a new password from Scaleway on this path. Caller must
-	// rotate via a follow-up step if it wants separate creds. For
-	// M1 we return the source's Username with an empty Password;
-	// the M4 rotation endpoint handles setting a fresh one.
+	// The password is the caller's (the source's); not returned.
 	return mapScalewayInstance(&out, region, "eurobase_owner", ""), nil
+}
+
+// RestoreSnapshot — see Provider. Restores the backup into the
+// database it was taken from (`rdb`) on the target instance.
+func (s *Scaleway) RestoreSnapshot(ctx context.Context, snapshotID, targetInstanceID string) error {
+	if snapshotID == "" || targetInstanceID == "" {
+		return ErrInvalidRestoreSource
+	}
+	req := scalewayRestoreBackupRequest{InstanceID: targetInstanceID, DatabaseName: restoreDatabaseName}
+	path := fmt.Sprintf("/rdb/v1/regions/%s/backups/%s/restore", s.defaultRegion, snapshotID)
+	return s.do(ctx, http.MethodPost, path, req, nil)
+}
+
+// SnapshotRestoring — see Provider. The backup reads "restoring" while
+// a restore from it runs.
+func (s *Scaleway) SnapshotRestoring(ctx context.Context, snapshotID string) (bool, error) {
+	if snapshotID == "" {
+		return false, ErrInvalidRestoreSource
+	}
+	var out scalewayBackup
+	path := fmt.Sprintf("/rdb/v1/regions/%s/backups/%s", s.defaultRegion, snapshotID)
+	if err := s.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return false, err
+	}
+	switch strings.ToLower(out.Status) {
+	case "restoring":
+		return true, nil
+	case "error":
+		return false, fmt.Errorf("%w: snapshot %s is in state error", ErrRestoreFailed, snapshotID)
+	}
+	return false, nil
 }
 
 // EnableEncryption — see Provider. RDB v1 UpgradeInstance with

@@ -569,6 +569,9 @@ func main() {
 		Registry: providerRegistry,
 		Cipher:   cipher,
 		Repo:     providerRepo,
+		// The restored instance gets the platform logins, grants and
+		// backup schedule a new one gets.
+		Setup: provisionTeamDBWorker,
 	})
 
 	// M2.5 part 2b backfill — runs BootstrapDedicated against

@@ -122,6 +122,16 @@
 					<a href="/docs/legal-tech" class="text-eurobase-700 hover:underline cursor-pointer">28</a>).
 				</div>
 
+				<div class="rounded-md bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 space-y-1">
+					<p><strong>What changes after a restore.</strong> The snapshot is restored onto a new database server, and the project switches to it when the restore is done (a few minutes for a small database, longer for a large one). Your app, the SDK, functions and cron follow on their own. For tools that connect directly:</p>
+					<ul class="list-disc pl-4 space-y-0.5">
+						<li>The <strong>host and port</strong> in the connection URL change: copy the new URLs from <strong>Database → Connection</strong>.</li>
+						<li>The owner password stays the same; the <strong>read-only password</strong> changes.</li>
+						<li>Logins you created yourself come back without a password and can't sign in until you set one again (<code class="rounded bg-white/60 px-1 text-[11px]">ALTER ROLE … LOGIN PASSWORD …</code>).</li>
+					</ul>
+					<p>The previous server stays available for a few days as a fallback (ask support), then it is deleted.</p>
+				</div>
+
 				<h3 class="text-base font-semibold text-gray-900 pt-2">4. Connecting external tools</h3>
 				<p class="text-sm text-gray-700">
 					Team also unlocks the direct <code class="rounded bg-gray-100 px-1 text-[11px]">DATABASE_URL</code> surface
