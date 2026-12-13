@@ -129,7 +129,8 @@
 						<li>The owner password stays the same; the <strong>read-only password</strong> changes.</li>
 						<li>Logins you created yourself come back without a password and can't sign in until you set one again (<code class="rounded bg-white/60 px-1 text-[11px]">ALTER ROLE … LOGIN PASSWORD …</code>).</li>
 					</ul>
-					<p>The previous server stays available for a few days as a fallback (ask support), then it is deleted.</p>
+					<p>Data written after the snapshot, including while the restore runs, is not on the new server. Snapshots taken of the previous server leave the list with it; take a new snapshot once the restore is done. Tenant migrations applied after the snapshot run again on your next <code class="rounded bg-white/60 px-1 text-[11px]">migrations up</code>.</p>
+					<p>The previous server stays available for a few days as a fallback (ask support), then it is deleted. If a restore fails or is interrupted, the project stays on the previous server and the attempt doesn't count toward the monthly restore.</p>
 				</div>
 
 				<h3 class="text-base font-semibold text-gray-900 pt-2">4. Connecting external tools</h3>

@@ -73,6 +73,10 @@ type cachedPool struct {
 // which stays up for a while after a restore. A var for tests.
 var liveCheckInterval = 10 * time.Second
 
+// retiredPoolGrace: how long a pool replaced after a cutover stays open
+// for requests that fetched it just before. A var for tests.
+var retiredPoolGrace = 30 * time.Second
+
 // NewPoolCache constructs a cache. idleTTL bounds cache size —
 // entries idle longer than the TTL are swept by a background
 // goroutine. maxConn caps connections per dedicated pool (default
@@ -197,14 +201,18 @@ func (c *PoolCache) get(ctx context.Context, projectID string, ownerMode bool) (
 			return cp.pool, nil
 		}
 		// The live row moved (restore cutover), or is gone: drop the
-		// pool. Closing waits for borrowed connections, so off the
-		// request path.
+		// pool. Requests that fetched it just before may still acquire
+		// from it, so it closes only after retiredPoolGrace (Close then
+		// waits for borrowed connections), off the request path.
 		c.mu.Lock()
 		if c.pools[key] == cp {
 			delete(c.pools, key)
 		}
 		c.mu.Unlock()
-		go cp.pool.Close()
+		go func(p *pgxpool.Pool) {
+			time.Sleep(retiredPoolGrace)
+			p.Close()
+		}(cp.pool)
 		slog.Info("dedicated pool replaced: live database changed", "project_id", projectID, "key", key, "old_host", cp.host)
 	}
 	if err != nil {

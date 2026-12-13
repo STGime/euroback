@@ -59,6 +59,13 @@ type RestoreTeamDatabaseWorker struct {
 	// and plan limits it was built with). Required: without it the
 	// restored database would have no runtime login for the gateway.
 	Setup *ProvisionTeamDatabaseWorker
+	// MigratorPool runs the cutover as eurobase_migrator (SET LOCAL ROLE,
+	// the developer pool in production): besides the live-row swap it
+	// removes tenant-migration history the restored database doesn't
+	// have, which only the table's owner may delete. Nil (development
+	// without a developer login): the cutover runs on Pool and the
+	// history is left as it is, with a warning.
+	MigratorPool *pgxpool.Pool
 
 	// PollInterval defaults to 10 s. PollTimeout (new instance ready)
 	// defaults to 15 min; RestoreTimeout (the data restore) to
@@ -71,12 +78,16 @@ type RestoreTeamDatabaseWorker struct {
 const (
 	defaultRestorePollInterval = 10 * time.Second
 	defaultRestorePollTimeout  = 15 * time.Minute
-	// restoreSlack covers Provider.Restore + InsertProvisioning +
-	// verification query + state-machine swap AROUND the pollUntil
-	// core. Same shape and enforcement invariant as provisionSlack
-	// in provision_team_db.go — asserted by
+	// restoreSlack covers everything around the three waits: creating
+	// the target (with retries), the rows, preparing the logins,
+	// verification, the platform setup and the cutover. Asserted by
 	// TestRestoreTeamDatabaseWorker_Timeout.
-	restoreSlack = 5 * time.Minute
+	restoreSlack = 10 * time.Minute
+	// restoreTargetAttempts: CreateRestoreTarget is retried with the
+	// same idempotency key when the call fails in a way that may have
+	// created the instance anyway (timeout, 5xx), so a lost answer
+	// doesn't leave an instance nobody tracks.
+	restoreTargetAttempts = 3
 	// defaultRestoreDataTimeout bounds the wait for the provider's
 	// restore of the snapshot into the new instance: minutes for a
 	// small database, the provider says up to several hours for a large
@@ -84,18 +95,26 @@ const (
 	defaultRestoreDataTimeout = 4 * time.Hour
 )
 
-// restoreStartGrace: how long the snapshot may take to show
-// "restoring" after the restore was requested before a "not
-// restoring" read counts as finished. A var for tests.
-var restoreStartGrace = 30 * time.Second
+// restoreStartGrace: how long after the request a "not restoring" read
+// is ignored outright (the provider may not have started yet). After
+// it, a restore never seen running counts as finished only once the
+// project's data is on the instance; restoreNotStartedCap bounds that
+// wait. Vars for tests.
+var (
+	restoreStartGrace    = 30 * time.Second
+	restoreNotStartedCap = 20 * time.Minute
+	restoreTargetBackoff = 15 * time.Second
+)
 
-// Timeout overrides River's 1-minute default. Restore does a fresh
-// Scaleway RDB provision from a snapshot (WAL replay can push past
-// the normal 90 s – 4 min provision floor), then polls Describe up
-// to defaultRestorePollTimeout, then runs a verification query, then
-// swaps the state machine. See sibling comment on
-// ProvisionTeamDatabaseWorker.Timeout for why the River default kills
-// these workflows.
+// Timeout overrides River's 1-minute default: the restore waits for a
+// new instance (defaultRestorePollTimeout), its encryption
+// (defaultEncryptTimeout) and the data restore
+// (defaultRestoreDataTimeout), plus restoreSlack for the rest.
+//
+// A worker shutdown (deploy) cancels a running restore: it is marked
+// failed, the new instance deleted, and the project stays on the old
+// one; the customer can start it again (a failed restore isn't
+// counted).
 //
 // The total is longer than River's stuck-job rescue (1 h by default),
 // so a long restore can be handed out a second time while the first
@@ -169,12 +188,23 @@ func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[job
 	if err := w.setState(ctx, restoreID, "provisioning", ""); err != nil {
 		return fmt.Errorf("mark provisioning: %w", err)
 	}
+	var schemaName string
+	if err := w.Pool.QueryRow(ctx, `SELECT schema_name FROM public.projects WHERE id = $1::uuid`, projectID).Scan(&schemaName); err != nil {
+		return w.fail(ctx, restoreID, fmt.Errorf("load project schema: %w", err))
+	}
+	var snapshotTaken *time.Time
+	if err := w.Pool.QueryRow(ctx,
+		`SELECT created_at FROM public.backup_snapshots WHERE project_id = $1::uuid AND provider_snapshot_id = $2`,
+		projectID, snapshotID).Scan(&snapshotTaken); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return w.fail(ctx, restoreID, fmt.Errorf("load snapshot time: %w", err))
+	}
+
 	logger.Info("creating restore target instance", "source_instance", oldRec.ProviderInstanceID)
-	newInst, err := provider.CreateRestoreTarget(ctx, oldRec.ProviderInstanceID, dbprovider.RestoreTargetOpts{
+	newInst, err := createRestoreTarget(ctx, provider, oldRec.ProviderInstanceID, dbprovider.RestoreTargetOpts{
 		ProjectID:      projectID,
 		OwnerPassword:  ownerPassword,
 		IdempotencyKey: "restore-" + restoreID,
-	})
+	}, logger)
 	if err != nil {
 		return w.fail(ctx, restoreID, fmt.Errorf("create restore target: %w", err))
 	}
@@ -234,7 +264,7 @@ func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[job
 	// passwords.
 	oldOwnerDSN := dbprovider.BuildOwnerDSN(oldRec.Username, ownerPassword, oldRec.Host, oldRec.Port, oldRec.DatabaseName)
 	newOwnerDSN := dbprovider.BuildOwnerDSN(oldRec.Username, ownerPassword, active.Host, active.Port, newRec.DatabaseName)
-	created, err := copyRoles(ctx, oldOwnerDSN, newOwnerDSN)
+	created, err := copyRoles(ctx, oldOwnerDSN, newOwnerDSN, platformRoles(schemaName), logger)
 	if err != nil {
 		return abort(fmt.Errorf("prepare logins on the new instance: %w", err))
 	}
@@ -248,18 +278,19 @@ func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[job
 	if dataTimeout == 0 {
 		dataTimeout = defaultRestoreDataTimeout
 	}
-	active, err = waitForRestore(ctx, provider, snapshotID, newInst.ProviderID, pollInterval, dataTimeout, logger)
+	dataPresent := func(ctx context.Context, inst *dbprovider.Instance) (bool, error) {
+		n, err := countSchemaTables(ctx, dbprovider.BuildOwnerDSN(oldRec.Username, ownerPassword, inst.Host, inst.Port, newRec.DatabaseName), schemaName)
+		return n > 0, err
+	}
+	active, err = waitForRestore(ctx, provider, snapshotID, newInst.ProviderID, pollInterval, dataTimeout, dataPresent, logger)
 	if err != nil {
 		return abort(fmt.Errorf("wait for the restore: %w", err))
 	}
 
-	// 5. Verify the data is there.
+	// 5. Verify the data is there, and read which tenant migrations the
+	// restored database has (their markers).
 	if err := w.setState(ctx, restoreID, "verifying", ""); err != nil {
 		return abort(fmt.Errorf("mark verifying: %w", err))
-	}
-	var schemaName string
-	if err := w.Pool.QueryRow(ctx, `SELECT schema_name FROM public.projects WHERE id = $1::uuid`, projectID).Scan(&schemaName); err != nil {
-		return abort(fmt.Errorf("load project schema: %w", err))
 	}
 	newOwnerDSN = dbprovider.BuildOwnerDSN(oldRec.Username, ownerPassword, active.Host, active.Port, newRec.DatabaseName)
 	tables, err := countSchemaTables(ctx, newOwnerDSN, schemaName)
@@ -269,7 +300,11 @@ func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[job
 	if tables == 0 {
 		return abort(fmt.Errorf("verify restored database: schema %s has no tables after the restore", schemaName))
 	}
-	logger.Info("restored database verified", "schema", schemaName, "tables", tables)
+	markers, err := migrationMarkers(ctx, newOwnerDSN, schemaName)
+	if err != nil {
+		return abort(fmt.Errorf("read migration markers: %w", err))
+	}
+	logger.Info("restored database verified", "schema", schemaName, "tables", tables, "migration_markers", len(markers))
 
 	// 6. Platform logins, grants and backup schedule, like a new
 	// instance. newRec gets the host/port the bootstrap connects to.
@@ -290,8 +325,15 @@ func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[job
 	if err := w.setState(ctx, restoreID, "cutover", ""); err != nil {
 		return abort(fmt.Errorf("mark cutover: %w", err))
 	}
-	if err := w.cutover(ctx, restoreID, oldRec.ID, newRec.ID, active); err != nil {
+	dropped, err := w.cutover(ctx, cutoverArgs{
+		restoreID: restoreID, projectID: projectID, oldID: oldRec.ID, newID: newRec.ID,
+		active: active, markers: markers, snapshotTaken: snapshotTaken,
+	}, logger)
+	if err != nil {
 		return abort(err)
+	}
+	if len(dropped) > 0 {
+		logger.Info("tenant migrations not in the snapshot removed from the history; they run again on the next migrations up", "versions", dropped)
 	}
 
 	logger.Info("restore complete",
@@ -301,59 +343,182 @@ func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[job
 	return nil
 }
 
-// cutover swaps the live row in one transaction (see step 7).
-func (w *RestoreTeamDatabaseWorker) cutover(ctx context.Context, restoreID, oldID, newID string, active *dbprovider.Instance) error {
-	tx, err := w.Pool.Begin(ctx)
+type cutoverArgs struct {
+	restoreID, projectID, oldID, newID string
+	active                             *dbprovider.Instance
+	// markers: the tenant-migration versions the restored database has.
+	markers []int64
+	// snapshotTaken: when the snapshot was taken (nil if unknown).
+	snapshotTaken *time.Time
+}
+
+// errCutoverState: a row the cutover changes isn't in the state the
+// restore left it in (the project was deleted, the old database
+// replaced, the restore row changed by someone else). Nothing changes.
+var errCutoverState = errors.New("cutover refused")
+
+// cutover swaps the live row in one transaction (see step 7), only if
+// the project and both rows are still as the restore expects, and
+// removes the shared tenant-migration history the restored database
+// doesn't have (versions without a marker there, applied after the
+// snapshot was taken), so the next "migrations up" runs them again
+// instead of skipping them. Returns the versions removed.
+func (w *RestoreTeamDatabaseWorker) cutover(ctx context.Context, a cutoverArgs, logger *slog.Logger) ([]int64, error) {
+	pool := w.MigratorPool
+	if pool == nil {
+		pool = w.Pool
+	}
+	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin cutover tx: %w", err)
+		return nil, fmt.Errorf("begin cutover tx: %w", err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // committed path returns before defer
+	if w.MigratorPool != nil {
+		if _, err := tx.Exec(ctx, "SET LOCAL ROLE eurobase_migrator"); err != nil {
+			return nil, fmt.Errorf("cutover: assume migrator: %w", err)
+		}
+	}
 
-	if _, err := tx.Exec(ctx,
+	var status string
+	if err := tx.QueryRow(ctx,
+		`SELECT status FROM public.projects WHERE id = $1::uuid FOR SHARE`, a.projectID,
+	).Scan(&status); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: the project no longer exists", errCutoverState)
+		}
+		return nil, fmt.Errorf("cutover: load project: %w", err)
+	}
+	if status != "active" && status != "suspended" {
+		return nil, fmt.Errorf("%w: project status is %s", errCutoverState, status)
+	}
+
+	exec1 := func(what, sql string, args ...any) error {
+		tag, err := tx.Exec(ctx, sql, args...)
+		if err != nil {
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("%w: %s changed %d rows, want 1", errCutoverState, what, tag.RowsAffected())
+		}
+		return nil
+	}
+	if err := exec1("mark old instance superseded",
 		`UPDATE public.project_databases
 		    SET state = 'deleting',
 		        deleted_at = now(),
 		        superseded_by = $2::uuid
-		  WHERE id = $1::uuid`,
-		oldID, newID,
-	); err != nil {
-		return fmt.Errorf("mark old instance superseded: %w", err)
+		  WHERE id = $1::uuid AND project_id = $3::uuid
+		    AND state = 'active' AND deleted_at IS NULL`,
+		a.oldID, a.newID, a.projectID); err != nil {
+		return nil, err
 	}
-	if _, err := tx.Exec(ctx,
+	if err := exec1("promote new instance to active",
 		`UPDATE public.project_databases
 		    SET state = 'active',
 		        host  = $2,
 		        port  = $3
-		  WHERE id = $1::uuid`,
-		newID, active.Host, active.Port,
-	); err != nil {
-		return fmt.Errorf("promote new instance to active: %w", err)
+		  WHERE id = $1::uuid AND project_id = $4::uuid
+		    AND state = 'restoring' AND deleted_at IS NULL`,
+		a.newID, a.active.Host, a.active.Port, a.projectID); err != nil {
+		return nil, err
 	}
-	if _, err := tx.Exec(ctx,
+	if err := exec1("mark restore complete",
 		`UPDATE public.restore_operations
 		    SET state = 'complete',
 		        completed_at = now()
-		  WHERE id = $1::uuid`,
-		restoreID,
-	); err != nil {
-		return fmt.Errorf("mark restore complete: %w", err)
+		  WHERE id = $1::uuid AND state = 'cutover'`,
+		a.restoreID); err != nil {
+		return nil, err
+	}
+
+	var dropped []int64
+	if w.MigratorPool == nil {
+		logger.Warn("restore cutover without a migrator pool: tenant migration history left as it is")
+	} else {
+		markers := a.markers
+		if markers == nil {
+			markers = []int64{}
+		}
+		// Unmarked history from before the snapshot isn't this
+		// database's either (no marker = the body never ran here), but
+		// it predates the snapshot: report it, don't touch it.
+		var older []int64
+		rows, err := tx.Query(ctx,
+			`SELECT version FROM public.tenant_migrations
+			  WHERE project_id = $1::uuid AND version <> ALL($2::bigint[])
+			    AND $3::timestamptz IS NOT NULL AND applied_at < $3::timestamptz
+			  ORDER BY version`,
+			a.projectID, markers, a.snapshotTaken)
+		if err != nil {
+			return nil, fmt.Errorf("cutover: read migration history: %w", err)
+		}
+		if older, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+			return nil, fmt.Errorf("cutover: read migration history: %w", err)
+		}
+		if len(older) > 0 {
+			logger.Warn("tenant migration history from before the snapshot has no marker on the restored database; left as it is", "versions", older)
+		}
+		rows, err = tx.Query(ctx,
+			`DELETE FROM public.tenant_migrations
+			  WHERE project_id = $1::uuid AND version <> ALL($2::bigint[])
+			    AND ($3::timestamptz IS NULL OR applied_at >= $3::timestamptz)
+			  RETURNING version`,
+			a.projectID, markers, a.snapshotTaken)
+		if err != nil {
+			return nil, fmt.Errorf("cutover: roll back migration history: %w", err)
+		}
+		if dropped, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+			return nil, fmt.Errorf("cutover: roll back migration history: %w", err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit cutover: %w", err)
+		return nil, fmt.Errorf("commit cutover: %w", err)
 	}
-	return nil
+	return dropped, nil
+}
+
+// createRestoreTarget calls Provider.CreateRestoreTarget, retrying a
+// failure that may have created the instance anyway with the same
+// idempotency key (the provider then answers with that instance).
+func createRestoreTarget(ctx context.Context, provider dbprovider.Provider, sourceID string, opts dbprovider.RestoreTargetOpts, logger *slog.Logger) (*dbprovider.Instance, error) {
+	var lastErr error
+	for attempt := 1; attempt <= restoreTargetAttempts; attempt++ {
+		inst, err := provider.CreateRestoreTarget(ctx, sourceID, opts)
+		if err == nil {
+			return inst, nil
+		}
+		lastErr = err
+		if isNonRetryable(err) || ctx.Err() != nil {
+			break
+		}
+		logger.Warn("create restore target failed; retrying with the same key", "attempt", attempt, "error", err)
+		if attempt < restoreTargetAttempts {
+			select {
+			case <-ctx.Done():
+				return nil, lastErr
+			case <-time.After(restoreTargetBackoff):
+			}
+		}
+	}
+	// The provider may still have created it: say what to look for.
+	logger.Error("create restore target failed; check the provider for an instance tagged with this restore and delete it",
+		"idempotency_key", opts.IdempotencyKey, "error", lastErr)
+	return nil, lastErr
 }
 
 // waitForRestore polls until the snapshot is no longer restoring and the
-// target instance is ready again with an endpoint. A "not restoring"
-// read within restoreStartGrace of the request doesn't count (the
-// provider may not have started yet), unless the instance has been
-// ready the whole time for that long.
+// target instance is ready again with an endpoint. A restore that was
+// seen running is done when both hold. One never seen running (the
+// provider may report it only briefly, or not yet) is done only once
+// dataPresent finds the project's data on the instance, checked after
+// restoreStartGrace; without data by restoreNotStartedCap the wait
+// fails.
 func waitForRestore(
 	ctx context.Context,
 	provider dbprovider.Provider,
 	snapshotID, instanceID string,
 	interval, timeout time.Duration,
+	dataPresent func(context.Context, *dbprovider.Instance) (bool, error),
 	logger *slog.Logger,
 ) (*dbprovider.Instance, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -392,34 +557,46 @@ func waitForRestore(
 		if inst.State == dbprovider.StateFailed {
 			return nil, errors.New("provider reports failed state during the restore")
 		}
-		if inst.Settled && inst.State == dbprovider.StateActive && inst.Host != "" && inst.Port != 0 {
+		if !inst.Settled || inst.State != dbprovider.StateActive || inst.Host == "" || inst.Port == 0 {
+			continue
+		}
+		if seenRestoring {
 			return inst, nil
+		}
+		ok, err := dataPresent(ctx, inst)
+		if err != nil {
+			logger.Warn("data check failed during restore", "error", err)
+		}
+		if ok {
+			return inst, nil
+		}
+		if time.Since(started) > restoreNotStartedCap {
+			return nil, fmt.Errorf("the provider didn't restore the snapshot within %s (never seen restoring, no data)", restoreNotStartedCap)
 		}
 	}
 }
 
+// platformRoles: the roles the platform itself creates on a dedicated
+// instance, which every snapshot's GRANTs name.
+func platformRoles(schemaName string) []string {
+	return []string{"eurobase_gateway", "eurobase_readonly", schemaName + "_func"}
+}
+
 // copyRoles creates, on the new instance, every role the old one has
 // apart from the provider's own (pg_*, _rdb*) and the owner: NOLOGIN,
-// no password, no other attributes. Returns the names it created.
-// Roles that already exist are left alone.
-func copyRoles(ctx context.Context, oldOwnerDSN, newOwnerDSN string) ([]string, error) {
+// no password, no other attributes. When the old instance can't be
+// reached it falls back to the platform's roles (fallback), so a
+// restore of a project whose database is down still works unless the
+// customer made roles of their own (then the restore restores nothing
+// and the verification fails). Returns the names it created; roles that
+// already exist are left alone.
+func copyRoles(ctx context.Context, oldOwnerDSN, newOwnerDSN string, fallback []string, logger *slog.Logger) ([]string, error) {
 	cctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	src, err := pgx.Connect(cctx, oldOwnerDSN)
+	names, err := listRoles(cctx, oldOwnerDSN)
 	if err != nil {
-		return nil, fmt.Errorf("connect to the old instance: %w", err)
-	}
-	defer src.Close(context.WithoutCancel(ctx))
-	rows, err := src.Query(cctx,
-		`SELECT rolname FROM pg_catalog.pg_roles
-		  WHERE rolname !~ '^(pg_|_rdb)' AND rolname <> current_user
-		  ORDER BY rolname`)
-	if err != nil {
-		return nil, fmt.Errorf("list roles: %w", err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("list roles: %w", err)
+		logger.Warn("old instance unreachable; creating the platform's roles only", "error", err)
+		names = fallback
 	}
 
 	dst, err := pgx.Connect(cctx, newOwnerDSN)
@@ -442,6 +619,47 @@ func copyRoles(ctx context.Context, oldOwnerDSN, newOwnerDSN string) ([]string, 
 		created = append(created, name)
 	}
 	return created, nil
+}
+
+func listRoles(ctx context.Context, dsn string) ([]string, error) {
+	src, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("connect to the old instance: %w", err)
+	}
+	defer src.Close(context.WithoutCancel(ctx))
+	rows, err := src.Query(ctx,
+		`SELECT rolname FROM pg_catalog.pg_roles
+		  WHERE rolname !~ '^(pg_|_rdb)' AND rolname <> current_user
+		  ORDER BY rolname`)
+	if err != nil {
+		return nil, fmt.Errorf("list roles: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// migrationMarkers reads the tenant-migration versions recorded on the
+// restored database (public.tenant_migration_markers, written in the
+// same transaction as each body). No table = none.
+func migrationMarkers(ctx context.Context, ownerDSN, schemaName string) ([]int64, error) {
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(cctx, ownerDSN)
+	if err != nil {
+		return nil, fmt.Errorf("connect as owner: %w", err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	var exists bool
+	if err := conn.QueryRow(cctx, `SELECT to_regclass('public.tenant_migration_markers') IS NOT NULL`).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return []int64{}, nil
+	}
+	rows, err := conn.Query(cctx, `SELECT version FROM public.tenant_migration_markers WHERE schema_name = $1`, schemaName)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
 // countSchemaTables logs in as the owner on the restored instance and
