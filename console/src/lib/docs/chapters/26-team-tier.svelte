@@ -1,11 +1,18 @@
 		<section id="team-tier" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">26. Team tier <span class="text-sm font-normal text-emerald-700">(closed beta)</span></h2>
+			<h2 class="text-2xl font-bold text-gray-900 mb-1">26. Team tier &amp; backups <span class="text-sm font-normal text-emerald-700">(Pro+, Team &amp; Legal Team)</span></h2>
 			<p class="text-sm italic text-gray-500 mb-4">
 				Alex's first pilot law firm signs on. LexVault needs production isolation, daily backups, and a way to safely try schema changes without holding their breath.
 			</p>
 
+			<div class="rounded-md bg-sky-50 border border-sky-200 p-3 text-xs text-sky-900 mb-4">
+				<strong>On Pro+?</strong> Your project has a database of its own too, so the backup, snapshot and restore steps in
+				section 3, the direct connection (section 4) and the signed documents (section 5) work the same way for you.
+				Organizations with SSO, support tickets and the beta window are Team only. Pro+ is self-serve: pick it when you
+				create a new project (<strong>Projects → New project</strong>) and pay at checkout; the database is ready a few minutes later.
+			</div>
+
 			<div class="rounded-md bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 mb-4">
-				<strong>Closed beta, by invitation.</strong> Team is not yet self-serve, and there is no free trial: every Team project runs its own dedicated database.
+				<strong>Team: closed beta, by invitation.</strong> Team is not yet self-serve, and there is no free trial: every Team project runs its own dedicated database.
 				Email <a href="mailto:contact@eurobase.app" class="underline hover:no-underline">contact@eurobase.app</a>
 				with a short description of the workload; grants are manual, and we may ask a few questions first.
 				Invited beta testers can run a Team project free of charge for 14 days from its creation. We email the owner 4 days before the end; after it the
@@ -32,14 +39,15 @@
 
 			<div class="rounded-xl border border-gray-200 bg-white p-6 space-y-4">
 				<h3 class="text-base font-semibold text-gray-900">What Team unlocks (beyond Pro)</h3>
+				<p class="text-xs text-gray-500">Marked <span class="rounded bg-sky-100 px-1 text-sky-800">Pro+</span>: also included with Pro+.</p>
 				<ul class="list-disc pl-5 text-sm text-gray-700 space-y-1.5">
-					<li><strong>Dedicated Postgres instance</strong> in Scaleway fr-par — no shared cluster, no noisy neighbours. Each Team project is its own managed-PG instance.</li>
-					<li><strong>Automatic daily backups</strong> with 7-day retention, managed by Scaleway.</li>
-					<li><strong>On-demand snapshots</strong> with an optional tag — take one before a risky migration, restore in a few clicks. Retention window shared with daily backups.</li>
-					<li><strong>Self-serve restore</strong> from any snapshot, no support ticket. 1 restore per calendar month is included.</li>
+					<li><span class="rounded bg-sky-100 px-1 text-[11px] text-sky-800">Pro+</span> <strong>Dedicated Postgres instance</strong> in Paris, France — no shared cluster, no noisy neighbours. Each project is its own managed instance (Pro+ on a smaller one than Team).</li>
+					<li><span class="rounded bg-sky-100 px-1 text-[11px] text-sky-800">Pro+</span> <strong>Automatic daily backups</strong> with 7-day retention, managed by the hosting provider.</li>
+					<li><span class="rounded bg-sky-100 px-1 text-[11px] text-sky-800">Pro+</span> <strong>On-demand snapshots</strong> with an optional tag — take one before a risky migration, restore in a few clicks. Retention window shared with daily backups.</li>
+					<li><span class="rounded bg-sky-100 px-1 text-[11px] text-sky-800">Pro+</span> <strong>Self-serve restore</strong> from any snapshot, no support ticket. 1 restore per calendar month is included.</li>
 					<li><strong>Organizations + OIDC SSO</strong> so a company can share access under one identity provider — covered in the next chapter.</li>
-					<li><strong>Direct Postgres connection URL</strong> — the DSN reveal from chapter <a href="/docs/connect-db" class="text-eurobase-700 hover:underline cursor-pointer">25</a>.</li>
-					<li><strong>Signed compliance documents</strong> — a countersigned DPA / AVV with the technical and organisational measures, and a signed sub-processor confirmation, on request (section 5 below).</li>
+					<li><span class="rounded bg-sky-100 px-1 text-[11px] text-sky-800">Pro+</span> <strong>Direct Postgres connection URL</strong> — the DSN reveal from chapter <a href="/docs/connect-db" class="text-eurobase-700 hover:underline cursor-pointer">25</a>.</li>
+					<li><span class="rounded bg-sky-100 px-1 text-[11px] text-sky-800">Pro+</span> <strong>Signed compliance documents</strong> — a countersigned DPA / AVV with the technical and organisational measures, and a signed sub-processor confirmation, on request (section 5 below).</li>
 				</ul>
 
 				<div class="rounded-md bg-blue-50 border border-blue-200 p-3 text-xs text-blue-900">
@@ -85,6 +93,9 @@
 					<li>
 						Wall-clock: <strong>90 seconds to 4 minutes</strong> typically; 15 minutes is the ceiling before the worker gives up.
 					</li>
+					<li>
+						<strong>Pro+:</strong> the same, except that you pick <strong>Pro+</strong> and pay at checkout first; the database is created once the payment is confirmed.
+					</li>
 				</ol>
 
 				<div class="rounded-md bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900">
@@ -93,7 +104,7 @@
 
 				<h3 class="text-base font-semibold text-gray-900 pt-2">3. Backups + snapshots</h3>
 				<p class="text-sm text-gray-700">
-					Alex's Team project is live. Before the first schema migration for the pilot, they want a rollback point.
+					Alex's Team project is live. Before the first schema migration for the pilot, they want a rollback point. Everything in this section works the same on a Pro+ project.
 				</p>
 				<ol class="list-decimal pl-5 text-sm text-gray-700 space-y-2">
 					<li>
@@ -110,7 +121,7 @@
 					<li>
 						On the snapshot row, click <strong>Restore</strong> → confirm modal → a progress panel takes over.
 						Restore quota badge shows the current usage; 1 restore per calendar month is included, with the
-						console blocking further self-serve restores after that (contact support for extras during the beta).
+						console blocking further self-serve restores after that (contact us for extras).
 					</li>
 				</ol>
 
@@ -135,7 +146,7 @@
 
 				<h3 class="text-base font-semibold text-gray-900 pt-2">4. Connecting external tools</h3>
 				<p class="text-sm text-gray-700">
-					Team also unlocks the direct <code class="rounded bg-gray-100 px-1 text-[11px]">DATABASE_URL</code> surface
+					Team and Pro+ also unlock the direct <code class="rounded bg-gray-100 px-1 text-[11px]">DATABASE_URL</code> surface
 					so Prisma / Drizzle / Payload / <code class="rounded bg-gray-100 px-1 text-[11px]">psql</code> / migration
 					runners can connect straight to the dedicated instance. Chapter
 					<a href="/docs/connect-db" class="text-eurobase-700 hover:underline cursor-pointer">25</a>
@@ -145,7 +156,7 @@
 				<h3 class="text-base font-semibold text-gray-900 pt-2">5. Signed compliance documents</h3>
 				<p class="text-sm text-gray-700">
 					The DPA you accepted when you signed up is already a valid contract under Art. 28 GDPR. When your auditor,
-					board or customer needs a signed copy, open the Team project's <strong>Compliance</strong> page and click
+					board or customer needs a signed copy, open the Pro+ or Team project's <strong>Compliance</strong> page and click
 					<strong>Request signed documents</strong> in the <strong>Legal documents</strong> card. Choose the documents
 					(signed DPA / AVV with the technical and organisational measures, signed sub-processor confirmation, or
 					something else; the documents are in English), and give your company's legal name, address and who signs
@@ -157,7 +168,7 @@
 				<h3 class="text-base font-semibold text-gray-900 pt-2">6. Known rough edges (beta)</h3>
 				<ul class="list-disc pl-5 text-sm text-gray-700 space-y-1">
 					<li>No progress indicator during provisioning; refresh to check.</li>
-					<li>Downgrade Team → Free/Pro is not implemented. Once a project is on a dedicated instance, it stays there for the beta.</li>
+					<li>Moving a project between a database of its own (Pro+, Team) and the shared cluster (Free, Pro) is not implemented, in either direction.</li>
 				</ul>
 			</div>
 
