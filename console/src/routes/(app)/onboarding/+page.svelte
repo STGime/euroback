@@ -7,7 +7,7 @@
 	import { get } from 'svelte/store';
 	import { defaultProjectOwner } from '$lib/session';
 	import { teamOffer, TEAM_PRICE_LABEL, type TeamOffer } from '$lib/teamOffer.js';
-	import { PRO_PLUS_PRICE_LABEL } from '$lib/plans';
+	import { PRO_PLUS_PRICE_LABEL, isDedicatedPlan } from '$lib/plans';
 
 	// State
 	let projectName = $state('');
@@ -233,6 +233,56 @@
 	}
 	let createdProject = $state<Project | null>(null);
 	let step = $state<'create' | 'auth' | 'success'>('create');
+
+	// A project with its own database (Pro+, Team, Legal Team) exists before
+	// that database does: it takes a few minutes to set up. Step 3 says so
+	// until the database is active, instead of calling the project ready.
+	let dbSetup = $state<'none' | 'provisioning' | 'ready' | 'failed'>('none');
+	$effect(() => {
+		const p = createdProject;
+		if (step !== 'success' || !p || !isDedicatedPlan(p.plan)) {
+			dbSetup = 'none';
+			return;
+		}
+		let stopped = false;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		// No database row yet is normal for a moment after payment (the
+		// provisioning job hasn't inserted it), so only call it failed
+		// after a grace period.
+		let emptySince: number | null = null;
+		dbSetup = 'provisioning';
+		const check = async () => {
+			try {
+				const st = await api.getConnectionState(p.id);
+				if (stopped) return;
+				if (st.state === 'active') {
+					dbSetup = 'ready';
+					return;
+				}
+				if (st.state === 'failed') {
+					dbSetup = 'failed';
+					return;
+				}
+				if (st.state === '' && st.retryable) {
+					emptySince ??= Date.now();
+					if (Date.now() - emptySince > 2 * 60_000) {
+						dbSetup = 'failed';
+						return;
+					}
+				} else {
+					emptySince = null;
+				}
+			} catch {
+				// keep polling on transient errors
+			}
+			if (!stopped) timer = setTimeout(check, 5000);
+		};
+		check();
+		return () => {
+			stopped = true;
+			if (timer) clearTimeout(timer);
+		};
+	});
 
 	// Resumed-Pro projects can't display API keys on the success
 	// step: the webhook created the project server-side and
@@ -1128,10 +1178,26 @@ EUROBASE_SECRET_KEY=${secretKey}`);
 						<path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12c0 1.268-.63 2.39-1.593 3.068a3.745 3.745 0 0 1-1.043 3.296 3.745 3.745 0 0 1-3.296 1.043A3.745 3.745 0 0 1 12 21c-1.268 0-2.39-.63-3.068-1.593a3.746 3.746 0 0 1-3.296-1.043 3.745 3.745 0 0 1-1.043-3.296A3.745 3.745 0 0 1 3 12c0-1.268.63-2.39 1.593-3.068a3.745 3.745 0 0 1 1.043-3.296 3.746 3.746 0 0 1 3.296-1.043A3.746 3.746 0 0 1 12 3c1.268 0 2.39.63 3.068 1.593a3.746 3.746 0 0 1 3.296 1.043 3.745 3.745 0 0 1 1.043 3.296A3.745 3.745 0 0 1 21 12Z" />
 					</svg>
 				</div>
-				<h1 class="mt-4 text-2xl font-bold text-gray-900">{createdProject?.name} is ready!</h1>
-				<p class="mt-2 text-sm text-gray-500 leading-relaxed">
-					Your database has a sample <code class="rounded bg-gray-100 px-1 py-0.5 text-xs font-mono">todos</code> table with 3 rows. Try the quickstart below.
-				</p>
+				{#if dbSetup === 'provisioning'}
+					<h1 class="mt-4 text-2xl font-bold text-gray-900">{createdProject?.name} is being set up</h1>
+					<p class="mt-2 text-sm text-gray-500 leading-relaxed inline-flex items-center gap-2">
+						<svg class="h-4 w-4 animate-spin text-eurobase-600" fill="none" viewBox="0 0 24 24">
+							<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+							<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
+						</svg>
+						Your dedicated database takes 2–5 minutes. Tables, SQL and SDK calls work once it's ready; this page updates by itself.
+					</p>
+				{:else if dbSetup === 'failed'}
+					<h1 class="mt-4 text-2xl font-bold text-gray-900">{createdProject?.name} was created</h1>
+					<p class="mt-2 text-sm text-red-700 leading-relaxed">
+						Setting up your dedicated database didn't complete. Open the project and click <strong>Retry</strong> on its Connect page; if it fails again, contact support.
+					</p>
+				{:else}
+					<h1 class="mt-4 text-2xl font-bold text-gray-900">{createdProject?.name} is ready!</h1>
+					<p class="mt-2 text-sm text-gray-500 leading-relaxed">
+						Your database has a sample <code class="rounded bg-gray-100 px-1 py-0.5 text-xs font-mono">todos</code> table with 3 rows. Try the quickstart below.
+					</p>
+				{/if}
 			</div>
 
 			{#if isResumedPro}
