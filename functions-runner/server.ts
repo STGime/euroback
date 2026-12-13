@@ -28,6 +28,7 @@ import { createLogCapture, encodeLogLinesHeader } from "./logs.ts";
 import { onWorkerError } from "./worker_errors.ts";
 import { buildResponseBody } from "./response.ts";
 import { type ExtensionCheck, finishExtensionCheck, startExtensionCheck } from "./extension_check.ts";
+import { lateSqlRecord } from "./late_sql.ts";
 
 // Closes GHSA-7428-mvpp-rhr7 layer 1: the runner's own login
 // (`eurobase_function_runner`) has no grants on any tenant schema and,
@@ -327,6 +328,8 @@ async function executeFunction(
   const userEmail = headers.get("X-User-Email") ?? "";
   const plan = headers.get("X-Plan") ?? "free";
   const requestId = headers.get("X-Request-ID") ?? crypto.randomUUID();
+  const functionId = headers.get("X-Function-ID") ?? "";
+  const invokedAt = Date.now();
 
   // Determine timeout based on plan.
   const timeoutMs = isPaidPlan(plan) ? 60_000 : 10_000;
@@ -400,6 +403,29 @@ async function executeFunction(
 
   // deno-lint-ignore no-explicit-any
   async function runDBSql(query: string, params: unknown[], asService = false): Promise<any> {
+    const callStartedAt = Date.now();
+    try {
+      const rows = await runDBSqlOnce(query, params, asService);
+      logIfLate(callStartedAt);
+      return rows;
+    } catch (err) {
+      logIfLate(callStartedAt, err);
+      throw err;
+    }
+  }
+
+  // A call that ends after the invocation's budget: its caller already got
+  // 504, so record how it ended (see late_sql.ts).
+  function logIfLate(callStartedAt: number, ...err: unknown[]) {
+    const rec = lateSqlRecord({
+      invokedAt, callStartedAt, now: Date.now(), budgetMs: timeoutMs,
+      projectId, functionId, requestId, err: err.length ? err[0] : undefined,
+    });
+    if (rec) console.warn(JSON.stringify(rec));
+  }
+
+  // deno-lint-ignore no-explicit-any
+  async function runDBSqlOnce(query: string, params: unknown[], asService = false): Promise<any> {
     // ctx.db.asService() needs the function's own setting. Checked here,
     // before anything reaches the database. A call without a user is the
     // service role anyway, so code shared by user calls and cron runs
