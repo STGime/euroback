@@ -1,13 +1,14 @@
 		<section id="connect-db" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">25. Direct Postgres connection <span class="text-sm font-normal text-emerald-700">(Team &amp; Legal Team)</span></h2>
+			<h2 class="text-2xl font-bold text-gray-900 mb-1">25. Direct Postgres connection <span class="text-sm font-normal text-emerald-700">(Pro+, Team &amp; Legal Team)</span></h2>
 			<p class="text-sm italic text-gray-500 mb-4">
 				When the SDK / REST / edge-functions / SQL editor / MCP aren't enough — because your stack expects a raw <code class="rounded bg-gray-100 px-1 text-[11px]">postgres://</code> URL.
 			</p>
 
 			<div class="rounded-md bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 mb-4">
-				<strong>Closed beta — invite only.</strong> Team &amp; Legal Team tiers are not self-serve yet. If you'd like access,
-				email <a href="mailto:contact@eurobase.app" class="underline hover:no-underline">contact@eurobase.app</a> with a
-				one-line description of the workload. Grants are manual during the beta window.
+				<strong>Pro+ is self-serve:</strong> pick it when you create a new project (Projects → New project).
+				Team &amp; Legal Team are still invite-only: email
+				<a href="mailto:contact@eurobase.app" class="underline hover:no-underline">contact@eurobase.app</a> with a
+				one-line description of the workload.
 			</div>
 
 			<div class="rounded-xl border border-gray-200 bg-white p-6 space-y-4">
@@ -29,16 +30,16 @@
 					<li>Ad-hoc <code class="rounded bg-gray-100 px-1 text-[11px]">psql</code> from your laptop</li>
 				</ul>
 
-				<h3 class="text-base font-semibold text-gray-900 pt-2">What Team unlocks</h3>
+				<h3 class="text-base font-semibold text-gray-900 pt-2">What a database of your own unlocks</h3>
 				<p class="text-sm text-gray-700">
-					Every Team-tier project (and Legal-Team) gets its own <strong>dedicated Postgres instance</strong> in
-					Scaleway fr-par — no shared cluster, no cross-tenant noise. That instance has its own connection
+					Every Pro+, Team and Legal Team project gets its own <strong>dedicated Postgres instance</strong> in
+					Paris, France — no shared cluster, no cross-tenant noise. That instance has its own connection
 					string, exposed at <strong>Project → Database → Connection</strong> in the console.
 				</p>
 				<p class="text-sm text-gray-700">
 					Two roles: <strong>read-only</strong> (default — safe for analytics, debugging, most reads) and
 					<strong>read/write</strong> (owner role — for migrations + writes). Both work with any Postgres client.
-					Right after a Team database is created, the read-only role may still be provisioning for a few minutes:
+					Right after the database is created, the read-only role may still be provisioning for a few minutes:
 					the console shows "Read-only role still provisioning", and the API
 					(<code class="rounded bg-gray-100 px-1 text-[11px]">GET …/connection?role=readonly</code>) answers
 					<code class="rounded bg-gray-100 px-1 text-[11px]">409</code> with
@@ -91,8 +92,8 @@ export const db = drizzle(client);</code></pre>
 
 				<h3 class="text-base font-semibold text-gray-900 pt-2">Connection limits</h3>
 				<p class="text-sm text-gray-700">
-					Your instance allows <strong>100 connections</strong> (Scaleway's default), of which about
-					<strong>95</strong> are usable — a few are reserved for Scaleway's own maintenance. They are shared by
+					Your instance allows <strong>100 connections</strong>, of which about
+					<strong>95</strong> are usable — a few are reserved for the hosting provider's maintenance. They are shared by
 					your own clients and by Eurobase itself: the SDK, the console, edge functions, scheduled jobs and background jobs use up to about
 					<strong>50</strong> during a deploy or an export, fewer otherwise. The <strong>read-only</strong> role
 					is capped at <strong>10</strong> connections.
@@ -115,7 +116,9 @@ export const db = drizzle(client);</code></pre>
 					<a href="/docs/database" class="text-eurobase-700 hover:underline cursor-pointer">4</a>,
 					<a href="/docs/api" class="text-eurobase-700 hover:underline cursor-pointer">10</a>,
 					<a href="/docs/mcp" class="text-eurobase-700 hover:underline cursor-pointer">23</a>.
-					When you're ready for a stack that wants raw Postgres, upgrade to Team from Project → Settings.
+					When you're ready for a stack that wants raw Postgres, create a new Pro+ project (Projects → New project).
+					An existing Free or Pro project can't be moved onto its own database yet: export it from the console
+					and load the data into the new project over its direct connection.
 				</p>
 			</div>
 
