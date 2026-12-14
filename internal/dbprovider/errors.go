@@ -33,14 +33,13 @@ var (
 	// the provider. Callers should retry with backoff.
 	ErrProviderUnavailable = errors.New("dbprovider: provider unavailable")
 
-	// ErrInvalidRestoreSource fires when a caller passes a
-	// RestoreSource with an empty SnapshotID. Interface contract
-	// violation — never seen if the console UI is behaving.
-	// (Historical note: this used to require exactly one of
-	// SnapshotID or PITRTarget; PITR was removed in migration
-	// 000111 after Scaleway dropped the CLI + API surface — see
-	// euroback#520.)
-	ErrInvalidRestoreSource = errors.New("dbprovider: restore source must specify SnapshotID")
+	// ErrInvalidRestoreSource fires when a restore call is missing
+	// the snapshot or the instance id. Interface contract violation.
+	ErrInvalidRestoreSource = errors.New("dbprovider: restore needs a snapshot id and an instance id")
+
+	// ErrRestoreFailed: the provider reports the snapshot a restore
+	// runs from in an error state. Terminal for that restore.
+	ErrRestoreFailed = errors.New("dbprovider: restore failed at the provider")
 
 	// ErrProviderNotRegistered is returned by Registry.Get when the
 	// name is unknown. Callers should surface as a 500 (config

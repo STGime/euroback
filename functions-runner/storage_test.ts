@@ -72,6 +72,8 @@ Deno.test("uploadObject signs request with timestamp + signature + identity head
   assertEquals(req.headers.get("Content-Type"), "image/png");
   assert(req.headers.get("X-Eurobase-Storage-Timestamp") !== null);
   assert(/^[0-9a-f]{64}$/.test(req.headers.get("X-Eurobase-Storage-Signature") ?? ""));
+  // Body hash sent so the gateway can verify the HMAC before buffering.
+  assert(/^[0-9a-f]{64}$/.test(req.headers.get("X-Eurobase-Storage-Content-Sha256") ?? ""));
 });
 
 Deno.test("uploadObject surfaces gateway 4xx as { error }, no exception", async () => {

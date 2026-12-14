@@ -17,11 +17,15 @@ package dbprovider
 //     growth when a project stops serving traffic — the next
 //     request just reopens.
 //
-//   * Explicit eviction (Evict): the restore-cutover path (M3)
-//     swaps project_databases.host under the project's feet.
-//     Without eviction, cached connections keep pointing at the
-//     old instance until idle-TTL. Evict wipes the entry so the
-//     next request opens against the new host.
+//   * Live-row check (liveCheckInterval): a restore cutover (worker
+//     process) swaps the project's live project_databases row to a
+//     new instance. A cached pool is checked against the live row at
+//     most every liveCheckInterval and replaced when the row (or its
+//     host) changed — otherwise it would keep serving the old
+//     instance for as long as traffic kept it from going idle.
+//
+//   * Explicit eviction (Evict): this process's own credential
+//     rotation wipes the entry so the next request reconnects.
 
 import (
 	"context"
@@ -55,7 +59,23 @@ type cachedPool struct {
 	pool     *pgxpool.Pool
 	host     string
 	lastUsed time.Time
+	// recordID is the project_databases row the pool was opened for;
+	// checkedAt is when it was last confirmed to be the live row.
+	recordID  string
+	checkedAt time.Time
 }
+
+// liveCheckInterval: how often a cached pool is checked against the
+// project's live project_databases row. A restore (worker process)
+// swaps the live row to a new instance and can't evict this
+// process's pools; within this interval the next request opens a pool
+// on the new instance instead of reading and writing on the old one,
+// which stays up for a while after a restore. A var for tests.
+var liveCheckInterval = 10 * time.Second
+
+// retiredPoolGrace: how long a pool replaced after a cutover stays open
+// for requests that fetched it just before. A var for tests.
+var retiredPoolGrace = 30 * time.Second
 
 // NewPoolCache constructs a cache. idleTTL bounds cache size —
 // entries idle longer than the TTL are swept by a background
@@ -154,17 +174,47 @@ func (c *PoolCache) get(ctx context.Context, projectID string, ownerMode bool) (
 		key = projectID + ":owner"
 	}
 	c.mu.Lock()
-	if cp, ok := c.pools[key]; ok {
+	cp, cached := c.pools[key]
+	if cached {
 		cp.lastUsed = time.Now()
-		p := cp.pool
-		c.mu.Unlock()
-		return p, nil
+		if time.Since(cp.checkedAt) < liveCheckInterval {
+			p := cp.pool
+			c.mu.Unlock()
+			return p, nil
+		}
 	}
 	c.mu.Unlock()
 
 	// Look up the live row — repo already prefers 'active' over
 	// 'provisioning'/'restoring' (fixed in M4 review).
 	rec, err := c.repo.GetLiveByProject(ctx, projectID)
+	if cached {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			// Transient lookup failure: keep serving from the pool we
+			// have and check again after the interval.
+			c.markChecked(key, cp)
+			slog.Warn("pool cache: live-row check failed; keeping the cached pool", "project_id", projectID, "error", err)
+			return cp.pool, nil
+		}
+		if err == nil && rec.ID == cp.recordID && rec.Host == cp.host && rec.Host != "" {
+			c.markChecked(key, cp)
+			return cp.pool, nil
+		}
+		// The live row moved (restore cutover), or is gone: drop the
+		// pool. Requests that fetched it just before may still acquire
+		// from it, so it closes only after retiredPoolGrace (Close then
+		// waits for borrowed connections), off the request path.
+		c.mu.Lock()
+		if c.pools[key] == cp {
+			delete(c.pools, key)
+		}
+		c.mu.Unlock()
+		go func(p *pgxpool.Pool) {
+			time.Sleep(retiredPoolGrace)
+			p.Close()
+		}(cp.pool)
+		slog.Info("dedicated pool replaced: live database changed", "project_id", projectID, "key", key, "old_host", cp.host)
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
@@ -252,11 +302,22 @@ func (c *PoolCache) get(ctx context.Context, projectID string, ownerMode bool) (
 		c.mu.Unlock()
 		return p, nil
 	}
-	c.pools[key] = &cachedPool{pool: pool, host: rec.Host, lastUsed: time.Now()}
+	now := time.Now()
+	c.pools[key] = &cachedPool{pool: pool, host: rec.Host, lastUsed: now, recordID: rec.ID, checkedAt: now}
 	c.mu.Unlock()
 
 	slog.Info("dedicated pool opened", "project_id", projectID, "host", rec.Host, "owner_mode", ownerMode)
 	return pool, nil
+}
+
+// markChecked records that cp (still cached under key) matches the
+// live row.
+func (c *PoolCache) markChecked(key string, cp *cachedPool) {
+	c.mu.Lock()
+	if c.pools[key] == cp {
+		cp.checkedAt = time.Now()
+	}
+	c.mu.Unlock()
 }
 
 // Evict closes and removes the cached pools for projectID (both

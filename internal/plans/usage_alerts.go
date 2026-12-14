@@ -150,6 +150,10 @@ func (s *LimitsService) scanAndAlert(ctx context.Context, emailService EmailSend
 			slog.Error("usage alerts: GetUsage failed", "project_id", p.id, "error", err)
 			continue
 		}
+		if usage.TenantUnavailable {
+			// Not measured: neither fire nor clear alerts on zeros.
+			continue
+		}
 		limits, err := s.GetLimits(ctx, p.plan)
 		if err != nil {
 			slog.Error("usage alerts: GetLimits failed", "project_id", p.id, "plan", p.plan, "error", err)

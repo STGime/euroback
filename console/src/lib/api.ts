@@ -71,6 +71,9 @@ export interface AuthConfig {
 	 * supported one; it beats the browser's language. Absent = Automatic
 	 * (the browser's language, else English). */
 	email_locale?: string;
+	/** Send the Welcome template once to each new app user when their
+	 * account is ready to use. Absent = off. */
+	send_welcome_email?: boolean;
 	/** URL the password-reset email links to. Same allowlist rule. */
 	password_reset_url?: string;
 	/** URL the magic-link email links to. Same allowlist rule. */
@@ -155,7 +158,7 @@ export interface ProjectEmailSender {
 export interface EmailLogEntry {
 	id: number;
 	created_at: string;
-	flow: 'verification' | 'password_reset' | 'magic_link' | 'password_changed';
+	flow: 'verification' | 'password_reset' | 'magic_link' | 'password_changed' | 'welcome';
 	recipient: string;
 	outcome: 'sent' | 'skipped' | 'failed';
 	reason?: string;
@@ -285,6 +288,8 @@ export interface SignupUserEntry {
 	project_count: number;
 	team_beta_access: boolean;
 	legal_team_beta_access: boolean;
+	/** May buy Pro+ while PRO_PLUS_CHECKOUT_ENABLED=allowlist. */
+	pro_plus_access: boolean;
 	/** Product updates reach this address: verified, not opted out,
 	 *  not bounced, not a reserved domain. */
 	mailable: boolean;
@@ -2459,37 +2464,38 @@ export class EurobaseAPI {
 
 	// ---- Email template management ----
 
-	/** List all email templates for a project. */
-	async listEmailTemplates(projectId: string): Promise<EmailTemplate[]> {
-		return this.fetch<EmailTemplate[]>(`/platform/projects/${projectId}/email-templates`);
+	/** List all email templates for a project, as an app user with
+	 *  `locale` gets them ('' = the version for all languages). */
+	async listEmailTemplates(projectId: string, locale = ''): Promise<EmailTemplate[]> {
+		return this.fetch<EmailTemplate[]>(`/platform/projects/${projectId}/email-templates${localeQuery(locale)}`);
 	}
 
-	/** Update (upsert) a custom email template. */
-	async updateEmailTemplate(projectId: string, type: string, data: { subject: string; body_html: string }): Promise<{ status: string }> {
-		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}`, {
+	/** Update (upsert) a custom email template in `locale` ('' = all languages). */
+	async updateEmailTemplate(projectId: string, type: string, data: { subject: string; body_html: string }, locale = ''): Promise<{ status: string }> {
+		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}${localeQuery(locale)}`, {
 			method: 'PUT',
 			body: JSON.stringify(data)
 		});
 	}
 
-	/** Delete a custom email template (reset to default). */
-	async deleteEmailTemplate(projectId: string, type: string): Promise<{ status: string }> {
-		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}`, {
+	/** Delete a custom email template in `locale` ('' = all languages). */
+	async deleteEmailTemplate(projectId: string, type: string, locale = ''): Promise<{ status: string }> {
+		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}${localeQuery(locale)}`, {
 			method: 'DELETE'
 		});
 	}
 
-	/** Preview a rendered email template. */
-	async previewEmailTemplate(projectId: string, type: string, data: { subject: string; body_html: string }): Promise<{ subject: string; body: string }> {
-		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}/preview`, {
+	/** Preview a rendered email template in `locale`. */
+	async previewEmailTemplate(projectId: string, type: string, data: { subject: string; body_html: string }, locale = ''): Promise<{ subject: string; body: string }> {
+		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}/preview${localeQuery(locale)}`, {
 			method: 'POST',
 			body: JSON.stringify(data)
 		});
 	}
 
-	/** Send a test email using the current template. */
-	async testEmailTemplate(projectId: string, type: string): Promise<{ status: string; sent_to: string }> {
-		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}/test`, {
+	/** Send a test email: the template an app user with `locale` gets. */
+	async testEmailTemplate(projectId: string, type: string, locale = ''): Promise<{ status: string; sent_to: string }> {
+		return this.fetch(`/platform/projects/${projectId}/email-templates/${type}/test${localeQuery(locale)}`, {
 			method: 'POST'
 		});
 	}
@@ -2891,6 +2897,20 @@ export class EurobaseAPI {
 		});
 	}
 
+	// ---- Pro+ allowlist (PRO_PLUS_CHECKOUT_ENABLED=allowlist) ----
+
+	async adminGrantProPlusAccess(userId: string): Promise<void> {
+		return this.fetch(`/platform/admin/pro-plus-access/${encodeURIComponent(userId)}`, {
+			method: 'POST'
+		});
+	}
+
+	async adminRevokeProPlusAccess(userId: string): Promise<void> {
+		return this.fetch(`/platform/admin/pro-plus-access/${encodeURIComponent(userId)}`, {
+			method: 'DELETE'
+		});
+	}
+
 	/**
 	 * Send an HTML email to one or more recipients. Server validates each
 	 * address is either on public.platform_allowlist OR has a
@@ -3102,6 +3122,9 @@ export class EurobaseAPI {
 		priority?: 'normal' | 'urgent';
 		org_id?: string | null;
 		project_id?: string | null;
+		// 'signed_documents': open to members of any project with its own
+		// database (Pro+ included); other tickets are Team-only.
+		kind?: 'signed_documents';
 	}): Promise<{ id: string; status: string }> {
 		return this.fetch<{ id: string; status: string }>('/platform/support/request', {
 			method: 'POST',
@@ -3240,6 +3263,9 @@ export interface ProjectUsage {
 		webhook_count: number;
 		project_count: number;
 		edge_function_count: number;
+		// The project's own database couldn't be reached (e.g. still
+		// being set up): database size, storage and MAU weren't measured.
+		tenant_unavailable?: boolean;
 	};
 	limits: PlanLimits;
 }
@@ -3257,6 +3283,16 @@ export interface EmailTemplate {
 	subject: string;
 	body_html: string;
 	is_custom: boolean;
+	/** Where subject / body_html come from for the language asked for:
+	 *  a custom version in that language, the custom version for all
+	 *  languages, or the built-in template in that language. */
+	source: 'language' | 'all_languages' | 'default';
+	/** The language described ('' = all languages). */
+	locale: string;
+	/** Languages with a custom version of their own. */
+	custom_locales: string[];
+	/** Whether a custom version for all languages exists. */
+	has_all_languages: boolean;
 }
 
 export interface EndUser {
@@ -3724,8 +3760,12 @@ export interface BillingConfig {
 	mode: 'test' | 'live' | '';
 	/** Team can be paid for (new projects and beta projects converting). */
 	team_checkout?: boolean;
-	/** Pro+ can be bought (PRO_PLUS_CHECKOUT_ENABLED). */
+	/** This account can buy a new Pro+ project (PRO_PLUS_CHECKOUT_ENABLED,
+	 *  and Pro+ access in allowlist mode). */
 	pro_plus_checkout?: boolean;
+	/** An existing Pro+ project can be paid for (renewal, subscribing
+	 *  again), whatever the allowlist. */
+	pro_plus_renewal?: boolean;
 }
 
 /** Live subscription for a project, returned by
@@ -3864,3 +3904,8 @@ export interface UpgradeRecord {
 }
 
 export const api = new EurobaseAPI();
+
+/** `?locale=xx` for the email template routes; nothing for all languages. */
+function localeQuery(locale: string): string {
+	return locale ? `?locale=${encodeURIComponent(locale)}` : '';
+}

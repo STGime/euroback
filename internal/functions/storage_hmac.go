@@ -24,6 +24,14 @@ import (
 const (
 	storageHeaderTimestamp = "X-Eurobase-Storage-Timestamp"
 	storageHeaderSignature = "X-Eurobase-Storage-Signature"
+	// storageHeaderContentHash carries the body's lowercase-hex SHA-256 —
+	// the same value the signer put in the canonical message's
+	// content_sha256 field. The runner sends it so the gateway can verify
+	// the HMAC *before* reading the (up to 50 MiB) body, rather than
+	// buffering first and hashing after. The gateway still recomputes the
+	// hash from the body it reads and compares, so a wrong header value
+	// can't make it accept a body that wasn't signed.
+	storageHeaderContentHash = "X-Eurobase-Storage-Content-Sha256"
 )
 
 // StorageOp identifies which runner→gateway storage operation is being
@@ -125,4 +133,3 @@ func storageCanonicalMessage(h http.Header, op StorageOp, ts, bodyHashHex string
 		"storage_key=" + h.Get("X-Storage-Key") + "\n" +
 		"content_sha256=" + bodyHashHex
 }
-

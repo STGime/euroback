@@ -121,20 +121,13 @@ resource "scaleway_k8s_pool" "eurobase" {
 #
 # Encryption at rest (#173 / Tier-1 GDPR #1)
 # ==========================================
-# Scaleway managed RDB encrypts every volume at rest using AES-256-XTS,
-# transparent to the workload. There is no opt-out and no opt-in — it is on
-# by default on every Scaleway region, for every `volume_type`. Source:
-# Scaleway "Encryption at rest" doc (scaleway.com/en/docs/managed-databases-
-# for-postgresql/concepts/#encryption-at-rest). Scaleway's public docs
-# describe this as "encrypted volume" / "AES-256-XTS" without naming the
-# specific Linux mechanism (LUKS vs dm-crypt direct); the assertion below
-# matches that wording rather than overspecifying.
-#
-# The provider does not expose this as a queryable attribute (because it is
-# non-toggleable), so the assertion is documentary, not a terraform
-# `precondition` block. The DPA report's `encryption_at_rest` flag is fed
-# by the `ENCRYPTION_AT_REST` env var on the gateway, which production sets
-# to "true" — see docs/compliance/data-residency.md for the full chain.
+# Scaleway managed RDB encryption at rest is a per-instance setting, OFF
+# by default (switching it on restarts the instance). The tags below are
+# labels only: they neither switch encryption on nor prove it is on. Check
+# with `scw rdb instance get <id>` (encryption.enabled). The DPA report's
+# `encryption_at_rest` flag is fed by the `ENCRYPTION_AT_REST` env var on
+# the gateway — see docs/compliance/data-residency.md for when it may be
+# set to "true".
 # ---------------------------------------------------------------------------
 
 resource "scaleway_rdb_instance" "eurobase" {

@@ -64,6 +64,10 @@ type Instance struct {
 	// status "ready"), not restarting or reconfiguring. StateActive also
 	// covers a restart in progress.
 	Settled bool
+	// VolumeBytes: size of the instance's storage volume as the provider
+	// reports it (0 when unknown). The disk-usage check compares the
+	// database size with it.
+	VolumeBytes int64
 }
 
 // Snapshot is a point-in-time backup on the provider side. Retention
@@ -210,27 +214,17 @@ const (
 	ReadonlyConnLimit = 10
 )
 
-// RestoreSource identifies which snapshot to restore.
-//
-// The PITRTarget field was removed in migration 000111's PR after
-// Scaleway RDB dropped `instance clone --point-in-time` from the CLI
-// and the `.restore_to_time` field from the instance JSON — see
-// euroback#520 for the investigation record. The surviving customer-
-// visible restore surface is snapshot-based only (either an on-demand
-// snapshot the customer took, or a scheduled backup cached as a
-// snapshot). If Scaleway ever restores PITR-to-timestamp, this
-// struct can gain a new field alongside SnapshotID.
-type RestoreSource struct {
-	SnapshotID string
-}
-
-// Valid returns nil when SnapshotID is set, ErrInvalidRestoreSource
-// otherwise. Providers call this at the top of Restore.
-func (s RestoreSource) Valid() error {
-	if s.SnapshotID == "" {
-		return ErrInvalidRestoreSource
-	}
-	return nil
+// RestoreTargetOpts shapes the instance a snapshot is restored into.
+type RestoreTargetOpts struct {
+	// ProjectID tags the new instance like Provision does.
+	ProjectID string
+	// OwnerPassword is the password the new instance's owner login
+	// (eurobase_owner) is created with: the SOURCE instance's, so the
+	// sealed credential the project already has keeps working on the
+	// restored database, whatever the restore does to the role.
+	OwnerPassword string
+	// IdempotencyKey: see ProvisionOpts.IdempotencyKey.
+	IdempotencyKey string
 }
 
 // Provider is the interface every managed-PG backend implements.
@@ -264,11 +258,23 @@ type Provider interface {
 	// on-demand) for an instance. Pagination is handled internally.
 	ListSnapshots(ctx context.Context, instanceID string) ([]Snapshot, error)
 
-	// Restore provisions a NEW instance from a snapshot ID or PITR
-	// target time. Never mutates the source instance — always
-	// two-instance. Callers manage the atomic cutover (see the M3
-	// restore worker + project_databases.superseded_by).
-	Restore(ctx context.Context, instanceID string, source RestoreSource) (*Instance, error)
+	// CreateRestoreTarget creates a NEW, empty instance shaped like
+	// the source (node type, volume type, a volume at least as large,
+	// encryption at rest) for a snapshot to be restored into. Never
+	// touches the source. The instance may still be starting (poll
+	// Describe); the caller restores into it with RestoreSnapshot and
+	// manages the cutover (restore worker + superseded_by).
+	CreateRestoreTarget(ctx context.Context, sourceInstanceID string, opts RestoreTargetOpts) (*Instance, error)
+
+	// RestoreSnapshot starts restoring a snapshot into the project
+	// database on targetInstanceID (an instance from
+	// CreateRestoreTarget, ready). Asynchronous: poll SnapshotRestoring.
+	RestoreSnapshot(ctx context.Context, snapshotID, targetInstanceID string) error
+
+	// SnapshotRestoring reports whether a restore from the snapshot is
+	// still running. An error state of the snapshot is returned as an
+	// error.
+	SnapshotRestoring(ctx context.Context, snapshotID string) (bool, error)
 
 	// Delete removes an instance. Idempotent — a 404 is not an
 	// error. Provider-side may schedule delayed deletion (Scaleway

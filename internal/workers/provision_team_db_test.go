@@ -40,7 +40,9 @@ type mockProvider struct {
 	deleteFn            func(ctx context.Context, id string) error
 	snapshotFn          func(ctx context.Context, id string) (*dbprovider.Snapshot, error)
 	listSnapsFn         func(ctx context.Context, id string) ([]dbprovider.Snapshot, error)
-	restoreFn           func(ctx context.Context, id string, src dbprovider.RestoreSource) (*dbprovider.Instance, error)
+	restoreTargetFn     func(ctx context.Context, id string, opts dbprovider.RestoreTargetOpts) (*dbprovider.Instance, error)
+	restoreSnapshotFn   func(ctx context.Context, snapshotID, targetID string) error
+	snapshotRestoringFn func(ctx context.Context, snapshotID string) (bool, error)
 	healthFn            func(ctx context.Context, id string) (dbprovider.State, error)
 	setBackupScheduleFn func(ctx context.Context, id string, opts dbprovider.SetBackupScheduleOpts) error
 	describeHits        atomic.Int32
@@ -70,8 +72,14 @@ func (m *mockProvider) Snapshot(ctx context.Context, id string, _ dbprovider.Sna
 func (m *mockProvider) ListSnapshots(ctx context.Context, id string) ([]dbprovider.Snapshot, error) {
 	return m.listSnapsFn(ctx, id)
 }
-func (m *mockProvider) Restore(ctx context.Context, id string, src dbprovider.RestoreSource) (*dbprovider.Instance, error) {
-	return m.restoreFn(ctx, id, src)
+func (m *mockProvider) CreateRestoreTarget(ctx context.Context, id string, opts dbprovider.RestoreTargetOpts) (*dbprovider.Instance, error) {
+	return m.restoreTargetFn(ctx, id, opts)
+}
+func (m *mockProvider) RestoreSnapshot(ctx context.Context, snapshotID, targetID string) error {
+	return m.restoreSnapshotFn(ctx, snapshotID, targetID)
+}
+func (m *mockProvider) SnapshotRestoring(ctx context.Context, snapshotID string) (bool, error) {
+	return m.snapshotRestoringFn(ctx, snapshotID)
 }
 func (m *mockProvider) Delete(ctx context.Context, id string) error {
 	return m.deleteFn(ctx, id)

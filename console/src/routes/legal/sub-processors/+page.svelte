@@ -14,6 +14,18 @@
 		binding_corporate_rules: 'Binding Corporate Rules'
 	};
 
+	// Feature keys from the registry, as a reader would name them.
+	const FEATURE_LABELS: Record<string, string> = {
+		oauth_google: 'Sign in with Google',
+		oauth_github: 'Sign in with GitHub',
+		oauth_apple: 'Sign in with Apple',
+		oauth_microsoft: 'Sign in with Microsoft',
+		oauth_linkedin: 'Sign in with LinkedIn',
+		sms: 'Phone sign-in (SMS)'
+	};
+	function featureLabel(f: string): string {
+		return FEATURE_LABELS[f] ?? f;
+	}
 	function transferLabel(m: string): string {
 		return TRANSFER_LABELS[m] ?? m;
 	}
@@ -109,7 +121,10 @@
 									<td class="px-4 py-3 align-top text-gray-700" rowspan={rows.length}>{p.country}</td>
 								{/if}
 								<td class="px-4 py-3 align-top text-gray-700">
-									<div class="font-medium text-gray-900">{p.service}</div>
+									<div class="font-medium text-gray-900">{featureLabel(p.service)}</div>
+									{#if p.when_enabled}
+										<span class="mt-1 inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-gray-600 ring-1 ring-inset ring-gray-200">When enabled: {(p.enabled_by ?? []).map(featureLabel).join(', ')}</span>
+									{/if}
 									<div class="text-xs text-gray-500">{p.purpose}</div>
 									{#if p.data_categories?.length}
 										<div class="mt-1 text-xs text-gray-500">Data: {p.data_categories.join(', ')}</div>

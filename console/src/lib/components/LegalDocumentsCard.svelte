@@ -1,11 +1,14 @@
 <script lang="ts">
 	// Legal documents for a project: links to the published texts for
-	// every tier, and on Team projects a request for signed copies. The
-	// request is a Team support ticket (Admin → Inbox); Eurobase signs
-	// and sends the PDFs by email.
+	// every tier, and on projects with their own database (Pro+, Team,
+	// Legal Team) a request for signed copies. The request is a support
+	// ticket of kind "signed_documents" (Admin → Inbox); Eurobase signs and
+	// sends the PDFs (English only for now) by email.
 	import { api, APIError } from '$lib/api.js';
 
-	let { projectId, projectName, isTeam }: { projectId: string; projectName: string; isTeam: boolean } = $props();
+	// canRequest: the project has its own database (Pro+, Team, Legal Team),
+	// which is what lets its members request signed documents.
+	let { projectId, projectName, canRequest }: { projectId: string; projectName: string; canRequest: boolean } = $props();
 
 	const docs = [
 		{ href: '/legal/dpa', title: 'Data Processing Agreement (DPA / AVV)', note: 'Art. 28 GDPR — includes the technical and organisational measures (Annex 2) and the sub-processor annex (Annex 3)' },
@@ -16,6 +19,11 @@
 		{ href: '/legal/privacy', title: 'Privacy Policy', note: '' },
 	];
 
+	// A watermarked example of what a request returns (made-up customer, no
+	// signature). Rebuild with scripts/legal/build-sample-signed-documents.mjs
+	// after changing the DPA.
+	const SAMPLE_PDF = '/downloads/sample-signed-documents.pdf';
+
 	const documentOptions = [
 		'Signed DPA / AVV (Art. 28 GDPR) with the technical and organisational measures',
 		'Signed confirmation of the sub-processor list',
@@ -24,7 +32,6 @@
 
 	let open = $state(false);
 	let selected = $state<string[]>([documentOptions[0]]);
-	let language = $state<'English' | 'German'>('English');
 	let company = $state('');
 	let address = $state('');
 	let signatory = $state('');
@@ -48,7 +55,6 @@
 			'',
 			'Documents:',
 			...selected.map((s) => `- ${s}`),
-			`Language: ${language}`,
 			'',
 			`Company (legal name): ${company.trim()}`,
 			`Address: ${address.trim()}`,
@@ -62,6 +68,7 @@
 				category: 'other',
 				priority: 'normal',
 				project_id: projectId,
+				kind: 'signed_documents',
 			});
 			sent = true;
 		} catch (err) {
@@ -93,7 +100,7 @@
 				The Terms and the Data Processing Agreement you accepted at signup, and the policies that go with them.
 			</p>
 		</div>
-		{#if isTeam}
+		{#if canRequest}
 			<button
 				onclick={() => (open = true)}
 				class="cursor-pointer inline-flex items-center gap-2 rounded-md bg-eurobase-600 px-4 py-2 text-sm font-medium text-white hover:bg-eurobase-700 transition-colors"
@@ -114,9 +121,10 @@
 			</li>
 		{/each}
 	</ul>
-	{#if isTeam}
+	{#if canRequest}
 		<p class="mt-3 text-xs text-gray-500">
 			Need copies signed by Eurobase OÜ, for example for your lawyer or auditor? Request them here; we sign and send them to your account's email address as PDF.
+			<a href={SAMPLE_PDF} target="_blank" rel="noopener" class="font-medium text-eurobase-700 hover:underline">See a sample (PDF) ↗</a>
 		</p>
 	{/if}
 </div>
@@ -143,6 +151,10 @@
 			{:else}
 				<h3 id="signed-docs-title" class="text-lg font-semibold text-gray-900">Request signed documents</h3>
 				<p class="mt-1 text-sm text-gray-500">For project <span class="font-medium text-gray-700">{projectName}</span>. The documents name your company as the controller.</p>
+				<p class="mt-2 text-sm text-gray-500">
+					<a href={SAMPLE_PDF} target="_blank" rel="noopener" class="font-medium text-eurobase-700 hover:underline">See a sample set (PDF) ↗</a>
+					to check the format first: the DPA with its annexes and a signature page, and the sub-processor confirmation.
+				</p>
 
 				<fieldset class="mt-4">
 					<legend class="text-sm font-medium text-gray-700">Documents</legend>
@@ -152,14 +164,6 @@
 							<span>{opt}</span>
 						</label>
 					{/each}
-				</fieldset>
-
-				<fieldset class="mt-4">
-					<legend class="text-sm font-medium text-gray-700">Language</legend>
-					<div class="mt-2 flex gap-4 text-sm text-gray-700">
-						<label class="flex items-center gap-2"><input type="radio" name="sd-lang" value="English" bind:group={language} /> English</label>
-						<label class="flex items-center gap-2"><input type="radio" name="sd-lang" value="German" bind:group={language} /> German</label>
-					</div>
 				</fieldset>
 
 				<label class="mt-4 block text-sm font-medium text-gray-700">

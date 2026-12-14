@@ -252,9 +252,21 @@ func main() {
 
 	// ── Register River workers ──
 	riverWorkers := river.NewWorkers()
+	alertsWebhook := os.Getenv("DISCORD_ALERTS_WEBHOOK")
 	river.AddWorker(riverWorkers, &workers.ProvisionProjectWorker{
 		S3:     s3Client,
 		DBPool: pool,
+		OnEncryptionFailure: func(ctx context.Context, projectID, slug string, err error) {
+			msg := err.Error()
+			if len(msg) > 200 {
+				msg = msg[:200] + "…"
+			}
+			tenant.PostDiscordAlert(alertsWebhook, "bucket_encryption_failed", map[string]any{
+				"title":       "🟠 Bucket encryption could not be switched on",
+				"description": fmt.Sprintf("**%s** (`%s`): the project is up, but its bucket `eurobase-%s` is not encrypted. Switch SSE-ONE on by hand (`aws s3api put-bucket-encryption`).\n`%s`", slug, projectID, slug, msg),
+				"color":       0xf59e0b,
+			})
+		},
 	})
 	// Exports read tenant tables as eurobase_developer itself (no SET
 	// ROLE): it owns the tables legacy MCP DDL created and, via INHERIT,
@@ -570,6 +582,12 @@ func main() {
 		Registry: providerRegistry,
 		Cipher:   cipher,
 		Repo:     providerRepo,
+		// The restored instance gets the platform logins, grants and
+		// backup schedule a new one gets.
+		Setup: provisionTeamDBWorker,
+		// The cutover also rolls back tenant-migration history, which
+		// needs the migrator (nil in dev without a developer login).
+		MigratorPool: restoreMigratorPool(pool, developerPool),
 	})
 
 	// M2.5 part 2b backfill — runs BootstrapDedicated against
@@ -650,6 +668,9 @@ func main() {
 			RunnerURL: fnRunnerURL,
 			Signer:    signer,
 			Client:    &http.Client{Timeout: 65 * time.Second},
+			// Scheduled and triggered runs go to the function's invocation
+			// log like HTTP calls (the gateway's runtime role may INSERT).
+			Record: functions.NewService(pool, nil).LogInvocation,
 		}
 	}
 
@@ -812,6 +833,35 @@ func main() {
 	// uniqueness + worker-side rollback-window guard + provider
 	// 404-as-success.
 	workers.StartDeprovisionSweeper(ctx, pool, riverClient)
+
+	// ── Disk usage of dedicated databases ──
+	// Hourly: alert ops when a Pro+ / Team / Legal Team database fills
+	// 80 % (and 90 %) of its volume, which doesn't grow on its own.
+	{
+		alertURL := os.Getenv("DISCORD_ALERTS_WEBHOOK")
+		workers.StartDedicatedDiskCheck(ctx, pool, providerRepo, providerRegistry, cipher, func(title, description string, critical bool) {
+			icon, color := "🟠 ", 0xf59e0b
+			if critical {
+				icon, color = "🔴 ", 0xdc2626
+			}
+			tenant.PostDiscordAlert(alertURL, "dedicated_disk", map[string]any{
+				"title": icon + title, "description": description, "color": color,
+			})
+		})
+	}
+
+	// ── Missing dedicated database ──
+	// Hourly: a Pro+ / Team / Legal Team project whose provisioning job
+	// was never queued (CreateProject only logs a failed enqueue) gets it
+	// queued now, and ops get an alert.
+	{
+		alertURL := os.Getenv("DISCORD_ALERTS_WEBHOOK")
+		workers.StartMissingDatabaseSweeper(ctx, pool, riverClient, func(title, description string) {
+			tenant.PostDiscordAlert(alertURL, "missing_db", map[string]any{
+				"title": "🟠 " + title, "description": description, "color": 0xf59e0b,
+			})
+		})
+	}
 
 	// ── Backup-schedule reconcile sweeper (M3 follow-up, #457) ──
 	// Hourly ticker: fans out ReconcileBackupScheduleArgs jobs
@@ -980,4 +1030,13 @@ func riverMigrationPool(ctx context.Context, pool, developerPool *pgxpool.Pool) 
 		return err
 	}
 	return pgxpool.NewWithConfig(ctx, cfg)
+}
+
+// restoreMigratorPool: the developer pool when it is its own login (it
+// can SET ROLE eurobase_migrator), else nil.
+func restoreMigratorPool(pool, developerPool *pgxpool.Pool) *pgxpool.Pool {
+	if developerPool == pool {
+		return nil
+	}
+	return developerPool
 }

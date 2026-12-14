@@ -101,10 +101,12 @@ func (ProvisionTeamDatabaseArgs) Kind() string { return "provision_team_database
 // on the recovery path. Without dedup, a double-click / two admins
 // / a client-side network retry all produce TWO Scaleway instances
 // (~€50-500/mo each), and the retry handler's check-then-enqueue
-// guard is a TOCTOU on the DB row. River's ByState defaults cover
-// pending + available + running + retryable, so a NEW attempt is
-// still allowed after a prior job COMPLETES or is CANCELLED —
-// exactly the semantics the retry button needs.
+// guard is a TOCTOU on the DB row. River's ByState defaults (v0.31)
+// cover available, completed, pending, running, retryable and
+// scheduled, so a NEW attempt is still allowed after a prior job is
+// DISCARDED or CANCELLED (a failed provisioning) — the semantics the
+// retry button needs. A completed job (a database was created) blocks
+// the same args while River keeps it.
 func (ProvisionTeamDatabaseArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{
 		MaxAttempts: 5,

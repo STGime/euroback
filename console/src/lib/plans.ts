@@ -23,6 +23,11 @@ export function isTeamTier(plan: string | null | undefined): boolean {
 	return plan === 'team' || plan === 'legal_team';
 }
 
+/** Legal Team only: the German legal-tech retention features. */
+export function isLegalTeam(plan: string | null | undefined): boolean {
+	return plan === 'legal_team';
+}
+
 /** Display name of a plan, like the backend's PlanDisplayName. */
 export function planLabel(plan: string | null | undefined): string {
 	switch (plan) {
@@ -45,7 +50,7 @@ export function planLabel(plan: string | null | undefined): string {
 }
 
 /** Monthly price of a paid Pro+ project, as shown in the console. */
-export const PRO_PLUS_PRICE_LABEL = '€49/mo';
+export const PRO_PLUS_PRICE_LABEL = '€59/mo';
 
 /**
  * Whether a project on this dedicated-database plan can be paid for in
@@ -55,10 +60,16 @@ export const PRO_PLUS_PRICE_LABEL = '€49/mo';
  */
 export function dedicatedCheckoutOpen(
 	plan: string | null | undefined,
-	cfg: { enabled?: boolean; team_checkout?: boolean; pro_plus_checkout?: boolean } | null | undefined
+	cfg:
+		| { enabled?: boolean; team_checkout?: boolean; pro_plus_checkout?: boolean; pro_plus_renewal?: boolean }
+		| null
+		| undefined
 ): boolean {
 	if (!cfg?.enabled) return false;
-	if (plan === 'pro_plus') return !!cfg.pro_plus_checkout;
+	// pro_plus_renewal: paying for an existing Pro+ project, open to its
+	// owner in allowlist mode too (pro_plus_checkout is only about buying
+	// a new one). Falls back for a gateway without the field.
+	if (plan === 'pro_plus') return !!(cfg.pro_plus_renewal ?? cfg.pro_plus_checkout);
 	if (plan === 'team') return !!cfg.team_checkout;
 	return false;
 }

@@ -64,6 +64,7 @@
 	let emailVerificationUrl = $state('');
 	let appName = $state('');
 	let emailLocale = $state('');
+	let sendWelcomeEmail = $state(false);
 	let passwordResetUrl = $state('');
 	let magicLinkUrl = $state('');
 	// #630: end-user passkeys (per-project WebAuthn relying party).
@@ -223,7 +224,8 @@
 		verification: 'Email confirmation',
 		password_reset: 'Password reset',
 		magic_link: 'Magic link',
-		password_changed: 'Password changed notice'
+		password_changed: 'Password changed notice',
+		welcome: 'Welcome'
 	};
 
 	// Why an email wasn't sent, in words. Keep in sync with the reasons in
@@ -493,6 +495,7 @@
 			emailVerificationUrl = projectCtx.project?.auth_config?.email_verification_url ?? '';
 			appName = projectCtx.project?.auth_config?.app_name ?? '';
 			emailLocale = projectCtx.project?.auth_config?.email_locale ?? '';
+			sendWelcomeEmail = projectCtx.project?.auth_config?.send_welcome_email ?? false;
 			passwordResetUrl = projectCtx.project?.auth_config?.password_reset_url ?? '';
 			magicLinkUrl = projectCtx.project?.auth_config?.magic_link_url ?? '';
 
@@ -732,7 +735,9 @@
 				cors_origins: corsOrigins.split('\n').map(u => u.trim()).filter(Boolean),
 				// undefined drops the key, so clearing the field falls back to the project name.
 				app_name: appName.trim() || undefined,
-				email_locale: emailLocale || undefined
+				email_locale: emailLocale || undefined,
+				// undefined drops the key: off is the default.
+				send_welcome_email: sendWelcomeEmail || undefined
 			};
 			// #630: passkeys. Send the block when the toggle is on or there's
 			// leftover config; the backend validates (origin host must be
@@ -821,20 +826,59 @@
 	let previewHtml = $state('');
 	let previewSubject = $state('');
 	let testSendingType = $state<string | null>(null);
+	// Language of the templates shown and edited ('' = the version for
+	// all languages without one of their own).
+	let templateLocale = $state('');
+	let editingLocale = $state('');
+
+	function languageName(l: string): string {
+		return l ? (EMAIL_LANGUAGE[l] ?? l) : 'all languages';
+	}
+
+	function templateStatus(tmpl: EmailTemplate | undefined): string {
+		if (!tmpl) return 'Default template';
+		if (!templateLocale) {
+			return tmpl.is_custom
+				? 'Custom template, used for every language without a version of its own'
+				: "Default template, sent in each user's language";
+		}
+		const name = languageName(templateLocale);
+		if (tmpl.source === 'language') return `Custom template in ${name}`;
+		if (tmpl.source === 'all_languages') return `No ${name} version: uses your template for all languages`;
+		return `Default template in ${name}`;
+	}
+
+	// Whether the language shown has a custom version that can be removed.
+	function hasOwnVersion(tmpl: EmailTemplate | undefined): boolean {
+		if (!tmpl) return false;
+		return templateLocale ? tmpl.source === 'language' : tmpl.has_all_languages;
+	}
+
+	// Only the newest list request may fill the list: switching languages
+	// quickly must not show (and let you edit) one language's templates
+	// under another.
+	let templatesRequest = 0;
 
 	async function loadTemplates() {
+		const req = ++templatesRequest;
+		const lang = templateLocale;
 		templatesLoading = true;
 		try {
-			templates = await api.listEmailTemplates(projectCtx.id);
+			const list = await api.listEmailTemplates(projectCtx.id, lang);
+			if (req !== templatesRequest) return;
+			templates = list;
 		} catch (err) {
-			templateError = err instanceof Error ? err.message : 'Failed to load templates';
+			if (req === templatesRequest) templateError = err instanceof Error ? err.message : 'Failed to load templates';
 		} finally {
-			templatesLoading = false;
+			if (req === templatesRequest) templatesLoading = false;
 		}
 	}
 
 	function startEditing(tmpl: EmailTemplate) {
+		// Starts from what users of this language get today; saving
+		// creates (or updates) the version in this language.
 		editingType = tmpl.template_type;
+		editingLocale = templateLocale;
 		editSubject = tmpl.subject;
 		editBodyHtml = tmpl.body_html;
 		previewHtml = '';
@@ -858,8 +902,8 @@
 			await api.updateEmailTemplate(projectCtx.id, editingType, {
 				subject: editSubject,
 				body_html: editBodyHtml
-			});
-			templateMessage = 'Template saved.';
+			}, editingLocale);
+			templateMessage = editingLocale ? `Template saved for ${languageName(editingLocale)}.` : 'Template saved for all languages.';
 			setTimeout(() => { templateMessage = ''; }, 3000);
 			await loadTemplates();
 			editingType = null;
@@ -874,8 +918,10 @@
 		templateMessage = '';
 		templateError = '';
 		try {
-			await api.deleteEmailTemplate(projectCtx.id, type);
-			templateMessage = 'Template reset to default.';
+			await api.deleteEmailTemplate(projectCtx.id, type, templateLocale);
+			templateMessage = templateLocale
+				? `${languageName(templateLocale)} version removed.`
+				: 'Template for all languages removed.';
 			setTimeout(() => { templateMessage = ''; }, 3000);
 			await loadTemplates();
 			if (editingType === type) editingType = null;
@@ -890,7 +936,7 @@
 			const result = await api.previewEmailTemplate(projectCtx.id, editingType, {
 				subject: editSubject,
 				body_html: editBodyHtml
-			});
+			}, editingLocale);
 			previewSubject = result.subject;
 			previewHtml = result.body;
 		} catch (err) {
@@ -903,7 +949,7 @@
 		templateMessage = '';
 		templateError = '';
 		try {
-			const result = await api.testEmailTemplate(projectCtx.id, type);
+			const result = await api.testEmailTemplate(projectCtx.id, type, templateLocale);
 			templateMessage = `Test email sent to ${result.sent_to}`;
 			setTimeout(() => { templateMessage = ''; }, 5000);
 		} catch (err) {
@@ -1577,7 +1623,7 @@
 					<!-- Default language of auth emails -->
 					<div class="mt-4">
 						<label for="email-locale" class="block text-sm font-medium text-gray-700">Default email language</label>
-						<p class="text-xs text-gray-400 mt-0.5">Each user gets auth emails in the language stored for them (from your app's <code class="bg-gray-100 rounded px-1">locale</code>). Otherwise: <strong>Automatic</strong> uses their browser's language, a chosen language is used for everyone. A custom email template is always sent as you wrote it.</p>
+						<p class="text-xs text-gray-400 mt-0.5">Each user gets auth emails in the language stored for them (from your app's <code class="bg-gray-100 rounded px-1">locale</code>). Otherwise: <strong>Automatic</strong> uses their browser's language, a chosen language is used for everyone. Custom email templates can be written per language in the Email Templates tab.</p>
 						<select
 							id="email-locale"
 							bind:value={emailLocale}
@@ -1592,6 +1638,24 @@
 							<option value="es">Español</option>
 							<option value="nb">Norsk (bokmål)</option>
 						</select>
+					</div>
+
+					<!-- Welcome email -->
+					<div class="mt-4 flex items-start justify-between gap-4">
+						<div>
+							<p class="text-sm font-medium text-gray-700">Send a welcome email</p>
+							<p class="text-xs text-gray-400 mt-0.5">Once to each new user, when their account is ready: right after sign-up, or when they confirm their email address if confirmation is required, and on their first sign-in with a social provider. Uses the Welcome template (Email Templates tab). Users who are already confirmed, suspended users, users without an email address and users you add as confirmed don't get it. Without email confirmation, it goes to whatever address someone signs up with, so turn on confirmation if you want it to reach proven addresses only.</p>
+						</div>
+						<button
+							type="button"
+							role="switch"
+							aria-checked={sendWelcomeEmail}
+							aria-label="Send a welcome email"
+							onclick={() => sendWelcomeEmail = !sendWelcomeEmail}
+							class="relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-eurobase-600 focus:ring-offset-2 {sendWelcomeEmail ? 'bg-eurobase-600' : 'bg-gray-200'}"
+						>
+							<span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out {sendWelcomeEmail ? 'translate-x-4' : 'translate-x-0'}"></span>
+						</button>
 					</div>
 
 					<!-- Email-flow redirect URLs (#260, part of #257) -->
@@ -1686,7 +1750,7 @@
 				{@const typeLabel = templateTypes.find(t => t.type === editingType)?.label ?? editingType}
 				<div class="space-y-4">
 					<div class="flex items-center justify-between">
-						<h3 class="text-sm font-semibold text-gray-900">Editing: {typeLabel}</h3>
+						<h3 class="text-sm font-semibold text-gray-900">Editing: {typeLabel} <span class="font-normal text-gray-500">({editingLocale ? languageName(editingLocale) : 'all languages'})</span></h3>
 						<button onclick={cancelEditing} class="text-sm text-gray-500 hover:text-gray-700 cursor-pointer">Cancel</button>
 					</div>
 
@@ -1758,6 +1822,25 @@
 					{/if}
 				</div>
 			{:else}
+				<!-- Language of the templates shown -->
+				<div class="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
+					<label for="tpl-locale" class="block text-sm font-medium text-gray-700">Language</label>
+					<select
+						id="tpl-locale"
+						bind:value={templateLocale}
+						onchange={() => loadTemplates()}
+						class="mt-1 block w-full max-w-xs rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 shadow-sm focus:border-eurobase-500 focus:ring-2 focus:ring-eurobase-500/20 focus:outline-none"
+					>
+						<option value="">All languages</option>
+						{#each Object.entries(EMAIL_LANGUAGE) as [code, name]}
+							<option value={code}>{name}</option>
+						{/each}
+					</select>
+					<p class="mt-2 text-xs text-gray-500">
+						Each user gets an email in their language (see <button type="button" class="text-eurobase-600 hover:underline cursor-pointer" onclick={() => activeTab = 'settings'}>Default email language</button>): your template in that language if you wrote one, else your template for all languages, else Eurobase's default template in their language.
+						{#if !templateLocale}Remove the template for all languages to use the default translations for languages you haven't written.{/if}
+					</p>
+				</div>
 				<!-- Template list -->
 				{#each templateTypes as tt}
 					{@const tmpl = templates.find(t => t.template_type === tt.type)}
@@ -1765,11 +1848,15 @@
 						<div class="flex items-start justify-between">
 							<div>
 								<p class="text-sm font-medium text-gray-900">{tt.label}</p>
-								<p class="text-xs text-gray-500 mt-0.5">
-									{tmpl?.is_custom ? 'Custom template' : 'Default template'}
-								</p>
+								<p class="text-xs text-gray-500 mt-0.5">{templateStatus(tmpl)}</p>
 								{#if tmpl}
 									<p class="text-xs text-gray-400 mt-1">Subject: {tmpl.subject}</p>
+									{#if !templateLocale && tmpl.custom_locales.length > 0}
+										<p class="text-xs text-gray-400 mt-0.5">Own versions: {tmpl.custom_locales.map(languageName).join(', ')}</p>
+									{/if}
+								{/if}
+								{#if tt.type === 'welcome' && !(projectCtx.project?.auth_config?.send_welcome_email)}
+									<p class="text-xs text-amber-600 mt-0.5">Not sent: switch on "Send a welcome email" in Settings.</p>
 								{/if}
 							</div>
 							<div class="flex items-center gap-2">
@@ -1783,9 +1870,10 @@
 										{testSendingType === tt.type ? 'Sending...' : 'Send Test'}
 									</button>
 								{/if}
-								{#if tmpl?.is_custom}
+								{#if hasOwnVersion(tmpl)}
 									<button
 										onclick={() => resetTemplate(tt.type)}
+										title={templateLocale ? `Remove the ${languageName(templateLocale)} version` : 'Remove the template for all languages'}
 										class="text-xs text-red-500 hover:text-red-700 cursor-pointer"
 									>
 										Reset

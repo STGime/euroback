@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,29 +16,51 @@ import (
 
 // SubProcessor represents a third-party data processor in the Eurobase stack.
 type SubProcessor struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	LegalEntity       string   `json:"legal_entity"`
-	Country           string   `json:"country"`
-	CountryCode       string   `json:"country_code"`
-	Jurisdiction      string   `json:"jurisdiction"`
-	Service           string   `json:"service"`
-	Purpose           string   `json:"purpose"`
-	DataCategories    []string `json:"data_categories"`
-	DataSubjects      string   `json:"data_subjects"`
-	TransferMechanism string   `json:"transfer_mechanism"`
-	SecurityCerts     []string `json:"security_certs"`
-	DPAUrl            string   `json:"dpa_url,omitempty"`
-	PrivacyUrl        string   `json:"privacy_url,omitempty"`
-	CloudActRisk      bool     `json:"cloud_act_risk"`
+	ID                string    `json:"id"`
+	Name              string    `json:"name"`
+	LegalEntity       string    `json:"legal_entity"`
+	Country           string    `json:"country"`
+	CountryCode       string    `json:"country_code"`
+	Jurisdiction      string    `json:"jurisdiction"`
+	Service           string    `json:"service"`
+	Purpose           string    `json:"purpose"`
+	DataCategories    []string  `json:"data_categories"`
+	DataSubjects      string    `json:"data_subjects"`
+	TransferMechanism string    `json:"transfer_mechanism"`
+	SecurityCerts     []string  `json:"security_certs"`
+	DPAUrl            string    `json:"dpa_url,omitempty"`
+	PrivacyUrl        string    `json:"privacy_url,omitempty"`
+	CloudActRisk      bool      `json:"cloud_act_risk"`
 	AddedAt           time.Time `json:"added_at"`
+	// WhenEnabled / EnabledBy: set by ListAllSubProcessors only. A
+	// provider engaged only for projects that switch on one of
+	// EnabledBy (OptInFeatures), never for every project.
+	WhenEnabled bool     `json:"when_enabled"`
+	EnabledBy   []string `json:"enabled_by,omitempty"`
+}
+
+// OptInFeatures are features a project only uses when its developers
+// switch them on: social sign-in providers and SMS. Sub-processors linked
+// only to these are listed as "when enabled".
+var OptInFeatures = []string{
+	"oauth_google", "oauth_github", "oauth_apple", "oauth_microsoft", "oauth_linkedin", "sms",
+}
+
+// oauthFeatures maps an auth_config oauth_providers key to its feature,
+// in a fixed order.
+var oauthFeatures = []struct{ provider, feature string }{
+	{"google", "oauth_google"},
+	{"github", "oauth_github"},
+	{"apple", "oauth_apple"},
+	{"microsoft", "oauth_microsoft"},
+	{"linkedin", "oauth_linkedin"},
 }
 
 // ComplianceService provides methods for querying the sub-processor registry
 // and generating GDPR compliance reports.
 type ComplianceService struct {
-	pool       *pgxpool.Pool
-	residency  ResidencyConfig
+	pool      *pgxpool.Pool
+	residency ResidencyConfig
 }
 
 // ResidencyConfig describes the actual deployment posture that feeds the
@@ -51,9 +74,9 @@ type ComplianceService struct {
 //
 // All three fields are populated by env vars on the gateway
 // (RESIDENCY_REGION / ENCRYPTION_AT_REST / TLS_MIN). The defaults
-// returned by DefaultResidencyConfig() match production today, so an
-// operator who forgets to set them gets the truth as-is rather than a
-// lie. See docs/compliance/data-residency.md for the chain.
+// returned by DefaultResidencyConfig() claim no more than is always
+// true, so an operator who forgets to set them under-claims rather
+// than over-claims. See docs/compliance/data-residency.md for the chain.
 type ResidencyConfig struct {
 	// StorageLocation is the human-readable jurisdiction, e.g.
 	// "France (Scaleway DC-PAR1 / DC-PAR2)". Drives DPA report's
@@ -61,26 +84,26 @@ type ResidencyConfig struct {
 	StorageLocation string
 
 	// EncryptionAtRest reports whether all customer-data volumes
-	// (Postgres RDB, Object Storage, etcd) are encrypted at rest by
-	// the underlying provider. On Scaleway this is always true, but
-	// the env var lets the runtime *assert* the operator's intent
-	// rather than have the report quietly lie.
+	// (Postgres RDB, Object Storage) are encrypted at rest. On Scaleway
+	// that is a per-instance / per-bucket setting, off by default, so
+	// the operator asserts it only after checking (see
+	// docs/compliance/data-residency.md).
 	EncryptionAtRest bool
 
-	// TLSMin is the floor enforced at the ingress, e.g. "TLS 1.3".
+	// TLSMin is the lowest TLS version the ingress accepts, e.g. "TLS 1.2".
 	// Empty string means "operator did not assert" and the report
 	// surfaces "unknown" rather than claiming a floor it can't prove.
 	TLSMin string
 }
 
-// DefaultResidencyConfig returns the production posture (FR + at-rest
-// + TLS 1.3). Useful as a fallback so a missing env var gives the
-// real shipped configuration, not "unknown" everywhere.
+// DefaultResidencyConfig returns the conservative posture (FR, no
+// at-rest claim, TLS 1.2): a missing env var must never make the report
+// claim more than has been checked.
 func DefaultResidencyConfig() ResidencyConfig {
 	return ResidencyConfig{
 		StorageLocation:  "France (Scaleway DC-PAR1 / DC-PAR2)",
-		EncryptionAtRest: true,
-		TLSMin:           "TLS 1.3",
+		EncryptionAtRest: false,
+		TLSMin:           "TLS 1.2",
 	}
 }
 
@@ -91,17 +114,18 @@ func DefaultResidencyConfig() ResidencyConfig {
 // in-transit claim) without losing the others.
 //
 // Env vars:
-//   RESIDENCY_REGION      → ResidencyConfig.StorageLocation
-//   ENCRYPTION_AT_REST    → ResidencyConfig.EncryptionAtRest
-//                           (any of "1","true","yes","on" → true;
-//                            "0","false","no","off" → false;
-//                            anything else → default true with WARN)
-//   TLS_MIN               → ResidencyConfig.TLSMin
-//                           (only "TLS 1.2" / "TLS 1.3" pass through;
-//                            other non-empty values are normalised to
-//                            "" with a WARN so a typo can't emit a
-//                            truthful-shaped lie like
-//                            `encryption_in_transit: true, tls_min: "garbage"`)
+//
+//	RESIDENCY_REGION      → ResidencyConfig.StorageLocation
+//	ENCRYPTION_AT_REST    → ResidencyConfig.EncryptionAtRest
+//	                        (any of "1","true","yes","on" → true;
+//	                         "0","false","no","off" → false;
+//	                         anything else → default false with WARN)
+//	TLS_MIN               → ResidencyConfig.TLSMin
+//	                        (only "TLS 1.2" / "TLS 1.3" pass through;
+//	                         other non-empty values are normalised to
+//	                         "" with a WARN so a typo can't emit a
+//	                         truthful-shaped lie like
+//	                         `encryption_in_transit: true, tls_min: "garbage"`)
 //
 // Each missing env var is logged at WARN so an auditor can grep the
 // startup log and confirm what value was applied (default vs explicit).
@@ -189,14 +213,16 @@ func NewComplianceService(pool *pgxpool.Pool, residency ResidencyConfig) *Compli
 // ListAllSubProcessors returns all active sub-processors.
 func (s *ComplianceService) ListAllSubProcessors(ctx context.Context) ([]SubProcessor, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, legal_entity, country, country_code, jurisdiction,
-		       service, purpose, data_categories, data_subjects,
-		       transfer_mechanism, COALESCE(security_certs, '{}'),
-		       COALESCE(dpa_url, ''), COALESCE(privacy_url, ''),
-		       cloud_act_risk, added_at
-		FROM sub_processors
-		WHERE active = true
-		ORDER BY name, service
+		SELECT sp.id, sp.name, sp.legal_entity, sp.country, sp.country_code, sp.jurisdiction,
+		       sp.service, sp.purpose, sp.data_categories, sp.data_subjects,
+		       sp.transfer_mechanism, COALESCE(sp.security_certs, '{}'),
+		       COALESCE(sp.dpa_url, ''), COALESCE(sp.privacy_url, ''),
+		       sp.cloud_act_risk, sp.added_at,
+		       COALESCE((SELECT array_agg(DISTINCT sd.eurobase_feature ORDER BY sd.eurobase_feature)
+		                   FROM service_dependencies sd WHERE sd.sub_processor_id = sp.id), '{}')
+		FROM sub_processors sp
+		WHERE sp.active = true
+		ORDER BY sp.name, sp.service
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("querying sub_processors: %w", err)
@@ -206,17 +232,34 @@ func (s *ComplianceService) ListAllSubProcessors(ctx context.Context) ([]SubProc
 	var result []SubProcessor
 	for rows.Next() {
 		var sp SubProcessor
+		var features []string
 		if err := rows.Scan(
 			&sp.ID, &sp.Name, &sp.LegalEntity, &sp.Country, &sp.CountryCode,
 			&sp.Jurisdiction, &sp.Service, &sp.Purpose, &sp.DataCategories,
 			&sp.DataSubjects, &sp.TransferMechanism, &sp.SecurityCerts,
-			&sp.DPAUrl, &sp.PrivacyUrl, &sp.CloudActRisk, &sp.AddedAt,
+			&sp.DPAUrl, &sp.PrivacyUrl, &sp.CloudActRisk, &sp.AddedAt, &features,
 		); err != nil {
 			return nil, fmt.Errorf("scanning sub_processor row: %w", err)
 		}
+		sp.WhenEnabled, sp.EnabledBy = optInOnly(features)
 		result = append(result, sp)
 	}
 	return result, rows.Err()
+}
+
+// optInOnly reports whether every feature a sub-processor serves is an
+// opt-in feature (and returns them). A provider with no feature or with
+// any always-on feature is not "when enabled".
+func optInOnly(features []string) (bool, []string) {
+	if len(features) == 0 {
+		return false, nil
+	}
+	for _, f := range features {
+		if !slices.Contains(OptInFeatures, f) {
+			return false, nil
+		}
+	}
+	return true, features
 }
 
 // projectConfig holds the fields we need to determine which features a project uses.
@@ -288,12 +331,9 @@ func (s *ComplianceService) resolveActiveFeatures(ctx context.Context, pc *proje
 		} `json:"oauth_providers"`
 	}
 	if json.Unmarshal(pc.AuthConfig, &authCfg) == nil {
-		if authCfg.OAuthProviders != nil {
-			if p, ok := authCfg.OAuthProviders["google"]; ok && p.Enabled {
-				features = append(features, "oauth_google")
-			}
-			if p, ok := authCfg.OAuthProviders["github"]; ok && p.Enabled {
-				features = append(features, "oauth_github")
+		for _, o := range oauthFeatures {
+			if p, ok := authCfg.OAuthProviders[o.provider]; ok && p.Enabled {
+				features = append(features, o.feature)
 			}
 		}
 		if authCfg.Providers != nil {

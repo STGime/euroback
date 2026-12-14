@@ -99,6 +99,16 @@ type AuthConfig struct {
 	// English.
 	EmailLocale string `json:"email_locale,omitempty"`
 
+	// SendWelcomeEmail sends the "welcome" template once to each new app
+	// user whose account is ready to use: right after signup when email
+	// confirmation is off, else when they confirm their address (also by
+	// magic link or password reset), and on the first OAuth sign-in. Off
+	// by default. Users already confirmed when it's switched on, users
+	// without an email address (phone) and users the project creates as
+	// confirmed (console, admin API, import) get none; a user who is still
+	// unconfirmed gets it when they confirm.
+	SendWelcomeEmail bool `json:"send_welcome_email,omitempty"`
+
 	// Passkeys is the per-project WebAuthn (passkey) config (#630). nil or
 	// disabled = off. When enabled, RPID is the relying-party id — the
 	// registrable domain of the TENANT'S app (e.g. "app.example.com", or

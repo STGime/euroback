@@ -99,6 +99,9 @@ async function signedFetch(opts: {
   const headers: Record<string, string> = {
     "X-Eurobase-Storage-Timestamp": ts,
     "X-Eurobase-Storage-Signature": signature,
+    // The signed body hash, so the gateway can verify the HMAC before
+    // buffering the body (it recomputes and compares the hash too).
+    "X-Eurobase-Storage-Content-Sha256": bodyHashHex,
     "X-Project-ID": opts.ctx.projectID,
     "X-Schema-Name": opts.ctx.schemaName,
     "X-User-ID": opts.ctx.userID,

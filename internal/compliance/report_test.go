@@ -44,8 +44,8 @@ func TestLoadResidencyConfigFromEnv(t *testing.T) {
 
 	t.Run("operator overrides each knob independently", func(t *testing.T) {
 		os.Setenv("RESIDENCY_REGION", "Germany (Hetzner DC-FSN1)")
-		os.Setenv("ENCRYPTION_AT_REST", "false")
-		os.Setenv("TLS_MIN", "TLS 1.2")
+		os.Setenv("ENCRYPTION_AT_REST", "true")
+		os.Setenv("TLS_MIN", "TLS 1.3")
 		defer os.Unsetenv("RESIDENCY_REGION")
 		defer os.Unsetenv("ENCRYPTION_AT_REST")
 		defer os.Unsetenv("TLS_MIN")
@@ -54,10 +54,10 @@ func TestLoadResidencyConfigFromEnv(t *testing.T) {
 		if got.StorageLocation != "Germany (Hetzner DC-FSN1)" {
 			t.Errorf("StorageLocation = %q", got.StorageLocation)
 		}
-		if got.EncryptionAtRest {
-			t.Error("EncryptionAtRest = true, want false (operator said so)")
+		if !got.EncryptionAtRest {
+			t.Error("EncryptionAtRest = false, want true (operator said so)")
 		}
-		if got.TLSMin != "TLS 1.2" {
+		if got.TLSMin != "TLS 1.3" {
 			t.Errorf("TLSMin = %q", got.TLSMin)
 		}
 	})
@@ -75,8 +75,8 @@ func TestLoadResidencyConfigFromEnv(t *testing.T) {
 		os.Setenv("ENCRYPTION_AT_REST", "yess")
 		defer os.Unsetenv("ENCRYPTION_AT_REST")
 		got := LoadResidencyConfigFromEnv()
-		if got.EncryptionAtRest != true {
-			t.Error("typo should fall back to default true, got false")
+		if got.EncryptionAtRest != false {
+			t.Error("typo should fall back to default false, got true")
 		}
 	})
 
@@ -158,10 +158,10 @@ func TestBuildDataFlowInfo_Truthful(t *testing.T) {
 		wantMin string
 	}{
 		{
-			name:    "production: FR + at-rest + TLS 1.3",
+			name:    "default: FR + TLS 1.2, no at-rest claim",
 			cfg:     DefaultResidencyConfig(),
 			wantInT: true,
-			wantMin: "TLS 1.3",
+			wantMin: "TLS 1.2",
 		},
 		{
 			name:    "dev with no TLS floor → in_transit false",
@@ -180,7 +180,7 @@ func TestBuildDataFlowInfo_Truthful(t *testing.T) {
 			cfg:     DefaultResidencyConfig(),
 			cross:   true,
 			wantInT: true,
-			wantMin: "TLS 1.3",
+			wantMin: "TLS 1.2",
 		},
 	}
 	for _, c := range cases {

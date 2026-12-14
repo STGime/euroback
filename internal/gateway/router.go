@@ -320,10 +320,11 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 	// Team-tier projects. Without this, usage-tracker queries hit the
 	// shared platform DB and log SQLSTATE 42P01 ("relation … does not
 	// exist") on every poll for every Team-tier project. Returning nil
-	// on ErrNoRows lets Free/Pro (no project_databases row) transparently
-	// fall through to the shared pool.
+	// on ErrNoRows lets Free/Pro (no project_databases row) use the shared
+	// pool; any other error (a dedicated database that can't be opened)
+	// is passed on, so the usage lookup skips it instead of reading shared.
 	if poolCache != nil && limitsSvc != nil {
-		limitsSvc.WithPoolResolver(func(ctx context.Context, projectID string) *pgxpool.Pool {
+		limitsSvc.WithPoolResolver(func(ctx context.Context, projectID string) (*pgxpool.Pool, error) {
 			// GetOwner (not Get): the usage queries in
 			// internal/plans/usage.go run bare tenant-schema aggregates
 			// (COUNT / SUM on users, storage_objects) with NO
@@ -341,13 +342,14 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 			// schema table is).
 			p, err := poolCache.GetOwner(ctx, projectID)
 			if err != nil {
-				if !errors.Is(err, pgx.ErrNoRows) {
-					slog.Warn("usage: dedicated pool unavailable, falling back to shared",
-						"project_id", projectID, "error", err)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil, nil // shared-cluster project
 				}
-				return nil
+				// A dedicated database that can't be opened: the usage
+				// lookup skips its numbers, never reads the shared cluster.
+				return nil, err
 			}
-			return p
+			return p, nil
 		})
 	}
 
@@ -1001,6 +1003,10 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 			r.Get("/legal-team-beta", tenant.AdminListLegalTeamBetaUsers(pool))
 			r.Post("/legal-team-beta/{id}", tenant.AdminGrantLegalTeamBeta(pool))
 			r.Delete("/legal-team-beta/{id}", tenant.AdminRevokeLegalTeamBeta(pool))
+			// Pro+ allowlist (PRO_PLUS_CHECKOUT_ENABLED=allowlist).
+			r.Get("/pro-plus-access", tenant.AdminListProPlusAccessUsers(pool))
+			r.Post("/pro-plus-access/{id}", tenant.AdminGrantProPlusAccess(pool))
+			r.Delete("/pro-plus-access/{id}", tenant.AdminRevokeProPlusAccess(pool))
 			// Signup-users dashboard (public-beta launch observability).
 			// One row per platform_users + derived plan / MRR / project count.
 			r.Get("/signup-users", tenant.AdminListSignupUsers(pool))
@@ -1059,7 +1065,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				})
 			}
 			if limitsSvc != nil {
-				r.Get("/plans", plans.HandleGetPlans(limitsSvc, billingSvc.ProPlusCheckoutOpen))
+				r.Get("/plans", plans.HandleGetPlans(limitsSvc, billingSvc.ProPlusListedFor))
 			}
 		})
 

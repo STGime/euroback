@@ -33,8 +33,27 @@ spec:
   rules:
     - host: api.eurobase.app
       http:
+        # Only the gateway's public surface is routed. /internal/* (the
+        # runner-facing storage RPC) is deliberately NOT exposed — the
+        # runner reaches it via the in-cluster Service, not the ingress.
+        # These are the only top-level prefixes the gateway serves
+        # publicly (see internal/gateway/router.go).
         paths:
-          - path: /
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  number: 8080
+          - path: /platform
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  number: 8080
+          - path: /health
             pathType: Prefix
             backend:
               service:
@@ -63,8 +82,24 @@ spec:
                   number: 3100
     - host: "*.eurobase.app"
       http:
+        # SDK subdomains ({slug}.eurobase.app) — same public surface as
+        # api.eurobase.app; /internal/* is not exposed here either.
         paths:
-          - path: /
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  number: 8080
+          - path: /platform
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  number: 8080
+          - path: /health
             pathType: Prefix
             backend:
               service:

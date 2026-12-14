@@ -82,7 +82,7 @@
 
 	let freePlan = $derived(limits.find(p => p.plan === 'free'));
 	let proPlan = $derived(limits.find(p => p.plan === 'pro'));
-	// Team + Legal Team live-fetched from plan_limits so the pricing
+	// Team live-fetched from plan_limits so the pricing
 	// page tracks migration 000085 / 000087 exactly and can never
 	// drift into promising a limit the platform doesn't enforce.
 	// Fallbacks below match the values seeded by those migrations at
@@ -92,7 +92,6 @@
 	// Listed by GET /platform/config/plans only while Pro+ can be bought,
 	// so its card and column appear exactly then.
 	let proPlusPlan = $derived(limits.find(p => p.plan === 'pro_plus'));
-	let legalPlan = $derived(limits.find(p => p.plan === 'legal_team'));
 
 	// Unlimited-sentinel resolver: several fields on plan_limits use
 	// 0 as an "unlimited" marker (webhooks, cron). Preserve that
@@ -139,66 +138,56 @@
 	//   cell erodes trust fast.
 	let rows = $derived([
 		{ category: 'Database & storage' },
-		{ label: 'Database size', free: fmt(freePlan?.db_size_mb, '500 MB'), pro: fmt(proPlan?.db_size_mb, '5 GB'), team: fmt(teamPlan?.db_size_mb, '100 GB'), legal: fmt(legalPlan?.db_size_mb, '100 GB') },
-		{ label: 'File storage', free: fmt(freePlan?.storage_mb, '500 MB'), pro: fmt(proPlan?.storage_mb, '50 GB'), team: fmt(teamPlan?.storage_mb, '500 GB'), legal: fmt(legalPlan?.storage_mb, '500 GB') },
-		{ label: 'Egress bandwidth', free: fmt(freePlan?.bandwidth_mb, '2 GB') + '/mo', pro: fmt(proPlan?.bandwidth_mb, '100 GB') + '/mo', team: fmt(teamPlan?.bandwidth_mb, '1 TB') + '/mo', legal: fmt(legalPlan?.bandwidth_mb, '1 TB') + '/mo' },
-		{ label: 'Upload size', free: (freePlan?.upload_size_mb ?? 10) + ' MB', pro: (proPlan?.upload_size_mb ?? 50) + ' MB', team: (teamPlan?.upload_size_mb ?? 500) + ' MB', legal: (legalPlan?.upload_size_mb ?? 500) + ' MB' },
-		{ label: 'Dedicated Postgres instance', free: false, pro: false, team: true, legal: true },
-		{ label: 'Daily backups + on-demand snapshots (7-day retention)', free: false, pro: false, team: true, legal: true },
+		{ label: 'Database size', free: fmt(freePlan?.db_size_mb, '500 MB'), pro: fmt(proPlan?.db_size_mb, '5 GB'), team: fmt(teamPlan?.db_size_mb, '100 GB') },
+		{ label: 'File storage', free: fmt(freePlan?.storage_mb, '500 MB'), pro: fmt(proPlan?.storage_mb, '50 GB'), team: fmt(teamPlan?.storage_mb, '500 GB') },
+		{ label: 'Egress bandwidth', free: fmt(freePlan?.bandwidth_mb, '2 GB') + '/mo', pro: fmt(proPlan?.bandwidth_mb, '100 GB') + '/mo', team: fmt(teamPlan?.bandwidth_mb, '1 TB') + '/mo' },
+		{ label: 'Upload size', free: (freePlan?.upload_size_mb ?? 10) + ' MB', pro: (proPlan?.upload_size_mb ?? 50) + ' MB', team: (teamPlan?.upload_size_mb ?? 500) + ' MB' },
+		{ label: 'Dedicated Postgres instance', free: false, pro: false, team: true },
+		{ label: 'Daily backups + on-demand snapshots (7-day retention)', free: false, pro: false, team: true },
 
 		{ category: 'Auth & API' },
-		{ label: 'Monthly active users', free: kmau(freePlan?.mau_limit, '5k'), pro: kmau(proPlan?.mau_limit, '100k'), team: kmau(teamPlan?.mau_limit, '1M'), legal: kmau(legalPlan?.mau_limit, '1M') },
-		{ label: 'API rate limit', free: (freePlan?.rate_limit_rps ?? 100) + ' rps', pro: (proPlan?.rate_limit_rps ?? 1000) + ' rps', team: (teamPlan?.rate_limit_rps ?? 5000) + ' rps', legal: (legalPlan?.rate_limit_rps ?? 5000) + ' rps' },
-		{ label: 'Realtime concurrent connections', free: String(freePlan?.ws_connections ?? 50), pro: kmau(proPlan?.ws_connections, '10k'), team: kmau(teamPlan?.ws_connections, '50k'), legal: kmau(legalPlan?.ws_connections, '50k') },
-		{ label: 'Email + password, magic links, social login (Google / GitHub / LinkedIn / Apple)', free: true, pro: true, team: true, legal: true },
-		{ label: 'Phone (SMS OTP) sign-in', free: false, pro: true, team: true, legal: true },
-		{ label: 'Passkey multi-factor authentication for console sign-in (Face ID, Touch ID, Windows Hello, security keys)', free: true, pro: true, team: true, legal: true },
-		{ label: 'SSO (OIDC) for console sign-in — Google Workspace, Microsoft Entra ID, Okta, Authentik, any OIDC IdP', free: false, pro: false, team: true, legal: true },
-		{ label: 'SSO (SAML) for console sign-in', free: false, pro: false, team: 'Coming soon', legal: 'Coming soon' },
-		{ label: 'Organizations — invite teammates, org-level admin / member roles', free: false, pro: false, team: true, legal: true },
-		{ label: 'Email notification on org invite', free: false, pro: false, team: true, legal: true },
-		{ label: 'Enforce SSO for org members (password sessions cannot reach org projects)', free: false, pro: false, team: true, legal: true },
-		{ label: 'Mix Team / Pro / Free projects under one org', free: false, pro: false, team: true, legal: true },
-		{ label: 'Project RBAC (Owner / Admin / Developer / Read-only)', free: false, pro: false, team: 'Coming soon', legal: 'Coming soon' },
+		{ label: 'Monthly active users', free: kmau(freePlan?.mau_limit, '5k'), pro: kmau(proPlan?.mau_limit, '100k'), team: kmau(teamPlan?.mau_limit, '1M') },
+		{ label: 'API rate limit', free: (freePlan?.rate_limit_rps ?? 100) + ' rps', pro: (proPlan?.rate_limit_rps ?? 1000) + ' rps', team: (teamPlan?.rate_limit_rps ?? 5000) + ' rps' },
+		{ label: 'Realtime concurrent connections (up to)', free: String(freePlan?.ws_connections ?? 50), pro: kmau(proPlan?.ws_connections, '10k'), team: kmau(teamPlan?.ws_connections, '50k') },
+		{ label: 'Email + password, magic links, social login (Google / GitHub / LinkedIn / Apple)', free: true, pro: true, team: true },
+		{ label: 'Phone (SMS OTP) sign-in', free: false, pro: true, team: true },
+		{ label: 'Passkey multi-factor authentication for console sign-in (Face ID, Touch ID, Windows Hello, security keys)', free: true, pro: true, team: true },
+		{ label: 'SSO (OIDC) for console sign-in — Google Workspace, Microsoft Entra ID, Okta, Authentik, any OIDC IdP', free: false, pro: false, team: true },
+		{ label: 'SSO (SAML) for console sign-in', free: false, pro: false, team: 'Coming soon' },
+		{ label: 'Organizations — invite teammates, org-level admin / member roles', free: false, pro: false, team: true },
+		{ label: 'Email notification on org invite', free: false, pro: false, team: true },
+		{ label: 'Enforce SSO for org members (password sessions cannot reach org projects)', free: false, pro: false, team: true },
+		{ label: 'Mix Team / Pro / Free projects under one org', free: false, pro: false, team: true },
+		{ label: 'Project RBAC (Owner / Admin / Developer / Read-only)', free: false, pro: false, team: 'Coming soon' },
 
 		{ category: 'Automation & integrations' },
-		{ label: 'Edge functions', free: String(freePlan?.edge_function_limit ?? 50), pro: String(proPlan?.edge_function_limit ?? 500), team: limitOrUnlimited(teamPlan?.edge_function_limit, 'Unlimited'), legal: limitOrUnlimited(legalPlan?.edge_function_limit, 'Unlimited') },
-		{ label: 'Scheduled jobs (cron)', free: '2', pro: 'Unlimited', team: 'Unlimited', legal: 'Unlimited' },
-		{ label: 'Webhooks', free: String(freePlan?.webhook_limit ?? 3), pro: limitOrUnlimited(proPlan?.webhook_limit, 'Unlimited'), team: limitOrUnlimited(teamPlan?.webhook_limit, 'Unlimited'), legal: limitOrUnlimited(legalPlan?.webhook_limit, 'Unlimited') },
-		{ label: 'Custom email templates', free: false, pro: true, team: !!(teamPlan?.custom_templates ?? true), legal: !!(legalPlan?.custom_templates ?? true) },
-		{ label: 'Custom domain (CNAME your own domain)', free: false, pro: 'Coming soon', team: 'Coming soon', legal: 'Coming soon' },
-		{ label: 'Bring-your-own SMTP for auth mail', free: false, pro: true, team: !!(teamPlan?.byo_smtp ?? true), legal: !!(legalPlan?.byo_smtp ?? true) },
-		{ label: 'Slack / webhook quota alerts', free: false, pro: 'Coming soon', team: 'Coming soon', legal: 'Coming soon' },
+		{ label: 'Edge functions', free: String(freePlan?.edge_function_limit ?? 50), pro: String(proPlan?.edge_function_limit ?? 500), team: limitOrUnlimited(teamPlan?.edge_function_limit, 'Unlimited') },
+		{ label: 'Scheduled jobs (cron)', free: '2', pro: 'Unlimited', team: 'Unlimited' },
+		{ label: 'Webhooks', free: String(freePlan?.webhook_limit ?? 3), pro: limitOrUnlimited(proPlan?.webhook_limit, 'Unlimited'), team: limitOrUnlimited(teamPlan?.webhook_limit, 'Unlimited') },
+		{ label: 'Custom email templates', free: false, pro: true, team: !!(teamPlan?.custom_templates ?? true) },
+		{ label: 'Custom domain (CNAME your own domain)', free: false, pro: 'Coming soon', team: 'Coming soon' },
+		{ label: 'Bring-your-own SMTP for auth mail', free: false, pro: true, team: !!(teamPlan?.byo_smtp ?? true) },
+		{ label: 'Slack / webhook quota alerts', free: false, pro: 'Coming soon', team: 'Coming soon' },
 
 		{ category: 'Lifecycle' },
-		{ label: 'Idle-project pause after 30 days', free: 'Auto', pro: 'Never', team: 'Never', legal: 'Never' },
+		{ label: 'Idle-project pause after 30 days', free: 'Auto', pro: 'Never', team: 'Never' },
 
 		{ category: 'Operations' },
-		{ label: 'Log retention', free: (freePlan?.log_retention_days ?? 1) + ' day', pro: (proPlan?.log_retention_days ?? 30) + ' days', team: (teamPlan?.log_retention_days ?? 90) + ' days', legal: (legalPlan?.log_retention_days ?? 90) + ' days' },
-		{ label: 'Projects per account', free: String(freePlan?.project_limit ?? 2), pro: limitOrUnlimited(proPlan?.project_limit, 'Unlimited') + ' (+ 10 Free)', team: limitOrUnlimited(teamPlan?.project_limit, 'Unlimited') + ' (+ 10 Free)', legal: limitOrUnlimited(legalPlan?.project_limit, 'Unlimited') },
-		{ label: 'Priority email support (24 h SLA)', free: false, pro: false, team: 'Coming soon', legal: 'Coming soon' },
-		{ label: 'Uptime SLA (99.9 %)', free: false, pro: false, team: 'Coming soon', legal: 'Coming soon' },
+		{ label: 'Log retention', free: (freePlan?.log_retention_days ?? 1) + ' day', pro: (proPlan?.log_retention_days ?? 30) + ' days', team: (teamPlan?.log_retention_days ?? 90) + ' days' },
+		{ label: 'Projects per account', free: String(freePlan?.project_limit ?? 2), pro: limitOrUnlimited(proPlan?.project_limit, 'Unlimited') + ' (+ 10 Free)', team: limitOrUnlimited(teamPlan?.project_limit, 'Unlimited') + ' (+ 10 Free)' },
+		{ label: 'Priority email support (24 h SLA)', free: false, pro: false, team: 'Coming soon' },
+		{ label: 'Uptime SLA (99.9 %)', free: false, pro: false, team: 'Coming soon' },
 
 		{ category: 'Sovereignty & compliance' },
-		{ label: 'EU-hosted infrastructure (Scaleway, France)', free: true, pro: true, team: true, legal: true },
-		{ label: 'GDPR by design', free: true, pro: true, team: true, legal: true },
-		{ label: 'DPA report (Article 30)', free: true, pro: true, team: true, legal: true },
-		{ label: 'Audit log', free: true, pro: true, team: true, legal: true },
-		{ label: 'DSAR API (Article 15 + 20 export endpoints)', free: 'API', pro: 'API', team: 'API', legal: 'API' },
-		{ label: 'DSAR console — one-click export', free: false, pro: true, team: true, legal: true },
-		{ label: 'SOC 2 Type II attestation', free: false, pro: false, team: 'Coming soon', legal: 'Coming soon' },
+		{ label: 'EU-hosted infrastructure (Scaleway, France)', free: true, pro: true, team: true },
+		{ label: 'GDPR by design', free: true, pro: true, team: true },
+		{ label: 'DPA report (Article 30)', free: true, pro: true, team: true },
+		{ label: 'Audit log', free: true, pro: true, team: true },
+		{ label: 'Audit-log retention', free: '90 days', pro: '90 days', team: '1 year' },
+		{ label: 'DSAR API (Article 15 + 20 export endpoints)', free: 'API', pro: 'API', team: 'API' },
+		{ label: 'DSAR console — one-click export', free: false, pro: true, team: true },
+		{ label: 'SOC 2 Type II attestation', free: false, pro: false, team: 'Coming soon' },
 
-		{ category: 'German legal-tech retention' },
-		// Legal Team ships these today for beta users; GA pricing
-		// TBD. Row cells show "Beta" so a buyer cross-checking the
-		// /legal page (which describes them present-tense) doesn't
-		// see a "Coming soon" that contradicts the pitch. See #417
-		// review 🟡.
-		{ label: 'WORM per-prefix retention (S3 Object Lock)', free: false, pro: false, team: false, legal: 'Beta' },
-		{ label: 'Ad-hoc retention holds (row / object)', free: false, pro: false, team: false, legal: 'Beta' },
-		{ label: 'DSAR erasure respects legal holds', free: false, pro: false, team: false, legal: 'Beta' },
-		{ label: 'Audit-log retention', free: '90 days', pro: '90 days', team: '1 year', legal: '10 years' },
-		{ label: '§50 BRAO / §257 HGB / §147 AO ready', free: false, pro: false, team: false, legal: 'Beta' },
 	]);
 
 	// Pro+ column: Pro's value except where Pro+ differs (its own
@@ -211,7 +200,7 @@
 		'Dedicated Postgres instance': true,
 		'Daily backups + on-demand snapshots (7-day retention)': true,
 		'Monthly active users': kmau(proPlusPlan?.mau_limit, '250k'),
-		'Realtime concurrent connections': kmau(proPlusPlan?.ws_connections, '25k'),
+		'Realtime concurrent connections (up to)': kmau(proPlusPlan?.ws_connections, '25k'),
 		// The rest from the pro_plus row too, so the column follows
 		// plan_limits if the row ever stops matching Pro's.
 		'Upload size': (proPlusPlan?.upload_size_mb ?? 50) + ' MB',
@@ -231,11 +220,11 @@
 </script>
 
 <svelte:head>
-	<title>Pricing — Eurobase · EU-sovereign backend, GDPR-compliant, legal-tech ready</title>
-	<meta name="description" content="Eurobase pricing: Free for personal + development use, €25/mo Pro for commercial, Team for SMBs with dedicated Postgres + SSO (OIDC) + organizations, Legal Team for German legal-tech startups needing §257 HGB / §50 BRAO / §147 AO retention. EU-sovereign Backend-as-a-Service hosted in France, made in Berlin. GDPR by design, DSAR built-in, no US CLOUD Act exposure." />
-	<meta name="keywords" content="EU sovereign BaaS, GDPR compliant backend, DSGVO Backend-as-a-Service, Backend Deutschland, legal-tech backend, Kanzlei-Software Hosting, §257 HGB retention, WORM Object Storage, Rechtsanwalt SaaS DSGVO, EU alternative Firebase, EU alternative Supabase, EU SSO OIDC, Google Workspace SSO, Microsoft Entra ID SSO" />
-	<meta property="og:title" content="Eurobase — EU-sovereign backend for GDPR-conscious startups, including German legal-tech" />
-	<meta property="og:description" content="Free to start, €25/mo Pro, Team with dedicated Postgres + SSO (OIDC) + organizations, WORM retention + §257 HGB / §50 BRAO / §147 AO compliance on Legal Team. Made in Berlin. Hosted in France. Zero DevOps." />
+	<title>Pricing — Eurobase · EU-sovereign backend, GDPR-compliant</title>
+	<meta name="description" content="Eurobase pricing: Free for personal + development use, €25/mo Pro for commercial, Team for SMBs with dedicated Postgres + SSO (OIDC) + organizations. EU-sovereign Backend-as-a-Service hosted in France, made in Berlin. GDPR by design, DSAR built-in, no US CLOUD Act exposure." />
+	<meta name="keywords" content="EU sovereign BaaS, GDPR compliant backend, DSGVO Backend-as-a-Service, Backend Deutschland, EU alternative Firebase, EU alternative Supabase, EU SSO OIDC, Google Workspace SSO, Microsoft Entra ID SSO" />
+	<meta property="og:title" content="Eurobase — EU-sovereign backend for GDPR-conscious startups" />
+	<meta property="og:description" content="Free to start, €25/mo Pro, Team with dedicated Postgres + SSO (OIDC) + organizations. Made in Berlin. Hosted in France. Zero DevOps." />
 	<meta property="og:type" content="website" />
 	<link rel="canonical" href="https://eurobase.app/pricing" />
 </svelte:head>
@@ -260,7 +249,7 @@
 	<!-- Hero -->
 	<section class="mx-auto max-w-6xl px-6 pt-16 pb-6 text-center">
 		<h1 class="text-4xl font-bold tracking-tight text-gray-900 sm:text-5xl">Simple, transparent pricing.</h1>
-		<p class="mt-4 text-lg text-gray-600">The EU-sovereign Backend-as-a-Service, made in Berlin. Free to start; €25/mo when you go to production; Team for SMBs; a dedicated Legal Team tier for German legal-tech startups is on the way.</p>
+		<p class="mt-4 text-lg text-gray-600">The EU-sovereign Backend-as-a-Service, made in Berlin. Free to start; €25/mo when you go to production; Team for SMBs.</p>
 	</section>
 
 	<!-- Why Eurobase — the differentiators, right under the hero -->
@@ -304,11 +293,10 @@
 				<span class="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">New</span>
 				<h2 class="text-base font-semibold text-emerald-900">Recent shipments</h2>
 			</div>
-			<ul class="mt-3 grid grid-cols-1 gap-2 text-sm text-emerald-900 sm:grid-cols-2 lg:grid-cols-4">
+			<ul class="mt-3 grid grid-cols-1 gap-2 text-sm text-emerald-900 sm:grid-cols-2 lg:grid-cols-3">
 				<li class="flex gap-2"><span class="text-emerald-600">✓</span><span><strong>SSO (OIDC) for Team</strong> — Google Workspace, Microsoft Entra ID, Okta, Authentik. Organizations + org-level admin / member roles.</span></li>
 				<li class="flex gap-2"><span class="text-emerald-600">✓</span><span><strong>Dedicated Postgres on {proPlusPlan ? 'Pro+ and Team' : 'Team'}</strong> — direct <code class="rounded bg-white/60 px-1 text-[11px]">DATABASE_URL</code> for Payload, Prisma, Drizzle.</span></li>
 				<li class="flex gap-2"><span class="text-emerald-600">✓</span><span><strong>Payment-first Pro checkout</strong> — pay via Mollie, project auto-provisions on webhook.</span></li>
-				<li class="flex gap-2"><span class="text-emerald-600">✓</span><span><strong>Legal Team preview</strong> — WORM retention + §257 HGB / §50 BRAO / §147 AO holds. <a href="/legal" class="underline hover:no-underline">See the legal-tech page</a>.</span></li>
 			</ul>
 		</div>
 	</section>
@@ -319,16 +307,13 @@
 			<span class="font-semibold text-gray-800">Built for</span>
 			indie developers shipping side projects,
 			startups going to production without hiring a DevOps engineer,
-			agencies handing off EU-hosted backends to their clients,
-			and
-			<a href="/legal" class="text-eurobase-700 hover:text-eurobase-800 underline decoration-eurobase-300 underline-offset-2 font-medium">legal-tech startups in Germany</a>
-			that need §257 HGB / §50 BRAO / §147 AO-grade retention on top of a modern developer stack.
+			and agencies handing off EU-hosted backends to their clients.
 		</p>
 	</section>
 
 	<!-- Tier cards -->
 	<section class="mx-auto max-w-6xl px-6 pb-12">
-		<div class="grid grid-cols-1 gap-6 md:grid-cols-2 {proPlusPlan ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}">
+		<div class="grid grid-cols-1 gap-6 md:grid-cols-2 {proPlusPlan ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}">
 			<!-- Free -->
 			<div class="rounded-2xl border border-gray-200 bg-white p-8 shadow-sm">
 				<h2 class="text-xl font-semibold text-gray-900">Free</h2>
@@ -341,7 +326,7 @@
 				<ul class="mt-6 space-y-2 text-sm text-gray-700">
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{fmt(freePlan?.db_size_mb, '500 MB')} database, {fmt(freePlan?.storage_mb, '500 MB')} file storage</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{kmau(freePlan?.mau_limit, '5k')} monthly active users</span></li>
-					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.ws_connections ?? 50} realtime connections</span></li>
+					<li class="flex gap-2"><span class="text-gray-400">•</span><span>Up to {freePlan?.ws_connections ?? 50} realtime connections</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.edge_function_limit ?? 50} edge functions, {freePlan?.webhook_limit ?? 3} webhooks</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>{freePlan?.project_limit ?? 2} Free projects per account</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>EU-hosted, GDPR-by-design</span></li>
@@ -362,7 +347,7 @@
 				<ul class="mt-6 space-y-2 text-sm text-gray-700">
 					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{fmt(proPlan?.db_size_mb, '5 GB')} database, {fmt(proPlan?.storage_mb, '50 GB')} file storage</span></li>
 					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{kmau(proPlan?.mau_limit, '100k')} MAU, {(proPlan?.rate_limit_rps ?? 1000)} rps</span></li>
-					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{kmau(proPlan?.ws_connections, '10k')} realtime connections</span></li>
+					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>Up to {kmau(proPlan?.ws_connections, '10k')} realtime connections</span></li>
 					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{proPlan?.edge_function_limit ?? 500} edge functions, unlimited cron &amp; webhooks</span></li>
 					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{proPlan?.log_retention_days ?? 30}-day log retention, custom email templates</span></li>
 					<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>BYO SMTP for auth mail</span></li>
@@ -386,7 +371,7 @@
 						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span><strong>Dedicated Postgres</strong> with a direct connection URL, encrypted at rest</span></li>
 						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>Daily backups (7 days) and on-demand snapshots</span></li>
 						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{fmt(proPlusPlan.db_size_mb, '25 GB')} database, {fmt(proPlusPlan.storage_mb, '200 GB')} file storage</span></li>
-						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{kmau(proPlusPlan.mau_limit, '250k')} MAU, {kmau(proPlusPlan.ws_connections, '25k')} realtime connections</span></li>
+						<li class="flex gap-2"><span class="text-eurobase-500">✓</span><span>{kmau(proPlusPlan.mau_limit, '250k')} MAU, up to {kmau(proPlusPlan.ws_connections, '25k')} realtime connections</span></li>
 					</ul>
 				</div>
 			{/if}
@@ -441,33 +426,6 @@
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span><strong>Enforce SSO for members</strong> — org-level switch: password sessions can't reach org projects, members are sent to your IdP</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>Priority email support (24 h SLA)</span></li>
 					<li class="flex gap-2"><span class="text-gray-400">•</span><span>SOC 2 Type II attestation <span class="text-xs italic text-amber-600">coming later</span></span></li>
-				</ul>
-			</div>
-
-			<!--
-				Legal Team card — separate SKU for German legal-tech
-				startups needing WORM-enforced statutory retention on
-				top of the Team stack. Closed-beta pricing TBD;
-				"Contact us" CTA for now. Cross-links to the dedicated
-				/legal marketing page for SEO landing traffic.
-			-->
-			<div class="relative rounded-2xl border border-dashed border-gray-300 bg-white p-8 shadow-sm">
-				<span class="absolute -top-3 right-6 rounded-full bg-amber-500/20 text-amber-700 border border-amber-400/60 px-3 py-1 text-xs font-semibold shadow">Closed beta</span>
-				<h2 class="text-xl font-semibold text-gray-900">Legal Team</h2>
-				<p class="mt-1 text-sm text-gray-500">For German legal-tech startups needing statutory retention.</p>
-				<div class="mt-6 flex items-baseline gap-1">
-					<span class="text-4xl font-bold text-gray-400">Contact us</span>
-				</div>
-				<a href="/legal" class="mt-6 block rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-center text-sm font-semibold text-gray-700 shadow-sm hover:bg-gray-50 transition-colors">
-					Learn more &rarr;
-				</a>
-				<ul class="mt-6 space-y-2 text-sm text-gray-600">
-					<li class="flex gap-2"><span class="text-gray-400">•</span><span>Everything in Team, plus:</span></li>
-					<li class="flex gap-2"><span class="text-gray-400">•</span><span><strong>Per-prefix WORM retention</strong> via S3 Object Lock — audit-defensible, admin-key-proof</span></li>
-					<li class="flex gap-2"><span class="text-gray-400">•</span><span><strong>Ad-hoc retention holds</strong> — pin rows or objects when a customer cites a legal basis mid-lifetime</span></li>
-					<li class="flex gap-2"><span class="text-gray-400">•</span><span><strong>Honest DSAR erasure</strong> — held items refused with basis + purgeable-after date, not silent no-op</span></li>
-					<li class="flex gap-2"><span class="text-gray-400">•</span><span><strong>10-year audit-log retention</strong> matching the statutory data window</span></li>
-					<li class="flex gap-2"><span class="text-gray-400">•</span><span>Ready for §50 BRAO, §257 HGB, §147 AO</span></li>
 				</ul>
 			</div>
 		</div>
@@ -527,14 +485,13 @@
 							<th class="px-6 py-3 text-center font-medium text-gray-700 w-24">Pro+</th>
 						{/if}
 						<th class="px-6 py-3 text-center font-medium text-gray-700 w-24">Team <span class="ml-1 text-[10px] uppercase tracking-wide text-emerald-700">Beta</span></th>
-						<th class="px-6 py-3 text-center font-medium text-gray-700 w-32">Legal Team <span class="ml-1 text-[10px] uppercase tracking-wide text-emerald-700">Beta</span></th>
 					</tr>
 				</thead>
 				<tbody class="divide-y divide-gray-200">
 					{#each tableRows as r}
 						{#if r.category}
 							<tr class="bg-gray-50">
-								<td colspan={proPlusPlan ? 6 : 5} class="px-6 py-2 text-xs font-semibold uppercase tracking-wide text-gray-500">{r.category}</td>
+								<td colspan={proPlusPlan ? 5 : 4} class="px-6 py-2 text-xs font-semibold uppercase tracking-wide text-gray-500">{r.category}</td>
 							</tr>
 						{:else}
 							<tr>
@@ -575,17 +532,6 @@
 										<span class="text-xs italic text-amber-600">{r.team}</span>
 									{:else}
 										{r.team}
-									{/if}
-								</td>
-								<td class="px-6 py-3 text-center text-gray-500">
-									{#if typeof r.legal === 'boolean'}
-										{#if r.legal}<span class="text-emerald-500">✓</span>{:else}<span class="text-gray-300">—</span>{/if}
-									{:else if r.legal === 'Coming soon'}
-										<span class="text-xs italic text-amber-600">{r.legal}</span>
-									{:else if r.legal === 'Beta'}
-										<span class="text-xs italic text-emerald-700">{r.legal}</span>
-									{:else}
-										{r.legal}
 									{/if}
 								</td>
 							</tr>

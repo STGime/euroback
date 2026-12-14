@@ -41,6 +41,7 @@ type SignupUserEntry struct {
 	ProjectCount        int        `json:"project_count"`
 	TeamBetaAccess      bool       `json:"team_beta_access"`
 	LegalTeamBetaAccess bool       `json:"legal_team_beta_access"`
+	ProPlusAccess       bool       `json:"pro_plus_access"`
 	// Mailable: product updates reach this address — verified, not
 	// opted out, not bounced, not a reserved domain (the send rules).
 	Mailable bool `json:"mailable"`
@@ -70,6 +71,7 @@ func AdminListSignupUsers(pool *pgxpool.Pool) http.HandlerFunc {
 			    u.last_sign_in_at,
 			    COALESCE(u.team_beta_access, false),
 			    COALESCE(u.legal_team_beta_access, false),
+			    COALESCE(u.pro_plus_access, false),
 			    COUNT(DISTINCT p.id) AS project_count,
 			    -- Plan = 'pro' only if the user has a paid subscription
 			    -- (status='active'). An in-flight checkout keeps them
@@ -113,7 +115,7 @@ func AdminListSignupUsers(pool *pgxpool.Pool) http.HandlerFunc {
 			var pending *bool
 			if err := rows.Scan(
 				&e.UserID, &e.Email, &e.DisplayName, &e.SignupDate, &e.LastActiveAt,
-				&e.TeamBetaAccess, &e.LegalTeamBetaAccess,
+				&e.TeamBetaAccess, &e.LegalTeamBetaAccess, &e.ProPlusAccess,
 				&e.ProjectCount, &e.Plan, &pending, &e.MRRCents, &e.Mailable,
 			); err != nil {
 				slog.Error("AdminListSignupUsers: scan failed", "error", err)

@@ -572,6 +572,17 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 		return fmt.Errorf("check existing subscription for payment %s: %w", payment.ID, err)
 	}
 
+	// A payment we (or ops) already refunded is never activated: a
+	// refund branch below drops the pending row, but one whose row
+	// delete failed, or a refund made in the Mollie dashboard, would
+	// otherwise get its project when the pending sweep resumes it.
+	if refundStarted(payment) {
+		slog.Warn("billing.webhook.new_project_payment_refunded_not_activating",
+			"pending_project_id", pendingID, "mollie_payment_id", payment.ID)
+		s.dropPendingProject(ctx, pendingID)
+		return nil
+	}
+
 	// Load the pending intent. If missing, the payment arrived
 	// after the sweeper expired the row — refund and log.
 	var (
@@ -612,7 +623,7 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 			"pending_project_id", pendingID,
 			"mollie_payment_id", payment.ID,
 		)
-		s.refundOrphanedPayment(ctx, payment, "project_creator_unavailable")
+		s.refundNewProjectPayment(ctx, payment, pendingID, "project_creator_unavailable")
 		return fmt.Errorf("no project creator configured — payment %s refunded", payment.ID)
 	}
 
@@ -620,7 +631,7 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 	// glitch doesn't leave us with an orphan project.
 	priceCents, err := s.resolvePriceCents(ctx, planCode)
 	if err != nil {
-		s.refundOrphanedPayment(ctx, payment, "price_resolve_failed")
+		s.refundNewProjectPayment(ctx, payment, pendingID, "price_resolve_failed")
 		return fmt.Errorf("resolve price for %s: %w", planCode, err)
 	}
 	// The recurring amount and the invoice use this price, so it must be
@@ -634,7 +645,7 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 			"paid", payment.Amount.Value,
 			"current_price", want.Value,
 		)
-		s.refundOrphanedPayment(ctx, payment, "price_changed_since_checkout")
+		s.refundNewProjectPayment(ctx, payment, pendingID, "price_changed_since_checkout")
 		return fmt.Errorf("plan %s price changed since checkout — payment %s refunded", planCode, payment.ID)
 	}
 
@@ -682,7 +693,7 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 				"mollie_payment_id", payment.ID,
 				"error", err,
 			)
-			s.refundOrphanedPayment(ctx, payment, "provisioning_failed")
+			s.refundNewProjectPayment(ctx, payment, pendingID, "provisioning_failed")
 			return fmt.Errorf("create project: %w", err)
 		}
 	case err == nil:
@@ -713,7 +724,7 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 				"existing_owner", existingOwner,
 				"pending_owner", ownerID,
 			)
-			s.refundOrphanedPayment(ctx, payment, "slug_conflict")
+			s.refundNewProjectPayment(ctx, payment, pendingID, "slug_conflict")
 			return fmt.Errorf("slug %q owned by different user", slug)
 		}
 		// A project left by a crashed earlier attempt was created on the
@@ -730,7 +741,7 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 				"project_plan", existingPlan,
 				"plan_code", planCode,
 			)
-			s.refundOrphanedPayment(ctx, payment, "adopt_target_other_plan")
+			s.refundNewProjectPayment(ctx, payment, pendingID, "adopt_target_other_plan")
 			return fmt.Errorf("adopt candidate %s is on plan %s, payment is for %s", projectID, existingPlan, planCode)
 		}
 		var existingSubCount int
@@ -748,7 +759,7 @@ func (s *Service) activateNewProjectFromFirstPayment(ctx context.Context, paymen
 				"project_id", projectID,
 				"existing_sub_count", existingSubCount,
 			)
-			s.refundOrphanedPayment(ctx, payment, "adopt_target_not_incomplete")
+			s.refundNewProjectPayment(ctx, payment, pendingID, "adopt_target_not_incomplete")
 			return fmt.Errorf("adopt candidate %s already has %d subscription row(s) — not a crashed-attempt shape", projectID, existingSubCount)
 		}
 		slog.Info("billing.webhook.adopted_existing_project_from_prior_attempt",
@@ -892,6 +903,18 @@ func (s *Service) abandonActivation(ctx context.Context, payment *mollie.Payment
 	}
 }
 
+// refundStarted reports whether any refund was made on the payment,
+// including one Mollie hasn't paid out yet.
+func refundStarted(p *mollie.Payment) bool {
+	if alreadyRefunded(p) {
+		return true
+	}
+	if p.AmountRefunded != nil && p.AmountRefunded.Cents() > 0 {
+		return true
+	}
+	return p.AmountRemaining != nil && p.AmountRemaining.Cents() < p.Amount.Cents()
+}
+
 // alreadyRefunded reports whether Mollie says the payment has been
 // refunded in full.
 func alreadyRefunded(p *mollie.Payment) bool {
@@ -924,6 +947,41 @@ func (s *Service) refundOrphanedPayment(ctx context.Context, payment *mollie.Pay
 		"reason", reason,
 	)
 	return nil
+}
+
+// refundNewProjectPayment refunds the first payment of a new-project
+// checkout that can't be fulfilled and, once Mollie accepted the refund,
+// drops the pending row so the pending sweep doesn't resume it. A failed
+// refund keeps the row: the sweep's next resume tries again.
+//
+// A project an earlier attempt created on the plan paid for (no
+// subscription yet) stays after the refund; ops are told so they can
+// decide about it and its database.
+func (s *Service) refundNewProjectPayment(ctx context.Context, payment *mollie.Payment, pendingID, reason string) {
+	if err := s.refundOrphanedPayment(ctx, payment, reason); err != nil {
+		return
+	}
+	var leftProject string
+	if err := s.pool.QueryRow(ctx,
+		`SELECT p.id::text
+		   FROM public.pending_projects pp
+		   JOIN public.projects p ON p.slug = pp.slug AND p.owner_id = pp.owner_id AND p.plan = pp.plan
+		  WHERE pp.id = $1
+		    AND NOT EXISTS (SELECT 1 FROM public.subscriptions s WHERE s.project_id = p.id)`,
+		pendingID,
+	).Scan(&leftProject); err == nil {
+		s.alertOps("Refunded checkout left a project",
+			fmt.Sprintf("Payment `%s` was refunded (%s), but project `%s` from an earlier attempt of that checkout exists without a subscription. Decide whether to delete it (and its database).",
+				payment.ID, reason, leftProject))
+	}
+	s.dropPendingProject(ctx, pendingID)
+}
+
+// dropPendingProject deletes a pending_projects row; best-effort.
+func (s *Service) dropPendingProject(ctx context.Context, pendingID string) {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM public.pending_projects WHERE id = $1`, pendingID); err != nil {
+		slog.Warn("billing.webhook.pending_project_delete_failed", "pending_project_id", pendingID, "error", err)
+	}
 }
 
 // nullIfEmpty returns a nullable pointer suitable for pgx to marshal

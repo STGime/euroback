@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/eurobase/euroback/internal/auth"
@@ -66,6 +67,10 @@ var (
 	// ErrProPlusCheckoutDisabled: buying Pro+ is switched off
 	// (Config.ProPlusCheckoutEnabled). Handler returns 503.
 	ErrProPlusCheckoutDisabled = errors.New("billing: pro+ checkout is not available yet")
+	// ErrProPlusAccessRequired: Pro+ is open to allowlisted accounts only
+	// (Config.ProPlusAllowlistOnly) and this account isn't on the list.
+	// Handler returns 403.
+	ErrProPlusAccessRequired = errors.New("billing: pro+ requires pro+ access")
 
 	// ErrPlanNotForProject is returned when a checkout would move a
 	// project between the shared cluster and a dedicated database: a
@@ -230,9 +235,14 @@ type Config struct {
 	TeamCheckoutEnabled bool
 
 	// ProPlusCheckoutEnabled opens the new-project checkout for Pro+
-	// (PRO_PLUS_CHECKOUT_ENABLED=true). Off by default; open to every
-	// account once on (no beta).
+	// (PRO_PLUS_CHECKOUT_ENABLED=true or =allowlist). Off by default.
 	ProPlusCheckoutEnabled bool
+	// ProPlusAllowlistOnly (PRO_PLUS_CHECKOUT_ENABLED=allowlist) limits
+	// buying a new Pro+ project to accounts with
+	// platform_users.pro_plus_access. Paying for an existing Pro+
+	// project (renewal, subscribing again) is open to its owner either
+	// way.
+	ProPlusAllowlistOnly bool
 }
 
 // NewService constructs the billing service. `enabled=false` makes
@@ -336,10 +346,48 @@ func (s *Service) Enabled() bool { return s.enabled }
 // the banner (fail-safe: never claim test mode when we don't know).
 func (s *Service) Mode() string { return s.config.Mode }
 
-// ProPlusCheckoutOpen reports whether Pro+ can be bought: billing on and
-// PRO_PLUS_CHECKOUT_ENABLED set. Nil-safe.
-func (s *Service) ProPlusCheckoutOpen() bool {
-	return s != nil && s.enabled && s.config.ProPlusCheckoutEnabled
+// ProPlusCheckoutOpenFor reports whether this account can buy a Pro+
+// project: billing on, PRO_PLUS_CHECKOUT_ENABLED set, and, in allowlist
+// mode, the account has pro_plus_access. A failed lookup answers false
+// (the plan is hidden, never offered by mistake). Nil-safe.
+func (s *Service) ProPlusCheckoutOpenFor(ctx context.Context, userID string) bool {
+	if s == nil || !s.enabled || !s.config.ProPlusCheckoutEnabled {
+		return false
+	}
+	if !s.config.ProPlusAllowlistOnly {
+		return true
+	}
+	ok, err := s.hasProPlusAccess(ctx, userID)
+	if err != nil {
+		slog.Error("billing: pro+ access lookup failed", "user_id", userID, "error", err)
+		return false
+	}
+	return ok
+}
+
+// ProPlusListedFor is ProPlusCheckoutOpenFor for the signed-in caller of
+// r (false without one). Used by GET /platform/config/plans.
+func (s *Service) ProPlusListedFor(r *http.Request) bool {
+	claims, ok := auth.ClaimsFromContext(r.Context())
+	if !ok || claims == nil {
+		return false
+	}
+	return s.ProPlusCheckoutOpenFor(r.Context(), claims.Subject)
+}
+
+func (s *Service) hasProPlusAccess(ctx context.Context, userID string) (bool, error) {
+	if userID == "" {
+		return false, nil
+	}
+	var granted bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(pro_plus_access, false) FROM public.platform_users WHERE id = $1::uuid`,
+		userID,
+	).Scan(&granted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return granted, err
 }
 
 // checkoutClosedFor is the error for paying for plan while its checkout
@@ -681,9 +729,19 @@ func (s *Service) NewProjectCheckout(ctx context.Context, userID string, req New
 	if req.Plan != "pro" && req.Plan != "pro_plus" && req.Plan != "team" {
 		return nil, fmt.Errorf("%w: NewProjectCheckout only accepts 'pro', 'pro_plus' or 'team' (got %q)", ErrInvalidPlan, req.Plan)
 	}
-	// Pro+ is open to every account once its checkout is on; no beta.
 	if err := s.checkoutClosedFor(req.Plan); err != nil {
 		return nil, err
+	}
+	// In allowlist mode, buying a new Pro+ project needs pro_plus_access.
+	// Checked here, before any payment.
+	if req.Plan == "pro_plus" && s.config.ProPlusAllowlistOnly {
+		ok, err := s.hasProPlusAccess(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("billing: check pro+ access: %w", err)
+		}
+		if !ok {
+			return nil, ErrProPlusAccessRequired
+		}
 	}
 	// Team checkout is open to accounts with Team beta access only,
 	// until the Team node change and encryption at create are live

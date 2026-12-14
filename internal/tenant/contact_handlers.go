@@ -37,6 +37,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/eurobase/euroback/internal/mailaddr"
 	"github.com/eurobase/euroback/internal/ratelimit"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -86,6 +87,26 @@ func contactSource(s string) string {
 		return "console"
 	}
 	return "marketing_site"
+}
+
+// contactMailDomainCheck, when set (SIGNUP_MX_CHECK), refuses a contact
+// request whose address can't receive mail. Nil = no DNS check (tests, dev).
+var contactMailDomainCheck func(ctx context.Context, email string) error
+
+// SetContactMailDomainCheck installs the mail-domain check for the contact
+// form. Called once at gateway startup.
+func SetContactMailDomainCheck(fn func(ctx context.Context, email string) error) {
+	contactMailDomainCheck = fn
+}
+
+// contactAddressUnusable reports whether a reply could never reach the
+// address: a reserved test domain, or (with the DNS check on) a domain
+// that can't receive mail.
+func contactAddressUnusable(ctx context.Context, email string) bool {
+	if mailaddr.IsReserved(email) {
+		return true
+	}
+	return contactMailDomainCheck != nil && contactMailDomainCheck(ctx, email) != nil
 }
 
 // HandlePublicContactRequest is the marketing-widget entry point.
@@ -146,6 +167,13 @@ func HandlePublicContactRequest(pool *pgxpool.Pool, limiter *ratelimit.RateLimit
 			// shouldn't take signups + contact form down. Log warn so
 			// ops sees the unrate-limited window in the aggregator.
 			slog.Warn("contact form: rate limiter unavailable, request allowed unrated", "path", r.URL.Path)
+		}
+
+		// After the rate limits, so the DNS lookups can't be used to
+		// make the gateway resolve arbitrary names in bulk.
+		if contactAddressUnusable(r.Context(), req.Email) {
+			writeJSONError(w, http.StatusBadRequest, "this address can't receive email, so we couldn't reply — check the address")
+			return
 		}
 
 		var name *string

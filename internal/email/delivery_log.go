@@ -26,6 +26,9 @@ const (
 	// FlowPasswordChanged: the notice after a password change or reset
 	// (#822) — informational, no link.
 	FlowPasswordChanged = "password_changed"
+	// FlowWelcome: the welcome email, once per app user, when the
+	// project has switched it on (auth_config.send_welcome_email).
+	FlowWelcome = "welcome"
 )
 
 // Outcomes.

@@ -364,7 +364,7 @@ scw rdb backup get <BACKUP_ID> region=fr-par -o json \
 
 **Expected:**
 - `region: fr-par`.
-- `encryption_at_rest: true` (Scaleway RDB default, verify).
+- `encryption_at_rest`: whatever `scw rdb instance get <id>` reports as `encryption.enabled` (a per-instance setting, off by default).
 - If `download_url` is present, its hostname resolves to a Scaleway
   Object Storage bucket in fr-par (not a shared / global CDN).
 

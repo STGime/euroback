@@ -120,3 +120,10 @@ func (s *PlatformAuthService) refuseUndeliverableDomain(ctx context.Context, ema
 	}
 	return nil
 }
+
+// RefuseUndeliverableDomain is the same check for other public forms (the
+// contact form): ErrNoMailDomain when the check is on and the address's
+// domain definitely can't receive mail, else nil.
+func (s *PlatformAuthService) RefuseUndeliverableDomain(ctx context.Context, email string) error {
+	return s.refuseUndeliverableDomain(ctx, email)
+}

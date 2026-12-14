@@ -463,12 +463,11 @@ func TestScaleway_ClassifyStatus(t *testing.T) {
 	}
 }
 
-// TestScaleway_RestoreNameCappedAt63 — bug_011 fix: even for a
-// worst-case source name (58 chars, the Provision-time max), the
-// composed restored name must fit under Scaleway's 63-char slug
-// limit. Uses the actual Restore code path (with a mock backing
-// the two API calls Restore makes).
-func TestScaleway_RestoreNameCappedAt63(t *testing.T) {
+// TestScaleway_CreateRestoreTarget: the target copies the source's
+// node type, engine, volume type and size, asks for encryption at rest,
+// uses the given owner password, and keeps the name within Scaleway's
+// 63-char limit for a worst-case source name.
+func TestScaleway_CreateRestoreTarget(t *testing.T) {
 	var seenBody map[string]any
 	longSrcName := strings.Repeat("a", 40) + "-" + strings.Repeat("b", 17) // 58 chars, worst-case Provision output
 	getCalls := 0
@@ -476,12 +475,15 @@ func TestScaleway_RestoreNameCappedAt63(t *testing.T) {
 		switch r.Method {
 		case http.MethodGet:
 			getCalls++
-			// source instance lookup
 			_, _ = w.Write([]byte(`{
 				"id":"rdb-src","name":"` + longSrcName + `","status":"ready",
-				"node_type":"db-gp-s","endpoints":[]
+				"node_type":"db-dev-s","engine":"PostgreSQL-16","endpoints":[],
+				"volume":{"type":"sbs_5k","size":35000000000}
 			}`))
 		case http.MethodPost:
+			if !strings.HasSuffix(r.URL.Path, "/instances") {
+				t.Fatalf("unexpected POST %s", r.URL.Path)
+			}
 			b, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(b, &seenBody)
 			w.WriteHeader(http.StatusCreated)
@@ -490,37 +492,90 @@ func TestScaleway_RestoreNameCappedAt63(t *testing.T) {
 			t.Fatalf("unexpected method %s", r.Method)
 		}
 	})
-	_, err := p.Restore(context.Background(), "rdb-src", RestoreSource{SnapshotID: "bkp-1"})
+	inst, err := p.CreateRestoreTarget(context.Background(), "rdb-src", RestoreTargetOpts{ProjectID: "p1", OwnerPassword: "Old-Pass-1"})
 	if err != nil {
-		t.Fatalf("Restore: %v", err)
+		t.Fatalf("CreateRestoreTarget: %v", err)
+	}
+	if inst.ProviderID != "rdb-new" || inst.Username != "eurobase_owner" || inst.Password != "" {
+		t.Errorf("returned instance = %+v", inst)
 	}
 	if getCalls != 1 {
 		t.Errorf("expected 1 GET (source lookup), got %d", getCalls)
 	}
-	name, _ := seenBody["instance_name"].(string)
-	if name == "" {
-		t.Fatal("instance_name missing from restore request body")
+	for k, want := range map[string]any{
+		"node_type": "db-dev-s", "engine": "PostgreSQL-16", "volume_type": "sbs_5k",
+		"volume_size": float64(35000000000), "user_name": "eurobase_owner", "password": "Old-Pass-1",
+	} {
+		if seenBody[k] != want {
+			t.Errorf("%s = %v, want %v", k, seenBody[k], want)
+		}
 	}
-	if len(name) > scalewayMaxInstanceName {
-		t.Errorf("restored name over Scaleway's %d-char limit: len=%d, name=%q",
-			scalewayMaxInstanceName, len(name), name)
+	if enc, _ := seenBody["encryption"].(map[string]any); enc["enabled"] != true {
+		t.Errorf("encryption = %v, want enabled", seenBody["encryption"])
 	}
-	if strings.HasSuffix(name, "-") {
-		t.Errorf("restored name ends in trailing hyphen (invalid slug): %q", name)
+	name, _ := seenBody["name"].(string)
+	if name == "" || len(name) > scalewayMaxInstanceName || strings.HasSuffix(name, "-") {
+		t.Errorf("bad target name %q (len %d)", name, len(name))
 	}
 }
 
-func TestScaleway_RestoreSourceValidation(t *testing.T) {
+func TestScaleway_CreateRestoreTargetValidation(t *testing.T) {
 	p := newFakeScaleway(t, func(w http.ResponseWriter, r *http.Request) {
-		t.Fatal("must not call Scaleway on invalid source")
+		t.Fatal("must not call Scaleway on invalid input")
 	})
 	ctx := context.Background()
-	// Empty SnapshotID → invalid. (PITRTarget path was removed with
-	// migration 000111 alongside Scaleway's CLI drop of PITR — see
-	// euroback#520.)
-	_, err := p.Restore(ctx, "rdb-1", RestoreSource{})
-	if !errors.Is(err, ErrInvalidRestoreSource) {
-		t.Errorf("empty snapshot id: want ErrInvalidRestoreSource, got %v", err)
+	if _, err := p.CreateRestoreTarget(ctx, "", RestoreTargetOpts{OwnerPassword: "x"}); !errors.Is(err, ErrInvalidRestoreSource) {
+		t.Errorf("empty source: want ErrInvalidRestoreSource, got %v", err)
+	}
+	if _, err := p.CreateRestoreTarget(ctx, "rdb-1", RestoreTargetOpts{}); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("empty password: want ErrInvalidRequest, got %v", err)
+	}
+	if err := p.RestoreSnapshot(ctx, "", "rdb-1"); !errors.Is(err, ErrInvalidRestoreSource) {
+		t.Errorf("empty snapshot: want ErrInvalidRestoreSource, got %v", err)
+	}
+	if err := p.RestoreSnapshot(ctx, "bkp-1", ""); !errors.Is(err, ErrInvalidRestoreSource) {
+		t.Errorf("empty target: want ErrInvalidRestoreSource, got %v", err)
+	}
+}
+
+// TestScaleway_RestoreSnapshot: the restore names the target instance
+// (the API refuses a restore without one) and the project database.
+func TestScaleway_RestoreSnapshot(t *testing.T) {
+	var seenPath string
+	var seenBody map[string]any
+	p := newFakeScaleway(t, func(w http.ResponseWriter, r *http.Request) {
+		seenPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &seenBody)
+		_, _ = w.Write([]byte(`{"id":"bkp-1","status":"restoring"}`))
+	})
+	if err := p.RestoreSnapshot(context.Background(), "bkp-1", "rdb-new"); err != nil {
+		t.Fatalf("RestoreSnapshot: %v", err)
+	}
+	if !strings.HasSuffix(seenPath, "/backups/bkp-1/restore") {
+		t.Errorf("path = %s", seenPath)
+	}
+	if seenBody["instance_id"] != "rdb-new" || seenBody["database_name"] != "rdb" {
+		t.Errorf("body = %v", seenBody)
+	}
+}
+
+func TestScaleway_SnapshotRestoring(t *testing.T) {
+	status := "restoring"
+	p := newFakeScaleway(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"bkp-1","status":"` + status + `"}`))
+	})
+	ctx := context.Background()
+	if got, err := p.SnapshotRestoring(ctx, "bkp-1"); err != nil || !got {
+		t.Errorf("restoring: got %v, %v", got, err)
+	}
+	status = "ready"
+	if got, err := p.SnapshotRestoring(ctx, "bkp-1"); err != nil || got {
+		t.Errorf("ready: got %v, %v", got, err)
+	}
+	status = "error"
+	if _, err := p.SnapshotRestoring(ctx, "bkp-1"); err == nil {
+		t.Error("error state: want an error")
 	}
 }
 

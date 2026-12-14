@@ -94,6 +94,8 @@ const (
 	// §43e docs, retention holds, GoBD export, 10y audit retention).
 	ActionLegalTeamBetaGranted = "legal_team_beta.granted"
 	ActionLegalTeamBetaRevoked = "legal_team_beta.revoked"
+	ActionProPlusAccessGranted = "pro_plus_access.granted"
+	ActionProPlusAccessRevoked = "pro_plus_access.revoked"
 
 	// Retention-hold lifecycle (M2b, hard blocker #3).
 	// Written every time a Legal-Team tenant places, revokes, or

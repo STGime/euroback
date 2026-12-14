@@ -101,7 +101,6 @@ We do not charge for these requests unless they are manifestly unfounded or exce
 
 - Passwords are stored as bcrypt hashes with a cost factor of 12.
 - All traffic to the platform is over TLS 1.2+.
-- Data at rest in the database is encrypted by Scaleway managed PostgreSQL.
 - Tenant data is isolated by PostgreSQL Row-Level Security and per-project schemas.
 - The runtime database role (`eurobase_gateway`) has no DDL rights; migrations run as a separate restricted role (`eurobase_migrator`).
 - We follow Scaleway security advisories closely and have a documented vulnerability response process; recent example: kernel CVE-2026-31431 was mitigated cluster-wide within hours of disclosure.

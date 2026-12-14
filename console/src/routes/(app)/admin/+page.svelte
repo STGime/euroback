@@ -299,6 +299,27 @@
 		}
 	}
 
+	async function toggleSignupProPlus(u: SignupUserEntry) {
+		if (signupToggleBusy) return;
+		signupToggleBusy = u.user_id;
+		error = null;
+		const prev = u.pro_plus_access;
+		try {
+			u.pro_plus_access = !prev;
+			if (prev) {
+				await api.adminRevokeProPlusAccess(u.user_id);
+			} else {
+				await api.adminGrantProPlusAccess(u.user_id);
+			}
+		} catch (e: any) {
+			u.pro_plus_access = prev;
+			error = e?.message ?? 'Toggle failed';
+			await refresh();
+		} finally {
+			signupToggleBusy = null;
+		}
+	}
+
 	async function toggleSignupLegalTeamBeta(u: SignupUserEntry) {
 		if (signupToggleBusy) return;
 		signupToggleBusy = u.user_id;
@@ -986,14 +1007,15 @@
 						<th class="px-4 py-2 text-right">Projects</th>
 						<th class="px-4 py-2 text-center">Team beta</th>
 						<th class="px-4 py-2 text-center">Legal Team beta</th>
+						<th class="px-4 py-2 text-center" title="May buy Pro+ while Pro+ is open to selected accounts only">Pro+</th>
 						<th class="px-4 py-2 text-center w-16">Actions</th>
 					</tr>
 				</thead>
 				<tbody class="divide-y divide-gray-100">
 					{#if loading}
-						<tr><td colspan="11" class="px-4 py-6 text-center text-gray-400">Loading…</td></tr>
+						<tr><td colspan="12" class="px-4 py-6 text-center text-gray-400">Loading…</td></tr>
 					{:else if signupFiltered.length === 0}
-						<tr><td colspan="11" class="px-4 py-6 text-center text-gray-400">
+						<tr><td colspan="12" class="px-4 py-6 text-center text-gray-400">
 							{signupSearch.trim() === '' ? 'No signups yet.' : 'No matches.'}
 						</td></tr>
 					{:else}
@@ -1058,6 +1080,18 @@
 											: 'bg-gray-100 text-gray-600 hover:bg-gray-200'}"
 									>
 										{u.legal_team_beta_access ? '✓ Granted' : 'Grant'}
+									</button>
+								</td>
+								<td class="px-4 py-2 text-center">
+									<button
+										type="button"
+										onclick={() => toggleSignupProPlus(u)}
+										disabled={signupToggleBusy === u.user_id}
+										class="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium transition-colors disabled:opacity-50 {u.pro_plus_access
+											? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
+											: 'bg-gray-100 text-gray-600 hover:bg-gray-200'}"
+									>
+										{u.pro_plus_access ? '✓ Granted' : 'Grant'}
 									</button>
 								</td>
 								<td class="px-4 py-2 text-center">

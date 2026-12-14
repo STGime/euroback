@@ -275,6 +275,11 @@ func HandleInvoke(pool *pgxpool.Pool, svc *Service, runnerURL string, signer *Si
 	}
 }
 
+// DecodeFunctionLogsHeader is decodeFunctionLogsHeader for callers
+// outside the gateway's invoke path (the worker's cron and trigger
+// invocations), so every invocation log stores the same shape.
+func DecodeFunctionLogsHeader(raw string) []byte { return decodeFunctionLogsHeader(raw) }
+
 // decodeFunctionLogsHeader parses the X-Function-Logs response header
 // from the runner into the structured shape we persist in
 // edge_function_logs.log_lines. Returns nil (not an empty slice) on

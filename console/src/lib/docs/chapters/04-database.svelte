@@ -192,7 +192,7 @@ await eb.db
 					Extensions with network or file access, and server diagnostics, aren&rsquo;t offered on the shared database. Free projects can&rsquo;t add extensions.
 				</p>
 				<p class="mt-2 text-sm text-gray-700 leading-relaxed">
-					<strong>Team and Legal Team</strong> projects have their own database: install the extensions you need yourself over your direct connection (see <a href="/docs/connect-db" class="text-eurobase-600 hover:text-eurobase-700">chapter 25</a>). The SQL editor works too, except for extensions whose name starts with <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">pg_</code> (such as <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">pg_trgm</code>), which it refuses like any <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">pg_</code> name.
+					<strong>Pro+, Team and Legal Team</strong> projects have their own database: install the extensions you need yourself over your direct connection (see <a href="/docs/connect-db" class="text-eurobase-600 hover:text-eurobase-700">chapter 25</a>). The SQL editor works too, except for extensions whose name starts with <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">pg_</code> (such as <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">pg_trgm</code>), which it refuses like any <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">pg_</code> name.
 				</p>
 			</div>
 
