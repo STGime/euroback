@@ -103,6 +103,12 @@ spec:
             # docs/runbooks/rate-limits-ip-source.md
             - name: INGRESS_PROXY_ENFORCE
               value: "true"
+            # Refuse developer SQL that makes a table's row-level security
+            # expand past the limit on the shared database (000187; `log`
+            # only logs and alerts, `off` disables). Databases of a
+            # project's own only get a warning either way.
+            - name: RLS_EXPANSION_GUARD
+              value: "enforce"
             - name: BUILD_VERSION
               valueFrom:
                 fieldRef:
