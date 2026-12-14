@@ -11,7 +11,7 @@
 import { isPaidPlan } from "./plans.ts";
 import { asServiceError, quoteIdent, rlsContextStatements, tenantFuncRole, validIdentRe } from "./role.ts";
 import { privilegeStatementError, uuidRe } from "./sql_guard.ts";
-import { isConnectionDrop, isLoginError, isPoolerBusyError, TenantDBPool } from "./tenant_db.ts";
+import { isBrokenConnection, isConnectionDrop, isLoginError, isPoolerBusyError, TenantDBPool } from "./tenant_db.ts";
 import { functionCacheKey } from "./cache_key.ts";
 import { dbErrorReply } from "./bridge.ts";
 import type {
@@ -393,7 +393,7 @@ async function executeFunction(
         );
         return requirePerTenantSealed(rows);
       } catch (err) {
-        if (isLoginError(err)) lease.invalidate();
+        if (isLoginError(err) || isBrokenConnection(err)) lease.invalidate();
         throw err;
       } finally {
         lease.release();
@@ -489,8 +489,16 @@ async function executeFunction(
         });
       } catch (err) {
         // Errors raised once the transaction started (customer SQL, even
-        // with an auth-like SQLSTATE) pass through unchanged.
-        if (started) throw err;
+        // with an auth-like SQLSTATE) pass through unchanged. A broken
+        // connection is still dropped, so the next call gets a new one
+        // instead of failing on the old client for good.
+        if (started) {
+          if (isBrokenConnection(err)) {
+            lease?.invalidate();
+            console.warn(`[tenant-db] connection for ${funcRole} broke during a transaction (${(err as { code?: string }).code}); dropped`);
+          }
+          throw err;
+        }
         if (isConnectionDrop(err) && attempt === 1) {
           lease?.invalidate();
           console.warn(`[tenant-db] connection for ${funcRole} dropped before the transaction; retrying once`);
@@ -516,6 +524,7 @@ async function executeFunction(
           console.warn(`[tenant-db] dedicated database for ${funcRole} unavailable`, err instanceof Error ? err.message : err);
           throw new Error("the project's database is unavailable; retry shortly");
         }
+        if (isBrokenConnection(err)) lease?.invalidate();
         throw err;
       } finally {
         lease?.release();

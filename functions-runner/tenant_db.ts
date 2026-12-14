@@ -41,12 +41,18 @@ interface Entry {
   client: Promise<SqlClient>;
   lastUsed: number;
   inUse: number;
+  /** Dropped from the cache; closed once its last lease is released. */
+  dropped?: boolean;
 }
 
 export interface Lease {
   client: SqlClient;
   release: () => void;
-  /** Drops this lease's client (e.g. after a failed login) if it is still the cached one. */
+  /**
+   * Drops this lease's client (after a failed login or a broken
+   * connection) if it is still the cached one. The client is closed once
+   * every lease on it has been released.
+   */
   invalidate: () => void;
 }
 
@@ -96,6 +102,7 @@ export class TenantDBPool {
           released = true;
           e.inUse--;
           e.lastUsed = this.now();
+          if (e.dropped && e.inUse === 0) this.close(e);
         },
         invalidate: () => {
           if (this.entries.get(key) === e) this.drop(key);
@@ -124,21 +131,24 @@ export class TenantDBPool {
     }
   }
 
-  /** Removes an entry and closes its client in the background once idle. */
+  /**
+   * Removes an entry and closes its client in the background once idle:
+   * now, or when its last lease is released. Never kills a running
+   * transaction. Closing explicitly matters for a broken client, whose
+   * connection may never go idle for postgres.js idle_timeout.
+   */
   private drop(schema: string): void {
     const e = this.entries.get(schema);
     if (!e) return;
     this.entries.delete(schema);
-    const close = () =>
-      e.client.then((c) => c.end({ timeout: 5 })).catch(() => {
-        // closing a broken client is best-effort
-      });
-    if (e.inUse === 0) {
-      close();
-    } else {
-      // In-flight transactions finish; postgres.js idle_timeout then
-      // closes the connection. Never kill a running transaction.
-    }
+    e.dropped = true;
+    if (e.inUse === 0) this.close(e);
+  }
+
+  private close(e: Entry): void {
+    e.client.then((c) => c.end({ timeout: 5 })).catch(() => {
+      // closing a broken client is best-effort
+    });
   }
 }
 
@@ -165,6 +175,21 @@ export function isPoolerBusyError(err: unknown): boolean {
   const e = err as any;
   return e?.code === "08P01" &&
     /query_wait_timeout|no more connections allowed|server login/i.test(String(e?.message ?? ""));
+}
+
+/**
+ * The client's connection can't be trusted any more: a connection
+ * exception (SQLSTATE class 08, which is also how PgBouncer reports a
+ * server connection that died, "server conn crashed?"), the server
+ * shutting down or restarting (57P01-57P03), or the driver's own
+ * connection errors. The client must not be reused, even when the error
+ * ended a transaction that had already started.
+ */
+export function isBrokenConnection(err: unknown): boolean {
+  // deno-lint-ignore no-explicit-any
+  const code = String((err as any)?.code ?? "");
+  if (code.startsWith("08") || code === "57P01" || code === "57P02" || code === "57P03") return true;
+  return code.startsWith("CONNECTION_") || ["CONNECT_TIMEOUT", "ECONNRESET", "EPIPE", "ETIMEDOUT"].includes(code);
 }
 
 /**
