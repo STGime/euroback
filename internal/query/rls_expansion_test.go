@@ -185,7 +185,7 @@ func TestWarningsMiddleware(t *testing.T) {
 		}
 	}
 	var got []Warning
-	if err := json.Unmarshal([]byte(raw), &got); err != nil || len(got) != 1 || got[0].Table != "lag_ö" {
+	if err := json.Unmarshal([]byte(raw), &got); err != nil || len(got) != 1 || got[0].Table != "lag_ö" || got[0].Message != "" {
 		t.Fatalf("header %q → %+v, %v", raw, got, err)
 	}
 	if rec.Code != http.StatusCreated {
@@ -206,5 +206,45 @@ func TestAsciiJSON(t *testing.T) {
 	var v map[string]string
 	if err := json.Unmarshal([]byte(got), &v); err != nil || v["a"] != "ö😀" {
 		t.Fatalf("%q → %v, %v", got, v, err)
+	}
+}
+
+func TestHeaderWarnings_Capped(t *testing.T) {
+	var list []Warning
+	for i := 1; i <= 20; i++ {
+		list = append(list, Warning{Code: "rls_expansion", Table: "t" + strconv.Itoa(i), Estimate: int64(500 + i), Message: strings.Repeat("x", 300)})
+	}
+	got := headerWarnings(list)
+	if len(got) != 4 || got[0].Table != "t20" || got[2].Table != "t18" || got[3].Code != "more" || got[3].Estimate != 17 {
+		t.Fatalf("got %+v", got)
+	}
+	b, _ := json.Marshal(got)
+	if len(b) > 512 {
+		t.Fatalf("header %d bytes", len(b))
+	}
+}
+
+func TestRLSExpansion_CycleDeterministic(t *testing.T) {
+	// A and B read each other several times, and each reads a chain; the
+	// estimates must not depend on which one the walk starts from.
+	build := func() *rlsGraph {
+		g := chainGraph(4, 1)
+		g.add("rls_table", "1", "a", []string{"true"})
+		g.add("rls_table", "2", "b", []string{"true"})
+		g.add("rls_policy", "pa", "a", []string{"1", "*", "2,2,2,1004", ""})
+		g.add("rls_policy", "pb", "b", []string{"2", "r", "1,1,1003", ""})
+		return g
+	}
+	first := build().expansion()
+	for i := 0; i < 200; i++ {
+		e := build().expansion()
+		if e["1"] != first["1"] || e["2"] != first["2"] {
+			t.Fatalf("run %d: a=%d b=%d, first a=%d b=%d", i, e["1"], e["2"], first["1"], first["2"])
+		}
+	}
+	// In-cycle references count 1: a = 1 + 3 + 2·E(t4), b = 1 + 2 + 2·E(t3).
+	e4, e3 := first["1004"], first["1003"]
+	if first["1"] != 4+2*e4 || first["2"] != 3+2*e3 {
+		t.Fatalf("a=%d b=%d (t4=%d t3=%d)", first["1"], first["2"], e4, e3)
 	}
 }

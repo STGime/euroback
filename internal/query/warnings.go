@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"unicode/utf16"
@@ -17,8 +18,13 @@ type Warning struct {
 	Code     string `json:"code"`
 	Table    string `json:"table,omitempty"`
 	Estimate int64  `json:"estimate,omitempty"`
-	Message  string `json:"message"`
+	Message  string `json:"message,omitempty"`
 }
+
+// maxHeaderWarnings is how many warnings WarningsHeader carries; the rest
+// are summed up in one entry (code "more", Estimate = how many), so the
+// header stays small enough for proxies' header buffers.
+const maxHeaderWarnings = 3
 
 type warningsKey struct{}
 
@@ -94,7 +100,7 @@ func (w *warningsWriter) addHeader() {
 	}
 	w.written = true
 	if list := Warnings(w.ctx); len(list) > 0 {
-		if b, err := json.Marshal(list); err == nil {
+		if b, err := json.Marshal(headerWarnings(list)); err == nil {
 			w.Header().Set(WarningsHeader, asciiJSON(b))
 		}
 	}
@@ -108,6 +114,32 @@ func (w *warningsWriter) WriteHeader(status int) {
 func (w *warningsWriter) Write(b []byte) (int, error) {
 	w.addHeader()
 	return w.ResponseWriter.Write(b)
+}
+
+// headerWarnings is what WarningsHeader carries: the largest estimates
+// first, without messages (the console words them), at most
+// maxHeaderWarnings plus a count of the rest.
+func headerWarnings(list []Warning) []Warning {
+	sorted := append([]Warning(nil), list...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Estimate > sorted[j].Estimate })
+	out := make([]Warning, 0, maxHeaderWarnings+1)
+	for i, w := range sorted {
+		if i == maxHeaderWarnings {
+			out = append(out, Warning{Code: "more", Estimate: int64(len(sorted) - maxHeaderWarnings)})
+			break
+		}
+		w.Message = ""
+		out = append(out, w)
+	}
+	return out
+}
+
+// Flush passes through to the underlying writer when it can flush.
+func (w *warningsWriter) Flush() {
+	w.addHeader()
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 // Unwrap lets http.ResponseController reach the underlying writer.

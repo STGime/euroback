@@ -3,7 +3,7 @@
 	// (X-Eurobase-Warnings), e.g. a row-level-security design that is
 	// expensive to plan on a database of the project's own. Stays until
 	// dismissed; a new warning for the same table replaces the old one.
-	import { API_WARNINGS_EVENT, type APIWarning } from '$lib/api';
+	import { API_WARNINGS_EVENT, apiWarningText, type APIWarning } from '$lib/api';
 
 	let warnings = $state<APIWarning[]>([]);
 
@@ -12,7 +12,8 @@
 			const list = (e as CustomEvent<APIWarning[]>).detail ?? [];
 			const key = (w: APIWarning) => `${w.code}:${w.table ?? ''}`;
 			const incoming = new Set(list.map(key));
-			warnings = [...warnings.filter((w) => !incoming.has(key(w))), ...list];
+			// A "more" count only belongs to the response that sent it.
+			warnings = [...warnings.filter((w) => w.code !== 'more' && !incoming.has(key(w))), ...list];
 		};
 		window.addEventListener(API_WARNINGS_EVENT, onWarnings);
 		return () => window.removeEventListener(API_WARNINGS_EVENT, onWarnings);
@@ -27,7 +28,7 @@
 		<div class="flex items-start gap-3">
 			<div class="flex-1 min-w-0 space-y-2">
 				{#each warnings as w (w.code + ':' + (w.table ?? ''))}
-					<p>{w.message}</p>
+					<p>{apiWarningText(w)}</p>
 				{/each}
 				<a href="/docs/rls#rls-nested" class="font-medium underline">Nested policies</a>
 			</div>

@@ -3912,12 +3912,28 @@ function localeQuery(locale: string): string {
 	return locale ? `?locale=${encodeURIComponent(locale)}` : '';
 }
 
-/** One warning the gateway returned next to a successful result. */
+/**
+ * One warning the gateway returned next to a successful result. The header
+ * carries no text: the console words it (apiWarningText). Code "more" says
+ * how many further warnings were left out (in estimate).
+ */
 export interface APIWarning {
 	code: string;
 	table?: string;
 	estimate?: number;
-	message: string;
+	message?: string;
+}
+
+/** The text shown for a warning. */
+export function apiWarningText(w: APIWarning): string {
+	switch (w.code) {
+		case 'rls_expansion':
+			return `Reading ${w.table ?? 'a table'} expands to about ${w.estimate ?? '?'} nested row-level-security checks: its policies read protected tables whose policies read further tables. Queries on it can take a lot of memory to plan. Flatten the chain.`;
+		case 'more':
+			return `${w.estimate ?? 'Some'} more table${w.estimate === 1 ? '' : 's'} with the same warning.`;
+		default:
+			return w.message ?? w.code;
+	}
 }
 
 /** Window event that carries the warnings of a response (ApiWarnings.svelte shows them). */

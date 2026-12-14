@@ -113,13 +113,112 @@ func (g *rlsGraph) add(kind, key, name string, options []string) bool {
 	return true
 }
 
-// expansion returns E for every table and view of the graph: the largest
-// over the commands a statement can run on it.
-func (g *rlsGraph) expansion() map[string]int64 {
-	memo := map[string]int64{}
+// refs lists the tables and views reading oid with cmd adds: a view's
+// relations, or the tables the table's policies for cmd read (WITH CHECK
+// too for INSERT and UPDATE). Nothing for a table without row-level
+// security. Self references are left out (the server refuses them).
+func (g *rlsGraph) refs(oid, cmd string) []string {
+	var out []string
+	if vr, isView := g.views[oid]; isView {
+		for _, r := range vr {
+			if r != oid {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	if !g.rls[oid] {
+		return nil
+	}
+	for _, p := range g.policies[oid] {
+		if p.cmd != "*" && p.cmd != cmd {
+			continue
+		}
+		for _, r := range p.using {
+			if r != oid {
+				out = append(out, r)
+			}
+		}
+		if cmd == "a" || cmd == "w" {
+			for _, r := range p.check {
+				if r != oid {
+					out = append(out, r)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// components numbers the strongly connected components of the graph of
+// SELECT expansion (a reference expands with the referenced table's
+// SELECT policies), so references inside a cycle can be cut the same way
+// whatever order the graph is walked in.
+func (g *rlsGraph) components() map[string]int {
+	nodes := make([]string, 0, len(g.names))
+	for oid := range g.names {
+		nodes = append(nodes, oid)
+	}
+	sort.Strings(nodes)
+	index, low := map[string]int{}, map[string]int{}
 	onStack := map[string]bool{}
+	comp := map[string]int{}
+	var stack []string
+	next, ncomp := 0, 0
+	var visit func(v string)
+	visit = func(v string) {
+		index[v], low[v] = next, next
+		next++
+		stack = append(stack, v)
+		onStack[v] = true
+		for _, w := range g.refs(v, "r") {
+			if _, seen := index[w]; !seen {
+				visit(w)
+				if low[w] < low[v] {
+					low[v] = low[w]
+				}
+			} else if onStack[w] && index[w] < low[v] {
+				low[v] = index[w]
+			}
+		}
+		if low[v] == index[v] {
+			for {
+				w := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				onStack[w] = false
+				comp[w] = ncomp
+				if w == v {
+					break
+				}
+			}
+			ncomp++
+		}
+	}
+	for _, v := range nodes {
+		if _, seen := index[v]; !seen {
+			visit(v)
+		}
+	}
+	return comp
+}
+
+// expansion returns E for every table and view of the graph: the largest
+// over the commands a statement can run on it. A reference to a table in
+// the same cycle counts 1 (the server refuses the recursion when it
+// expands it), which keeps the result independent of walk order.
+func (g *rlsGraph) expansion() map[string]int64 {
+	comp := g.components()
+	sameCycle := func(a, b string) bool {
+		ca, okA := comp[a]
+		cb, okB := comp[b]
+		return okA && okB && ca == cb
+	}
+	memo := map[string]int64{}
 	var est func(oid, cmd string) int64
-	weight := func(ref string) int64 {
+	weight := func(from, ref string) int64 {
+		if sameCycle(from, ref) {
+			return 1
+		}
 		if _, ok := g.views[ref]; ok {
 			return est(ref, "r")
 		}
@@ -133,39 +232,14 @@ func (g *rlsGraph) expansion() map[string]int64 {
 		if v, ok := memo[key]; ok {
 			return v
 		}
-		if onStack[key] {
-			// A cycle: the server refuses it ("infinite recursion").
-			return 1
-		}
-		onStack[key] = true
-		defer delete(onStack, key)
 		total := int64(1)
-		addRef := func(ref string) {
-			if ref == oid || total >= rlsExpansionCap {
-				return
+		for _, r := range g.refs(oid, cmd) {
+			if total >= rlsExpansionCap {
+				break
 			}
-			total += weight(ref)
+			total += weight(oid, r)
 			if total > rlsExpansionCap {
 				total = rlsExpansionCap
-			}
-		}
-		if refs, isView := g.views[oid]; isView {
-			for _, r := range refs {
-				addRef(r)
-			}
-		} else if g.rls[oid] {
-			for _, p := range g.policies[oid] {
-				if p.cmd != "*" && p.cmd != cmd {
-					continue
-				}
-				for _, r := range p.using {
-					addRef(r)
-				}
-				if cmd == "a" || cmd == "w" {
-					for _, r := range p.check {
-						addRef(r)
-					}
-				}
 			}
 		}
 		memo[key] = total
