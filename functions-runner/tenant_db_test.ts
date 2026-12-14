@@ -152,16 +152,19 @@ Deno.test("invalidate during a lease closes the client once the lease is release
 });
 
 Deno.test("isBrokenConnection", () => {
-  // PgBouncer after the server connection died, and other class 08 errors.
-  assert(isBrokenConnection({ code: "08P01", message: "server conn crashed?" }));
-  assert(isBrokenConnection({ code: "08006" }));
-  assert(isBrokenConnection({ code: "57P01" }));
+  // PgBouncer after the server connection died, server shutdown.
+  assert(isBrokenConnection({ code: "08P01", severity: "FATAL", message: "server conn crashed?" }));
+  assert(isBrokenConnection({ code: "57P01", severity: "FATAL", severity_local: "FATAL" }));
+  // The driver's own connection errors.
   assert(isBrokenConnection({ code: "CONNECTION_CLOSED" }));
   assert(isBrokenConnection({ code: "CONNECT_TIMEOUT" }));
   assert(isBrokenConnection({ code: "ECONNRESET" }));
+  // Project SQL can raise any SQLSTATE, but only at ERROR: the client stays.
+  assert(!isBrokenConnection({ code: "08006", severity: "ERROR" }));
+  assert(!isBrokenConnection({ code: "57P01", severity: "ERROR" }));
+  assert(!isBrokenConnection({ code: "08P01" }));
   // Errors of the SQL itself keep the client.
-  assert(!isBrokenConnection({ code: "57014" }));
-  assert(!isBrokenConnection({ code: "42501" }));
-  assert(!isBrokenConnection({ code: "P0001" }));
+  assert(!isBrokenConnection({ code: "57014", severity: "ERROR" }));
+  assert(!isBrokenConnection({ code: "42501", severity: "ERROR" }));
   assert(!isBrokenConnection(new Error("x")));
 });

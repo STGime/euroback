@@ -178,18 +178,26 @@ export function isPoolerBusyError(err: unknown): boolean {
 }
 
 /**
- * The client's connection can't be trusted any more: a connection
- * exception (SQLSTATE class 08, which is also how PgBouncer reports a
- * server connection that died, "server conn crashed?"), the server
- * shutting down or restarting (57P01-57P03), or the driver's own
- * connection errors. The client must not be reused, even when the error
- * ended a transaction that had already started.
+ * The client's connection can't be trusted any more: the driver's own
+ * connection errors, or a FATAL error from the server or PgBouncer (a
+ * FATAL always ends the session: PgBouncer's "server conn crashed?",
+ * 57P01 admin shutdown, …). A SQLSTATE alone is not enough: project SQL
+ * can raise any SQLSTATE (RAISE … USING ERRCODE = '08006'), but never at
+ * severity FATAL, so it can't make the runner drop and reopen its client
+ * at will (each open client is a pooler client slot shared by all
+ * projects). The client must not be reused after such an error, even
+ * when it ended a transaction that had already started.
  */
 export function isBrokenConnection(err: unknown): boolean {
   // deno-lint-ignore no-explicit-any
-  const code = String((err as any)?.code ?? "");
-  if (code.startsWith("08") || code === "57P01" || code === "57P02" || code === "57P03") return true;
-  return code.startsWith("CONNECTION_") || ["CONNECT_TIMEOUT", "ECONNRESET", "EPIPE", "ETIMEDOUT"].includes(code);
+  const e = err as any;
+  const code = String(e?.code ?? "");
+  // postgres.js connection errors; never a 5-character SQLSTATE.
+  if (code.startsWith("CONNECTION_") || ["CONNECT_TIMEOUT", "ECONNRESET", "EPIPE", "ETIMEDOUT"].includes(code)) {
+    return true;
+  }
+  const severity = String(e?.severity ?? e?.severity_local ?? "");
+  return severity === "FATAL" || severity === "PANIC";
 }
 
 /**
