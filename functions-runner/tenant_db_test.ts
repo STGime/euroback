@@ -1,5 +1,5 @@
 import { assert, assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { funcPassword, isConnectionDrop, isLoginError, isPoolerBusyError, TenantDBPool, tenantDbUrl } from "./tenant_db.ts";
+import { funcPassword, isBrokenConnection, isConnectionDrop, isLoginError, isPoolerBusyError, TenantDBPool, tenantDbUrl } from "./tenant_db.ts";
 
 Deno.test("funcPassword matches the Go vector (internal/tenantlogin)", async () => {
   assertEquals(
@@ -130,4 +130,45 @@ Deno.test("a dedicated target gets its own client, never the shared-cluster one 
   ded.invalidate();
   assertEquals(pool.size, 2);
   for (const l of [shared, ded, ded2]) l.release();
+});
+
+Deno.test("invalidate during a lease closes the client once the lease is released", async () => {
+  const f = fakeFactory();
+  const pool = new TenantDBPool("postgres://r:p@h:5432/db", "s".repeat(32), f.factory, 5);
+  const a = await pool.acquire("tenant_a", "tenant_a_func");
+  const b = await pool.acquire("tenant_a", "tenant_a_func"); // same client, second lease
+  a.invalidate();
+  a.release();
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(f.ended, []); // b's transaction is still running: never closed under it
+  b.release();
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(f.ended, ["tenant_a_func"]);
+  const c = await pool.acquire("tenant_a", "tenant_a_func");
+  assertEquals(f.created, ["tenant_a_func", "tenant_a_func"]);
+  c.release();
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(f.ended, ["tenant_a_func"]); // the new client stays open
+});
+
+Deno.test("isBrokenConnection", () => {
+  // PgBouncer after the server connection died, server shutdown.
+  assert(isBrokenConnection({ code: "08P01", severity: "FATAL", message: "server conn crashed?" }));
+  // PgBouncer's own errors may carry only the localized severity.
+  assert(isBrokenConnection({ code: "08P01", severity_local: "FATAL", message: "server conn crashed?" }));
+  assert(isBrokenConnection({ code: "ECONNABORTED" }));
+  assert(isBrokenConnection({ code: "ENOTCONN" }));
+  assert(isBrokenConnection({ code: "57P01", severity: "FATAL", severity_local: "FATAL" }));
+  // The driver's own connection errors.
+  assert(isBrokenConnection({ code: "CONNECTION_CLOSED" }));
+  assert(isBrokenConnection({ code: "CONNECT_TIMEOUT" }));
+  assert(isBrokenConnection({ code: "ECONNRESET" }));
+  // Project SQL can raise any SQLSTATE, but only at ERROR: the client stays.
+  assert(!isBrokenConnection({ code: "08006", severity: "ERROR" }));
+  assert(!isBrokenConnection({ code: "57P01", severity: "ERROR" }));
+  assert(!isBrokenConnection({ code: "08P01" }));
+  // Errors of the SQL itself keep the client.
+  assert(!isBrokenConnection({ code: "57014", severity: "ERROR" }));
+  assert(!isBrokenConnection({ code: "42501", severity: "ERROR" }));
+  assert(!isBrokenConnection(new Error("x")));
 });
