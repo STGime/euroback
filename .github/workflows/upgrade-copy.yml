@@ -5,7 +5,8 @@ name: Upgrade copy
 # 16 servers: one built by scripts/db/apply-migrations.sh (the shared
 # cluster's shape and roles; Copy and Inspect run as eurobase_developer,
 # as in production), one shaped like a dedicated instance (eurobase_owner
-# owns the database; the test bootstraps it with BootstrapDedicated).
+# owns the database and is not a superuser; the test bootstraps it with
+# BootstrapDedicated).
 # Also checks that the system tables have the same shape on both
 # (TestSystemTableParity_DB).
 #
@@ -47,12 +48,18 @@ jobs:
             -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=copy-ci-ephemeral -e POSTGRES_DB=eurobase \
             postgres:16
           docker run -d --name dedicated -p 5433:5432 \
-            -e POSTGRES_USER=eurobase_owner -e POSTGRES_PASSWORD=copy-ci-ephemeral -e POSTGRES_DB=rdb \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=copy-ci-admin -e POSTGRES_DB=postgres \
             postgres:16
           for i in $(seq 1 30); do
-            docker exec shared pg_isready -U postgres -d eurobase && docker exec dedicated pg_isready -U eurobase_owner -d rdb && break
+            docker exec shared pg_isready -U postgres -d eurobase && docker exec dedicated pg_isready -U postgres && break
             sleep 2
           done
+          # As on the provider: the instance owner owns the database and may
+          # create roles, but isn't a superuser (FORCE ROW LEVEL SECURITY
+          # applies to it, extensions need to be trusted ones).
+          docker exec dedicated psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE eurobase_owner LOGIN PASSWORD 'copy-ci-ephemeral' NOSUPERUSER CREATEROLE CREATEDB" \
+            -c "CREATE DATABASE rdb OWNER eurobase_owner"
 
       - name: PostgreSQL 16 client tools
         run: |

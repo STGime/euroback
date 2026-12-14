@@ -57,6 +57,9 @@ type TableResult struct {
 	Table  string `json:"table"`
 	Rows   int64  `json:"rows"`
 	System bool   `json:"system"`
+	// Checksum of the rows on the source (see hashSQL); Verify computes
+	// it again on the target.
+	Checksum string `json:"checksum"`
 }
 
 // Result of a finished Copy.
@@ -77,6 +80,8 @@ var (
 	ErrAlreadyCopied = errors.New("upgradecopy: the project was already copied to the target")
 	// ErrVerify: the copy doesn't match the source.
 	ErrVerify = errors.New("upgradecopy: the copy doesn't match the source")
+	// ErrCopyRunning: another Copy of this project holds the target.
+	ErrCopyRunning = errors.New("upgradecopy: another copy of this project is running on the target")
 )
 
 // pgDumpLockWait bounds pg_dump's wait for each table lock.
@@ -107,7 +112,11 @@ func Copy(ctx context.Context, src Source, dst Target, opts Options) (*Result, e
 	if err != nil {
 		return nil, fmt.Errorf("upgradecopy: source: %w", err)
 	}
-	defer sconn.Release()
+	defer func() {
+		if sconn != nil {
+			sconn.Release()
+		}
+	}()
 	stx, err := sconn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return nil, fmt.Errorf("upgradecopy: source: begin: %w", err)
@@ -120,11 +129,16 @@ func Copy(ctx context.Context, src Source, dst Target, opts Options) (*Result, e
 		// or foreign table under a table's name.
 		"SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'",
 		"SET LOCAL statement_timeout = '30min'",
-		"SET LOCAL idle_in_transaction_session_timeout = '10min'",
+		// Idle while pg_dump and the pre-data restore run; bounded so a
+		// vanished worker doesn't hold the snapshot for long.
+		"SET LOCAL idle_in_transaction_session_timeout = '30min'",
 	} {
 		if _, err := stx.Exec(ctx, s); err != nil {
 			return nil, fmt.Errorf("upgradecopy: source: %w", err)
 		}
+	}
+	if err := applySettings(ctx, stx); err != nil {
+		return nil, fmt.Errorf("upgradecopy: source: %w", err)
 	}
 	// pg_export_snapshot must come from the top-level transaction, before
 	// any savepoint.
@@ -163,6 +177,16 @@ func Copy(ctx context.Context, src Source, dst Target, opts Options) (*Result, e
 	}
 	defer dconn.Close(context.WithoutCancel(ctx)) //nolint:errcheck
 
+	// One Copy per project on the target at a time (released when the
+	// connection closes).
+	var locked bool
+	if err := dconn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('eurobase-upgrade-copy:' || $1, 0))`, schema).Scan(&locked); err != nil {
+		return nil, fmt.Errorf("upgradecopy: target lock: %w", err)
+	}
+	if !locked {
+		return nil, ErrCopyRunning
+	}
+
 	if err := resetTarget(ctx, dconn, schema, opts, plan.extensions); err != nil {
 		return nil, err
 	}
@@ -177,6 +201,13 @@ func Copy(ctx context.Context, src Source, dst Target, opts Options) (*Result, e
 		return nil, err
 	}
 	logger.Info("upgradecopy: rows copied", "tables", len(res.Tables))
+	// Everything Verify needs from the source is read: let the snapshot go
+	// before the post-data restore (index and constraint builds).
+	if err := stx.Rollback(ctx); err != nil {
+		return nil, fmt.Errorf("upgradecopy: source: end snapshot: %w", err)
+	}
+	sconn.Release()
+	sconn = nil
 
 	if err := runPgRestore(ctx, dst, dcfg, dumpFile, listFile, "post-data"); err != nil {
 		return nil, err
@@ -191,8 +222,12 @@ func Copy(ctx context.Context, src Source, dst Target, opts Options) (*Result, e
 	if err := dbprovider.LockdownReadonlyGrants(ctx, dst.OwnerDSN, schema, logger); err != nil {
 		return nil, fmt.Errorf("upgradecopy: read-only grants: %w", err)
 	}
+	// The source's rights for the SDK role, the function role and PUBLIC.
+	if err := applyPrivileges(ctx, dconn, schema, plan); err != nil {
+		return nil, err
+	}
 
-	if err := verify(ctx, stx, dconn, schema, plan, res); err != nil {
+	if err := verify(ctx, dconn, schema, plan, res); err != nil {
 		return nil, err
 	}
 	if _, err := dconn.Exec(ctx,
@@ -212,6 +247,12 @@ type sourcePlan struct {
 	sequences    []sequenceValue
 	extensions   []string
 	markers      []marker
+	// For Verify, read in the snapshot.
+	inventory       []string
+	columnTypes     map[string]string
+	privileges      []string
+	columnACLTables []string
+	bootstrapBodies []string
 }
 
 type sourceTable struct {
@@ -334,6 +375,22 @@ SELECT c.relname FROM pg_class c
 	mrows.Close()
 	if err := mrows.Err(); err != nil {
 		return nil, fmt.Errorf("upgradecopy: migration history: %w", err)
+	}
+
+	if p.inventory, err = inventory(ctx, tx, schema, p.systemTables); err != nil {
+		return nil, fmt.Errorf("upgradecopy: source objects: %w", err)
+	}
+	if p.columnTypes, err = columnTypes(ctx, tx, schema); err != nil {
+		return nil, fmt.Errorf("upgradecopy: source column types: %w", err)
+	}
+	if p.columnACLTables, err = strings1(ctx, tx, columnACLTablesSQL, schema); err != nil {
+		return nil, fmt.Errorf("upgradecopy: source column grants: %w", err)
+	}
+	if p.privileges, err = privileges(ctx, tx, schema, p.systemTables, p.columnACLTables); err != nil {
+		return nil, fmt.Errorf("upgradecopy: source privileges: %w", err)
+	}
+	if p.bootstrapBodies, err = bootstrapBodies(ctx, tx, schema); err != nil {
+		return nil, fmt.Errorf("upgradecopy: source functions: %w", err)
 	}
 	return p, nil
 }
@@ -459,7 +516,12 @@ func resetTarget(ctx context.Context, conn *pgx.Conn, schema string, opts Option
 	case err == nil && finished != nil:
 		return ErrAlreadyCopied
 	case err == nil:
-		// An unfinished Copy of this project: start over.
+		// An unfinished Copy of this project: start over, unless anything
+		// was written to the schema since it started (traffic reached the
+		// target after a failed attempt).
+		if err := requireNoWritesSince(ctx, tx, schema); err != nil {
+			return err
+		}
 	case errors.Is(err, pgx.ErrNoRows):
 		if err := requireFreshSchema(ctx, tx, schema); err != nil {
 			return err
@@ -534,6 +596,29 @@ func requireFreshSchema(ctx context.Context, tx pgx.Tx, schema string) error {
 	if others > 0 {
 		return ErrTargetNotEmpty
 	}
+	// Only the bootstrap's functions, and the sample table's sample rows.
+	var funcs int
+	if err := tx.QueryRow(ctx,
+		`SELECT count(*) FROM pg_catalog.pg_proc
+		  WHERE pronamespace = $1::regnamespace AND NOT (proname = ANY($2))`,
+		schema, []string{"auth_uid", "auth_role", "auth_email", "runner_vault_get"}).Scan(&funcs); err != nil {
+		return fmt.Errorf("upgradecopy: target: %w", err)
+	}
+	if funcs > 0 {
+		return ErrTargetNotEmpty
+	}
+	var todos int64
+	if err := tx.QueryRow(ctx, `SELECT CASE WHEN to_regclass($1) IS NULL THEN 0 ELSE 1 END`, qualified(schema, "todos")).Scan(&todos); err != nil {
+		return fmt.Errorf("upgradecopy: target: %w", err)
+	}
+	if todos == 1 {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM `+qualified(schema, "todos")).Scan(&todos); err != nil {
+			return fmt.Errorf("upgradecopy: target: %w", err)
+		}
+		if todos > 3 {
+			return ErrTargetNotEmpty
+		}
+	}
 	for _, t := range query.TenantSystemTables() {
 		var has bool
 		if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s)`, qualified(schema, t))).Scan(&has); err != nil {
@@ -541,6 +626,36 @@ func requireFreshSchema(ctx context.Context, tx pgx.Tx, schema string) error {
 		}
 		if has {
 			return ErrTargetNotEmpty
+		}
+	}
+	return nil
+}
+
+// requireNoWritesSince refuses to start a copy over when a system table
+// has a row created after the unfinished copy started (rows Copy writes
+// keep the source's created_at).
+func requireNoWritesSince(ctx context.Context, tx pgx.Tx, schema string) error {
+	tables, err := strings1(ctx, tx, `
+SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+ WHERE c.relnamespace = $1::regnamespace AND c.relname = ANY($2) AND a.attname = 'created_at' AND NOT a.attisdropped`,
+		schema, query.TenantSystemTables())
+	if err != nil {
+		// The schema may be gone after a failed first attempt.
+		var exists bool
+		if e := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)`, schema).Scan(&exists); e == nil && !exists {
+			return nil
+		}
+		return fmt.Errorf("upgradecopy: target: %w", err)
+	}
+	for _, t := range tables {
+		var newer bool
+		if err := tx.QueryRow(ctx, fmt.Sprintf(
+			`SELECT EXISTS (SELECT 1 FROM %s WHERE created_at > (SELECT started_at FROM public.eurobase_upgrade_copies WHERE schema_name = $1))`,
+			qualified(schema, t)), schema).Scan(&newer); err != nil {
+			return fmt.Errorf("upgradecopy: target: %s: %w", t, err)
+		}
+		if newer {
+			return fmt.Errorf("%w: %s has rows written after the unfinished copy started", ErrTargetNotEmpty, t)
 		}
 	}
 	return nil
@@ -555,19 +670,23 @@ func copyData(ctx context.Context, stx pgx.Tx, dconn *pgx.Conn, schema string, p
 		return fmt.Errorf("upgradecopy: target: begin: %w", err)
 	}
 	defer dtx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
-	if _, err := dtx.Exec(ctx, "SET LOCAL lock_timeout = '10s'"); err != nil {
+	if err := applySettings(ctx, dtx, "SET LOCAL lock_timeout = '10s'"); err != nil {
 		return fmt.Errorf("upgradecopy: target: %w", err)
+	}
+	dstTypes, err := columnTypes(ctx, dtx, schema)
+	if err != nil {
+		return fmt.Errorf("upgradecopy: target column types: %w", err)
 	}
 
 	for _, t := range plan.tables {
-		if err := checkTargetColumns(ctx, dtx, schema, t); err != nil {
+		if err := checkTargetColumns(t, plan.columnTypes, dstTypes); err != nil {
 			return err
 		}
-		n, err := copyTable(ctx, stx, dtx, schema, t)
+		n, h, err := copyTable(ctx, stx, dtx, schema, t)
 		if err != nil {
 			return fmt.Errorf("upgradecopy: table %s: %w", t.name, err)
 		}
-		res.Tables = append(res.Tables, TableResult{Table: t.name, Rows: n, System: t.system})
+		res.Tables = append(res.Tables, TableResult{Table: t.name, Rows: n, System: t.system, Checksum: h.sum})
 	}
 
 	for _, s := range plan.sequences {
@@ -596,60 +715,35 @@ func copyData(ctx context.Context, stx pgx.Tx, dconn *pgx.Conn, schema string, p
 }
 
 // checkTargetColumns refuses a table whose source columns the target
-// table doesn't have (system tables whose shape drifted apart).
-func checkTargetColumns(ctx context.Context, dtx pgx.Tx, schema string, t sourceTable) error {
-	cols, err := strings1(ctx, dtx, `
-SELECT a.attname::text FROM pg_catalog.pg_attribute a
- WHERE a.attrelid = $1::regclass AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''`,
-		qualified(schema, t.name))
-	if err != nil {
-		return fmt.Errorf("upgradecopy: target table %s: %w", t.name, err)
-	}
-	have := map[string]bool{}
-	for _, c := range cols {
-		have[c] = true
-	}
-	var missing []string
+// table doesn't have, or has with another type (text COPY would round or
+// shift values without an error).
+func checkTargetColumns(t sourceTable, srcTypes, dstTypes map[string]string) error {
+	var problems []string
 	for _, c := range t.columns {
-		if !have[c] {
-			missing = append(missing, c)
+		st, dt := srcTypes[t.name+"."+c], dstTypes[t.name+"."+c]
+		switch {
+		case dt == "":
+			problems = append(problems, c+" missing")
+		case st != dt:
+			problems = append(problems, fmt.Sprintf("%s is %s on the source, %s on the target", c, st, dt))
 		}
 	}
-	if len(missing) > 0 {
-		return fmt.Errorf("upgradecopy: target table %s has no column(s) %s", t.name, strings.Join(missing, ", "))
+	if len(problems) > 0 {
+		return fmt.Errorf("upgradecopy: target table %s: %s", t.name, strings.Join(problems, "; "))
 	}
 	return nil
 }
 
-// copyTable streams one table from the source snapshot into the target.
-// A table with FORCE ROW LEVEL SECURITY is read in a savepoint that
-// switches it off and is rolled back (as the compliance export does).
-func copyTable(ctx context.Context, stx pgx.Tx, dtx pgx.Tx, schema string, t sourceTable) (int64, error) {
-	if len(t.columns) == 0 {
-		// A table without columns: its rows can't be told apart, and
-		// COPY needs a column. Copy the count.
-		var n int64
-		if err := stx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s`, qualified(schema, t.name))).Scan(&n); err != nil {
-			return 0, err
-		}
-		for i := int64(0); i < n; i++ {
-			if _, err := dtx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s DEFAULT VALUES`, qualified(schema, t.name))); err != nil {
-				return 0, err
-			}
-		}
-		return n, nil
-	}
-	cols := make([]string, len(t.columns))
-	for i, c := range t.columns {
-		cols[i] = ident(c)
-	}
-	target := qualified(schema, t.name) + " (" + strings.Join(cols, ", ") + ")"
-
+// copyTable streams one table from the source snapshot into the target
+// and returns the source's row count and checksum (read in the same
+// snapshot). A table with FORCE ROW LEVEL SECURITY is read in a savepoint
+// that switches it off and is rolled back (as the compliance export does).
+func copyTable(ctx context.Context, stx pgx.Tx, dtx pgx.Tx, schema string, t sourceTable) (int64, tableHash, error) {
 	reader := stx
 	if t.forced {
 		sp, err := stx.Begin(ctx)
 		if err != nil {
-			return 0, err
+			return 0, tableHash{}, err
 		}
 		defer sp.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
 		for _, s := range []string{
@@ -657,11 +751,30 @@ func copyTable(ctx context.Context, stx pgx.Tx, dtx pgx.Tx, schema string, t sou
 			"ALTER TABLE " + qualified(schema, t.name) + " NO FORCE ROW LEVEL SECURITY",
 		} {
 			if _, err := sp.Exec(ctx, s); err != nil {
-				return 0, err
+				return 0, tableHash{}, err
 			}
 		}
 		reader = sp
 	}
+	h, err := readHash(ctx, reader, schema, t.name, t.columns)
+	if err != nil {
+		return 0, tableHash{}, fmt.Errorf("checksum: %w", err)
+	}
+
+	if len(t.columns) == 0 {
+		// A table without columns: COPY needs a column; its rows can't be
+		// told apart anyway.
+		tag, err := dtx.Exec(ctx, fmt.Sprintf(`INSERT INTO %s SELECT FROM generate_series(1, $1)`, qualified(schema, t.name)), h.rows)
+		if err != nil {
+			return 0, tableHash{}, err
+		}
+		return tag.RowsAffected(), h, nil
+	}
+	cols := make([]string, len(t.columns))
+	for i, c := range t.columns {
+		cols[i] = ident(c)
+	}
+	target := qualified(schema, t.name) + " (" + strings.Join(cols, ", ") + ")"
 
 	pr, pw := io.Pipe()
 	errc := make(chan error, 1)
@@ -672,16 +785,30 @@ func copyTable(ctx context.Context, stx pgx.Tx, dtx pgx.Tx, schema string, t sou
 		pw.CloseWithError(err)
 		errc <- err
 	}()
-	tag, err := dtx.Conn().PgConn().CopyFrom(ctx, pr, "COPY "+target+" FROM STDIN")
-	_ = pr.CloseWithError(err)
-	if rerr := <-errc; rerr != nil {
-		return 0, fmt.Errorf("read: %w", rerr)
+	tag, werr := dtx.Conn().PgConn().CopyFrom(ctx, pr, "COPY "+target+" FROM STDIN")
+	_ = pr.CloseWithError(errTargetClosed)
+	rerr := <-errc
+	switch {
+	case rerr != nil && !causedBy(rerr, errTargetClosed):
+		// The source failed first; the target's error only follows it.
+		return 0, tableHash{}, fmt.Errorf("read: %w", rerr)
+	case werr != nil:
+		// The target refused (a constraint, a type): the source read
+		// failed, if at all, only because the pipe closed.
+		return 0, tableHash{}, fmt.Errorf("write: %w", werr)
+	case rerr != nil:
+		return 0, tableHash{}, fmt.Errorf("read: %w", rerr)
 	}
-	if err != nil {
-		return 0, fmt.Errorf("write: %w", err)
+	if tag.RowsAffected() != copied || copied != h.rows {
+		return 0, tableHash{}, fmt.Errorf("%d rows in the snapshot, %d read, %d written", h.rows, copied, tag.RowsAffected())
 	}
-	if tag.RowsAffected() != copied {
-		return 0, fmt.Errorf("read %d rows, wrote %d", copied, tag.RowsAffected())
-	}
-	return copied, nil
+	return copied, h, nil
+}
+
+var errTargetClosed = errors.New("target closed the copy")
+
+// causedBy: errors.Is, or the message (the driver may not wrap a writer's
+// error).
+func causedBy(err, target error) bool {
+	return errors.Is(err, target) || strings.Contains(err.Error(), target.Error())
 }

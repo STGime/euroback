@@ -46,7 +46,9 @@ var ErrProjectNotFound = errors.New("project not found")
 // ("" when none exists yet); every other live upgrade blocks.
 //
 // It checks the state at one moment. The upgrade worker repeats it at
-// the freeze, under the project's row lock.
+// the freeze, under the project's row lock, passing its upgradeID: then
+// the maintenance mode and the new database the upgrade itself set up
+// don't count.
 func CheckProject(ctx context.Context, pool *pgxpool.Pool, projectID, upgradeID string) ([]Finding, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -89,7 +91,16 @@ func checkProject(ctx context.Context, tx pgx.Tx, projectID, upgradeID string, n
 	if billingSuspendedAt != nil {
 		out = append(out, block("billing_suspended", "the project is suspended for billing"))
 	}
-	if maintenance {
+	// The upgrade's own database row (set once it provisioned one).
+	var upgradeDB string
+	if upgradeID != "" {
+		if err := tx.QueryRow(ctx,
+			`SELECT COALESCE(project_database_id::text, '') FROM public.project_upgrades
+			  WHERE id::text = $1 AND project_id = $2`, upgradeID, projectID).Scan(&upgradeDB); err != nil {
+			return nil, fmt.Errorf("check project: upgrade %s: %w", upgradeID, err)
+		}
+	}
+	if maintenance && upgradeID == "" {
 		out = append(out, block("maintenance", "the project is in maintenance mode"))
 	}
 	if comped {
@@ -100,13 +111,15 @@ func checkProject(ctx context.Context, tx pgx.Tx, projectID, upgradeID string, n
 	}
 
 	// Already on a database of its own (or one is being set up).
-	var dbState string
+	var dbID, dbState string
 	err = tx.QueryRow(ctx,
-		`SELECT state FROM public.project_databases
+		`SELECT id::text, state FROM public.project_databases
 		  WHERE project_id = $1 AND deleted_at IS NULL
 		    AND state IN ('provisioning', 'active', 'restoring')
-		  ORDER BY created_at DESC LIMIT 1`, projectID).Scan(&dbState)
+		  ORDER BY created_at DESC LIMIT 1`, projectID).Scan(&dbID, &dbState)
 	switch {
+	case err == nil && upgradeDB != "" && dbID == upgradeDB:
+		// The upgrade's own new database.
 	case err == nil:
 		out = append(out, block("has_database", "the project already has a database of its own (%s)", dbState))
 	case !errors.Is(err, pgx.ErrNoRows):

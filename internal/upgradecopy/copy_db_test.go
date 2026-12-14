@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -193,6 +194,9 @@ func TestCopy_DB(t *testing.T) {
 		`INSERT INTO `+q("tags")+` VALUES ('Go'), ('SQL')`,
 		`INSERT INTO `+q("profiles")+` (user_id, mood, score, name) VALUES ('`+user+`', 'ok', 5, 'ann'), (NULL, 'meh', 1, 'bob')`,
 		`INSERT INTO `+q("items")+` (profile_id, title) VALUES (1, 'x'), (2, NULL)`,
+		// A table end users may only read, but whose name they may change.
+		`REVOKE INSERT, UPDATE, DELETE ON `+q("profiles")+` FROM eurobase_gateway`,
+		`GRANT UPDATE (name) ON `+q("profiles")+` TO eurobase_gateway`,
 		// A sequence ahead of the rows.
 		`SELECT nextval('`+s+`.profiles_id_seq') FROM generate_series(1, 5)`,
 	)
@@ -223,12 +227,28 @@ func TestCopy_DB(t *testing.T) {
 	// Rows.
 	for table, want := range map[string]int64{
 		"users": 1, "user_identities": 1, "refresh_tokens": 1, "vault_secrets": 1, "storage_objects": 1,
-		"profiles": 2, "items": 2, "forced": 2, "events": 3, "tags": 2, "todos": 3,
+		"profiles": 2, "items": 2, "events": 3, "tags": 2, "todos": 3,
 	} {
 		if got := scalar[int64](t, dconn, `SELECT count(*) FROM `+q(table)); got != want {
 			t.Errorf("%s: %d rows on the target, want %d", table, got, want)
 		}
 	}
+	// FORCE ROW LEVEL SECURITY applies to the (non-superuser) owner too:
+	// its policy hides every row, so count with FORCE off, rolled back.
+	if got := scalar[int64](t, dconn, `SELECT count(*) FROM `+q("forced")); got != 0 {
+		t.Errorf("forced: the owner sees %d rows through FORCE, want 0", got)
+	}
+	ftx, err := dconn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ftx.Exec(ctx, `ALTER TABLE `+q("forced")+` NO FORCE ROW LEVEL SECURITY`); err != nil {
+		t.Fatal(err)
+	}
+	if got := scalar[int64](t, ftx, `SELECT count(*) FROM `+q("forced")); got != 2 {
+		t.Errorf("forced: %d rows on the target, want 2", got)
+	}
+	_ = ftx.Rollback(ctx)
 	// Sequences continue where the source was; identity too.
 	if got := scalar[int64](t, dconn, `SELECT nextval('`+s+`.profiles_id_seq')`); got != srcSeq+1 {
 		t.Errorf("profiles_id_seq nextval = %d, want %d", got, srcSeq+1)
@@ -253,19 +273,24 @@ func TestCopy_DB(t *testing.T) {
 	if got := scalar[bool](t, dconn, `SELECT relforcerowsecurity FROM pg_class WHERE oid = $1::regclass`, q("forced")); !got {
 		t.Error("forced lost FORCE ROW LEVEL SECURITY")
 	}
-	// Roles: the SDK role and the function role can use the tables, the
-	// read-only role only reads.
+	// Roles: the source's rights for the SDK role (the REVOKE and the
+	// column grant above) and the function role; the read-only role
+	// only reads.
 	for _, c := range []struct {
-		role, priv string
-		want       bool
+		role, table, priv string
+		want              bool
 	}{
-		{"eurobase_gateway", "SELECT", true}, {"eurobase_gateway", "INSERT", true},
-		{s + "_func", "SELECT", true}, {s + "_func", "INSERT", true},
-		{"eurobase_readonly", "SELECT", true}, {"eurobase_readonly", "INSERT", false},
+		{"eurobase_gateway", "profiles", "SELECT", true}, {"eurobase_gateway", "profiles", "INSERT", false},
+		{"eurobase_gateway", "profiles", "UPDATE", false}, {"eurobase_gateway", "items", "INSERT", true},
+		{s + "_func", "profiles", "SELECT", true}, {s + "_func", "profiles", "INSERT", true},
+		{"eurobase_readonly", "profiles", "SELECT", true}, {"eurobase_readonly", "profiles", "INSERT", false},
 	} {
-		if got := scalar[bool](t, dconn, `SELECT has_table_privilege($1, $2, $3)`, c.role, q("profiles"), c.priv); got != c.want {
-			t.Errorf("%s %s on profiles = %t, want %t", c.role, c.priv, got, c.want)
+		if got := scalar[bool](t, dconn, `SELECT has_table_privilege($1, $2, $3)`, c.role, q(c.table), c.priv); got != c.want {
+			t.Errorf("%s %s on %s = %t, want %t", c.role, c.priv, c.table, got, c.want)
 		}
+	}
+	if got := scalar[bool](t, dconn, `SELECT has_column_privilege('eurobase_gateway', $1, 'name', 'UPDATE')`, q("profiles")); !got {
+		t.Error("eurobase_gateway lost UPDATE (name) on profiles")
 	}
 	if got := scalar[int64](t, dconn, `SELECT count(*) FROM public.tenant_migration_markers WHERE schema_name = $1`, s); got != 2 {
 		t.Errorf("markers on the target = %d", got)
@@ -273,6 +298,43 @@ func TestCopy_DB(t *testing.T) {
 	// Nothing changed on the source.
 	if got := scalar[bool](t, e.admin, `SELECT relforcerowsecurity FROM pg_class WHERE oid = $1::regclass`, q("forced")); !got {
 		t.Error("source table lost FORCE ROW LEVEL SECURITY")
+	}
+
+	// Verify notices a changed row and a changed right on the target.
+	stx, err := e.dev.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applySettings(ctx, stx, "SET LOCAL search_path = pg_catalog, pg_temp", "SET LOCAL row_security = off"); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := readSource(ctx, stx, s, id)
+	_ = stx.Rollback(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The target gained an items row above; take it out so only the
+	// tampering below differs.
+	for _, stmt := range []string{
+		`DELETE FROM ` + q("items") + ` WHERE id > 2`,
+		`DELETE FROM ` + q("profiles") + ` WHERE name = 'cy'`,
+		`SELECT setval('` + s + `.profiles_id_seq', ` + itoa(srcSeq) + `, true)`,
+		`SELECT setval('` + s + `.items_id_seq', 2, true)`,
+	} {
+		if _, err := dconn.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := verify(ctx, dconn, s, plan, res); err != nil {
+		t.Fatalf("verify right after the copy: %v", err)
+	}
+	if _, err := dconn.Exec(ctx, `UPDATE `+q("items")+` SET title = 'changed' WHERE id = 1;
+		GRANT INSERT ON `+q("profiles")+` TO eurobase_gateway`); err != nil {
+		t.Fatal(err)
+	}
+	err = verify(ctx, dconn, s, plan, res)
+	if !errors.Is(err, ErrVerify) || !strings.Contains(err.Error(), "table items") || !strings.Contains(err.Error(), "right only on the target: profiles") {
+		t.Fatalf("verify after tampering: %v", err)
 	}
 
 	// A second Copy refuses: the target holds the finished copy.
@@ -304,8 +366,18 @@ func TestCopy_TargetGuard_DB(t *testing.T) {
 		t.Fatalf("the target's users = %d, want 1 (left alone)", got)
 	}
 
-	// An unfinished copy of this project: started over.
-	if _, err := dconn.Exec(ctx, `INSERT INTO public.eurobase_upgrade_copies (schema_name, project_id) VALUES ($1, $2)`, s, id); err != nil {
+	// An unfinished copy of this project that started before that row
+	// was written: traffic reached the target since, so no restart.
+	if _, err := dconn.Exec(ctx, `INSERT INTO public.eurobase_upgrade_copies (schema_name, project_id, started_at) VALUES ($1, $2, now() - interval '1 hour')`, s, id); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Copy(ctx, Source{Pool: e.dev, PgDump: e.pgDump}, Target{OwnerDSN: e.dstOwnerURL, PgRestore: e.pgRestore},
+		Options{ProjectID: id, TempDir: t.TempDir()})
+	if !errors.Is(err, ErrTargetNotEmpty) {
+		t.Fatalf("restart over newer writes: err = %v, want ErrTargetNotEmpty", err)
+	}
+	// Started after the row: the row is the earlier attempt's, start over.
+	if _, err := dconn.Exec(ctx, `UPDATE public.eurobase_upgrade_copies SET started_at = now() WHERE schema_name = $1`, s); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Copy(ctx, Source{Pool: e.dev, PgDump: e.pgDump}, Target{OwnerDSN: e.dstOwnerURL, PgRestore: e.pgRestore},
@@ -331,12 +403,15 @@ func TestInspect_Blocking_DB(t *testing.T) {
 		`CREATE FUNCTION `+q("on_user")+`() RETURNS trigger LANGUAGE plpgsql AS $f$BEGIN RETURN NEW; END$f$`,
 		`CREATE TRIGGER on_user AFTER INSERT ON `+q("users")+` FOR EACH ROW EXECUTE FUNCTION `+q("on_user")+`()`,
 		`CREATE POLICY extra ON `+q("users")+` USING (true)`,
+		`ALTER TABLE `+q("users")+` ADD COLUMN nickname text`,
 		`SET LOCAL ROLE `+ddl,
 		`CREATE TABLE `+q("t")+` (id int DEFAULT public.copytest_helper())`,
 		`ALTER TABLE `+q("t")+` ENABLE ROW LEVEL SECURITY`,
 		`CREATE POLICY ddl_only ON `+q("t")+` TO `+ddl+` USING (true)`,
 		`CREATE FUNCTION `+q("sneaky")+`() RETURNS void LANGUAGE plpgsql AS $f$BEGIN EXECUTE 'SET ROLE eurobase_migrator'; END$f$`,
 		`CREATE FUNCTION `+q("definer")+`() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'`,
+		`CREATE FUNCTION `+q("calls_public")+`() RETURNS int LANGUAGE plpgsql AS $f$BEGIN RETURN public.copytest_helper() + public.is_service_role()::int; END$f$`,
+		`CREATE TABLE `+q("blobs")+` (id int, data oid)`,
 	)
 	t.Cleanup(func() {
 		_, _ = e.admin.Exec(context.Background(), `DROP SCHEMA IF EXISTS `+ident(s)+` CASCADE; DROP FUNCTION IF EXISTS public.copytest_helper()`)
@@ -353,6 +428,7 @@ func TestInspect_Blocking_DB(t *testing.T) {
 	for _, want := range []string{
 		"size/block", "dependency/block", "policy_role/block", "function_role/block",
 		"vault_legacy_key/block", "system_trigger/block", "system_policy/warn", "owner_rights/warn",
+		"system_column/block", "large_object/warn", "body_reference/warn",
 	} {
 		if !codes[want] {
 			t.Errorf("missing finding %s; got %+v", want, rep.Findings)
@@ -388,6 +464,38 @@ func TestCheckProject_DB(t *testing.T) {
 	}
 	if !got["maintenance"] || !got["export_running"] {
 		t.Fatalf("findings %+v, want maintenance and export_running blocking", fs)
+	}
+
+	// At the freeze the upgrade asks: its own maintenance mode and new
+	// database don't count; the export still does.
+	var upgradeID string
+	if err := e.admin.QueryRow(ctx, `
+WITH db AS (
+    INSERT INTO project_databases (project_id, provider, provider_instance_id, host, port, database_name, username, password_ciphertext, password_nonce, state)
+    VALUES ($1, 'scaleway', 'i-`+id[:8]+`', 'h', 5432, 'rdb', 'eurobase_owner', '\x00', '\x00', 'active') RETURNING id)
+INSERT INTO project_upgrades (project_id, from_plan, to_plan, state, project_database_id)
+SELECT $1, 'free', 'pro_plus', 'copying', id FROM db RETURNING id::text`, id).Scan(&upgradeID); err != nil {
+		t.Fatal(err)
+	}
+	fs, err = CheckProject(ctx, e.dev, id, upgradeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = map[string]bool{}
+	for _, f := range fs {
+		got[f.Code] = true
+	}
+	if got["maintenance"] || got["has_database"] || got["upgrade_running"] || !got["export_running"] {
+		t.Fatalf("at the freeze: findings %+v, want only export_running", fs)
+	}
+	// Without the upgrade id the new database blocks.
+	fs, _ = CheckProject(ctx, e.dev, id, "")
+	got = map[string]bool{}
+	for _, f := range fs {
+		got[f.Code] = true
+	}
+	if !got["has_database"] || !got["upgrade_running"] {
+		t.Fatalf("without the upgrade: findings %+v, want has_database and upgrade_running", fs)
 	}
 
 	if _, err := CheckProject(ctx, e.dev, "00000000-0000-4000-8000-000000000000", ""); !errors.Is(err, ErrProjectNotFound) {
@@ -458,7 +566,24 @@ func TestSystemTableParity_DB(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	onlyShared, onlyDedicated := diff(shape(conn), shape(dconn))
+	sharedShape, dedicatedShape := shape(conn), shape(dconn)
+	onlyShared, onlyDedicated := diff(sharedShape, dedicatedShape)
+	// Inspect's list of system-table columns matches both.
+	var cols []string
+	for _, l := range sharedShape {
+		if strings.HasPrefix(l, "column ") {
+			cols = append(cols, strings.Fields(l)[1])
+		}
+	}
+	var want []string
+	for tbl, cs := range systemColumns {
+		for _, c := range cs {
+			want = append(want, tbl+"."+c)
+		}
+	}
+	if a, b := diff(cols, want); len(a)+len(b) > 0 {
+		t.Errorf("systemColumns is out of date: in the schema only %v, in the list only %v", a, b)
+	}
 	for _, l := range onlyShared {
 		t.Errorf("only on the shared cluster: %s", l)
 	}
@@ -466,3 +591,5 @@ func TestSystemTableParity_DB(t *testing.T) {
 		t.Errorf("only on a database of its own: %s", l)
 	}
 }
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }

@@ -99,26 +99,61 @@ func inventory(ctx context.Context, q interface {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// verify compares the target with the source snapshot: rows per table,
-// sequence values, and the schema's objects.
-func verify(ctx context.Context, stx pgx.Tx, dconn *pgx.Conn, schema string, plan *sourcePlan, res *Result) error {
-	dtx, err := dconn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+// verify compares the target with what was read from the source
+// snapshot: every table's rows (count and checksum), sequence values,
+// column types, the schema's objects, the rights of the SDK role, the
+// function role and PUBLIC, and the bootstrap functions' bodies.
+//
+// It runs in a transaction that is rolled back: tables with FORCE ROW
+// LEVEL SECURITY are read in a savepoint that switches it off, since the
+// instance owner isn't a superuser and its own policies would filter the
+// count (row_security = off makes any other filtering an error instead).
+func verify(ctx context.Context, dconn *pgx.Conn, schema string, plan *sourcePlan, res *Result) error {
+	dtx, err := dconn.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("upgradecopy: verify: begin: %w", err)
 	}
-	defer dtx.Rollback(ctx) //nolint:errcheck
-	if _, err := dtx.Exec(ctx, "SET LOCAL search_path = pg_catalog, pg_temp"); err != nil {
+	defer dtx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
+	if err := applySettings(ctx, dtx,
+		"SET LOCAL search_path = pg_catalog, pg_temp",
+		"SET LOCAL row_security = off",
+		"SET LOCAL lock_timeout = '10s'",
+	); err != nil {
 		return fmt.Errorf("upgradecopy: verify: %w", err)
 	}
 
 	var problems []string
+	cols := map[string][]string{}
+	for _, t := range plan.tables {
+		cols[t.name] = t.columns
+	}
 	for _, t := range res.Tables {
-		var n int64
-		if err := dtx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM ONLY %s`, qualified(schema, t.Table))).Scan(&n); err != nil {
+		var forced bool
+		if err := dtx.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid = $1::regclass`, qualified(schema, t.Table)).Scan(&forced); err != nil {
 			return fmt.Errorf("upgradecopy: verify %s: %w", t.Table, err)
 		}
-		if n != t.Rows {
-			problems = append(problems, fmt.Sprintf("table %s: %d rows on the source, %d on the target", t.Table, t.Rows, n))
+		reader := dtx
+		if forced {
+			sp, err := dtx.Begin(ctx)
+			if err != nil {
+				return fmt.Errorf("upgradecopy: verify %s: %w", t.Table, err)
+			}
+			if _, err := sp.Exec(ctx, "ALTER TABLE "+qualified(schema, t.Table)+" NO FORCE ROW LEVEL SECURITY"); err != nil {
+				_ = sp.Rollback(ctx)
+				return fmt.Errorf("upgradecopy: verify %s: %w", t.Table, err)
+			}
+			reader = sp
+		}
+		h, err := readHash(ctx, reader, schema, t.Table, cols[t.Table])
+		if forced {
+			_ = reader.Rollback(ctx)
+		}
+		if err != nil {
+			return fmt.Errorf("upgradecopy: verify %s: %w", t.Table, err)
+		}
+		if h.rows != t.Rows || h.sum != t.Checksum {
+			problems = append(problems, fmt.Sprintf("table %s: %d rows on the source, %d on the target (checksums %s)",
+				t.Table, t.Rows, h.rows, map[bool]string{true: "match", false: "differ"}[h.sum == t.Checksum]))
 		}
 	}
 	for _, s := range plan.sequences {
@@ -132,24 +167,49 @@ func verify(ctx context.Context, stx pgx.Tx, dconn *pgx.Conn, schema string, pla
 		}
 	}
 
-	srcObjs, err := inventory(ctx, stx, schema, plan.systemTables)
-	if err != nil {
-		return fmt.Errorf("upgradecopy: verify: source objects: %w", err)
+	compare := func(what string, src []string, read func() ([]string, error)) error {
+		dst, err := read()
+		if err != nil {
+			return fmt.Errorf("upgradecopy: verify: target %s: %w", what, err)
+		}
+		onlySrc, onlyDst := diff(src, dst)
+		for _, o := range onlySrc {
+			problems = append(problems, what+" missing on the target: "+o)
+		}
+		for _, o := range onlyDst {
+			problems = append(problems, what+" only on the target: "+o)
+		}
+		return nil
 	}
-	dstObjs, err := inventory(ctx, dtx, schema, plan.systemTables)
-	if err != nil {
-		return fmt.Errorf("upgradecopy: verify: target objects: %w", err)
+	if err := compare("object", plan.inventory, func() ([]string, error) { return inventory(ctx, dtx, schema, plan.systemTables) }); err != nil {
+		return err
 	}
-	onlySrc, onlyDst := diff(srcObjs, dstObjs)
-	for _, o := range onlySrc {
-		problems = append(problems, "missing on the target: "+o)
+	if err := compare("right", plan.privileges, func() ([]string, error) {
+		return privileges(ctx, dtx, schema, plan.systemTables, plan.columnACLTables)
+	}); err != nil {
+		return err
 	}
-	for _, o := range onlyDst {
-		problems = append(problems, "only on the target: "+o)
+	if err := compare("bootstrap function", plan.bootstrapBodies, func() ([]string, error) { return bootstrapBodies(ctx, dtx, schema) }); err != nil {
+		return err
+	}
+	srcTypes := make([]string, 0, len(plan.columnTypes))
+	for k, v := range plan.columnTypes {
+		srcTypes = append(srcTypes, k+" "+v)
+	}
+	if err := compare("column", srcTypes, func() ([]string, error) {
+		m, err := columnTypes(ctx, dtx, schema)
+		out := make([]string, 0, len(m))
+		for k, v := range m {
+			out = append(out, k+" "+v)
+		}
+		return out, err
+	}); err != nil {
+		return err
 	}
 
 	if len(problems) > 0 {
 		const max = 20
+		sort.Strings(problems)
 		if len(problems) > max {
 			problems = append(problems[:max], fmt.Sprintf("… and %d more", len(problems)-max))
 		}

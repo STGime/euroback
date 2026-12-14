@@ -58,6 +58,23 @@ var standardSystemPolicies = map[string]bool{
 	"webauthn_challenges_policy": true,
 }
 
+// systemColumns are the columns provisioning gives each system table, on
+// the shared cluster and on a database of its own alike
+// (TestSystemTableParity_DB checks both against this list). A column a
+// project added to a system table (possible while console SQL ran as the
+// migrator) has nowhere to go on the new database.
+var systemColumns = map[string][]string{
+	"email_tokens":             {"attempts", "created_at", "expires_at", "id", "token_hash", "token_type", "used_at", "user_id"},
+	"refresh_tokens":           {"created_at", "expires_at", "id", "revoked_at", "token_hash", "user_id"},
+	"storage_objects":          {"content_type", "created_at", "id", "key", "metadata", "size_bytes", "uploaded_by"},
+	"storage_shared_prefixes":  {"created_at", "prefix", "visibility"},
+	"user_identities":          {"created_at", "id", "identity_data", "last_sign_in_at", "provider", "provider_user_id", "updated_at", "user_id"},
+	"user_passkey_credentials": {"aaguid", "attestation_type", "created_at", "credential_id", "flags", "id", "last_used_at", "nickname", "public_key", "sign_count", "transports", "user_id"},
+	"users":                    {"avatar_url", "banned_at", "created_at", "display_name", "email", "email_confirmed_at", "id", "last_sign_in_at", "locale", "metadata", "password_hash", "phone", "phone_confirmed_at", "provider", "provider_user_id", "updated_at"},
+	"vault_secrets":            {"created_at", "description", "id", "key_version", "name", "nonce", "secret", "updated_at"},
+	"webauthn_challenges":      {"created_at", "expires_at", "id", "purpose", "session_data", "user_id"},
+}
+
 // sharedOnlyRoles are logins the shared cluster has and a dedicated
 // instance doesn't (with the project's _ddl role, added per schema).
 var sharedOnlyRoles = []string{"eurobase_migrator", "eurobase_developer", "eurobase_function_runner", "eurobase_api"}
@@ -172,6 +189,30 @@ func inspect(ctx context.Context, tx pgx.Tx, schema string, opts InspectOptions)
 		return nil, err
 	}
 	r.Findings = append(r.Findings, sysFindings...)
+
+	// Large objects: only their oids would move (pg_dump --schema leaves
+	// pg_largeobject out).
+	lobs, err := strings1(ctx, tx, `
+SELECT c.relname || '.' || a.attname FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+ WHERE c.relnamespace = $1::regnamespace AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
+   AND (a.atttypid = 'oid'::regtype OR format_type(a.atttypid, NULL) IN ('lo', 'public.lo'))
+ ORDER BY 1`, schema)
+	if err != nil {
+		return nil, fmt.Errorf("inspect: large objects: %w", err)
+	}
+	for _, l := range lobs {
+		add(warn("large_object", "column %s holds oids; large objects aren't copied", l))
+	}
+
+	// Function bodies naming functions in public that a database of its
+	// own doesn't have (pg_depend doesn't see into bodies).
+	bodyRefs, err := publicBodyReferences(ctx, tx, schema)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range bodyRefs {
+		add(warn("body_reference", "%s", b))
+	}
 
 	// Objects that run with their owner's rights. On the new database
 	// their owner is the instance owner, which owns the tables.
@@ -354,6 +395,30 @@ SELECT p.oid::regprocedure::text,
 // (the new database has the standard ones) and reported.
 func systemTableChanges(ctx context.Context, tx pgx.Tx, schema string, system []string) ([]Finding, error) {
 	var out []Finding
+	cols, err := columnTypes(ctx, tx, schema)
+	if err != nil {
+		return nil, fmt.Errorf("inspect: system columns: %w", err)
+	}
+	known := map[string]bool{}
+	for t, cs := range systemColumns {
+		for _, c := range cs {
+			known[t+"."+c] = true
+		}
+	}
+	isSystem := map[string]bool{}
+	for _, t := range system {
+		isSystem[t] = true
+	}
+	var extra []string
+	for k := range cols {
+		if t, _, ok := strings.Cut(k, "."); ok && isSystem[t] && !known[k] {
+			extra = append(extra, k)
+		}
+	}
+	sort.Strings(extra)
+	for _, k := range extra {
+		out = append(out, block("system_column", "column %s was added to a system table; a database of its own doesn't have it", k))
+	}
 	rows, err := tx.Query(ctx, `
 SELECT c.relname, t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
  WHERE c.relnamespace = $1::regnamespace AND c.relname = ANY($2) AND NOT t.tgisinternal
@@ -464,4 +529,60 @@ func humanBytes(n int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+// publicBodyReferences lists functions of the schema whose bodies name a
+// function in public that a database of its own doesn't have.
+func publicBodyReferences(ctx context.Context, tx pgx.Tx, schema string) ([]string, error) {
+	rows, err := tx.Query(ctx, `
+SELECT p.oid::regprocedure::text, COALESCE(p.prosrc, '') FROM pg_proc p
+ WHERE p.pronamespace = $1::regnamespace
+   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+ ORDER BY 1`, schema)
+	if err != nil {
+		return nil, fmt.Errorf("inspect: function bodies: %w", err)
+	}
+	type fn struct{ name, src string }
+	var fns []fn
+	for rows.Next() {
+		var f fn
+		if err := rows.Scan(&f.name, &f.src); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		fns = append(fns, f)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Functions in public that a dedicated instance has too.
+	allowed := map[string]bool{}
+	for _, f := range dedicatedPublicFunctions {
+		allowed[f] = true
+	}
+	extFns, err := strings1(ctx, tx, `
+SELECT DISTINCT p.proname::text FROM pg_proc p
+  JOIN pg_depend d ON d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
+  JOIN pg_extension e ON e.oid = d.refobjid
+ WHERE p.pronamespace = 'public'::regnamespace AND e.extname = ANY($1)`, allowedPublicExtensions)
+	if err != nil {
+		return nil, fmt.Errorf("inspect: extension functions: %w", err)
+	}
+	for _, f := range extFns {
+		allowed[f] = true
+	}
+	var out []string
+	for _, f := range fns {
+		seen := map[string]bool{}
+		for _, m := range publicRefRE.FindAllStringSubmatch(f.src, -1) {
+			name := strings.ToLower(m[1])
+			if allowed[name] || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, fmt.Sprintf("function %s calls public.%s, which a database of its own may not have", f.name, name))
+		}
+	}
+	return out, nil
 }
