@@ -13,6 +13,7 @@
 	import LegacyProModal from '$lib/LegacyProModal.svelte';
 	import PasskeyNudge from '$lib/PasskeyNudge.svelte';
 	import SessionExpiryWarning from '$lib/SessionExpiryWarning.svelte';
+	import ApiWarnings from '$lib/ApiWarnings.svelte';
 
 	const BLUESKY_URL = 'https://bsky.app/profile/eurobasebaas.bsky.social';
 
@@ -367,6 +368,7 @@
 		<main class="flex-1 p-4 sm:p-6 lg:p-8 min-w-0 overflow-x-auto md:overflow-hidden">
 			<SessionExpiryWarning />
 			<PasskeyNudge />
+			<ApiWarnings />
 			{@render children()}
 		</main>
 	</div>

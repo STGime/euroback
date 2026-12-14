@@ -632,7 +632,8 @@ func (e *MigrationExecutor) ApplyDedicated(ctx context.Context, ded *pgxpool.Poo
 		if _, err := dtx.Exec(ctx, "SET LOCAL statement_timeout = '60s'"); err != nil {
 			return false, fmt.Errorf("set statement_timeout: %w", err)
 		}
-		if err := withOwnerRightsGuard(ctx, dtx, schemaName, func() error {
+		// A database of the project's own: expansion warnings, never refusals.
+		if err := withOwnerRightsGuard(WithDedicatedDB(ctx), dtx, schemaName, func() error {
 			if _, err := dconn.Conn().PgConn().Exec(ctx, sqlText).ReadAll(); err != nil {
 				return fmt.Errorf("migration failed: %w", err)
 			}

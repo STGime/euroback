@@ -809,6 +809,8 @@ export class EurobaseAPI {
 			throw new APIError(res.status, body || res.statusText);
 		}
 
+		emitAPIWarnings(res);
+
 		// Handle 204 No Content
 		if (res.status === 204) return undefined as unknown as T;
 
@@ -3908,4 +3910,33 @@ export const api = new EurobaseAPI();
 /** `?locale=xx` for the email template routes; nothing for all languages. */
 function localeQuery(locale: string): string {
 	return locale ? `?locale=${encodeURIComponent(locale)}` : '';
+}
+
+/** One warning the gateway returned next to a successful result. */
+export interface APIWarning {
+	code: string;
+	table?: string;
+	estimate?: number;
+	message: string;
+}
+
+/** Window event that carries the warnings of a response (ApiWarnings.svelte shows them). */
+export const API_WARNINGS_EVENT = 'eurobase:api-warnings';
+
+/**
+ * Reads X-Eurobase-Warnings (a JSON array) from a successful response and
+ * dispatches it as API_WARNINGS_EVENT. Malformed values are ignored.
+ */
+export function emitAPIWarnings(res: Response): void {
+	if (typeof window === 'undefined') return;
+	const raw = res.headers.get('X-Eurobase-Warnings');
+	if (!raw) return;
+	try {
+		const list = JSON.parse(raw) as APIWarning[];
+		if (Array.isArray(list) && list.length > 0) {
+			window.dispatchEvent(new CustomEvent<APIWarning[]>(API_WARNINGS_EVENT, { detail: list }));
+		}
+	} catch {
+		/* not JSON: ignore */
+	}
 }
