@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/eurobase/euroback/internal/audit"
@@ -189,6 +190,30 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 			consoleURL = "https://console.eurobase.app"
 		}
 		sqlLog.OnRefusals = sqllog.DiscordRefusalAlert(os.Getenv("DISCORD_ALERTS_WEBHOOK"), consoleURL)
+	}
+	// Row-level-security expansion guard (RLS_EXPANSION_GUARD: off, log
+	// (default) or enforce). In log mode a change that would be refused is
+	// logged and alerted, at most once an hour per project schema.
+	{
+		alertURL := os.Getenv("DISCORD_ALERTS_WEBHOOK")
+		var mu sync.Mutex
+		lastAlert := map[string]time.Time{}
+		mode := query.RLSExpansionModeFromEnv()
+		query.ConfigureRLSExpansionGuard(mode, func(schema string, tables []string) {
+			mu.Lock()
+			if t, ok := lastAlert[schema]; ok && time.Since(t) < time.Hour {
+				mu.Unlock()
+				return
+			}
+			lastAlert[schema] = time.Now()
+			mu.Unlock()
+			tenant.PostDiscordAlert(alertURL, "rls_expansion", map[string]any{
+				"title":       "🟠 Deep row-level security: change would be refused",
+				"description": fmt.Sprintf("`%s`: %s (estimate above %d; RLS_EXPANSION_GUARD=log)", schema, strings.Join(tables, ", "), 500),
+				"color":       0xf59e0b,
+			})
+		})
+		slog.Info("rls expansion guard configured", "mode", string(mode))
 	}
 	// Superadmin passkey bypasses of an org's sso_required are audited
 	// wherever they're checked (tenant.ClaimsSatisfySSOFor).
@@ -1131,8 +1156,8 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 			// also sets WithDeveloperRole, so withDeveloperRole
 			// becomes redundant but kept for defence-in-depth if the
 			// context middleware ever gets reordered.
-			r.With(tenant.RequireMinRole("developer"), tenant.PlatformTenantContext(pool, developerPool, tenantPoolResolver), withDeveloperRole, attachDDLLogin(ddlLogin)).Mount("/schema/tables", query.HandleDDL(developerPool))
-			r.With(tenant.RequireMinRole("developer"), tenant.PlatformTenantContext(pool, developerPool, tenantPoolResolver), withDeveloperRole, attachDDLLogin(ddlLogin)).Mount("/schema/functions", query.HandleFunctions(developerPool))
+			r.With(tenant.RequireMinRole("developer"), tenant.PlatformTenantContext(pool, developerPool, tenantPoolResolver), withDeveloperRole, attachDDLLogin(ddlLogin)).With(query.WarningsMiddleware).Mount("/schema/tables", query.HandleDDL(developerPool))
+			r.With(tenant.RequireMinRole("developer"), tenant.PlatformTenantContext(pool, developerPool, tenantPoolResolver), withDeveloperRole, attachDDLLogin(ddlLogin)).With(query.WarningsMiddleware).Mount("/schema/functions", query.HandleFunctions(developerPool))
 			// Tenant-level versioned migrations (#190). Platform auth +
 			// developer role; each migration runs under a per-tenant LOGIN
 			// role the gateway connects as (see MigrationExecutor), so a
@@ -1145,7 +1170,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 			// settings variant keeps the history (a platform table)
 			// readable while the dedicated pool can't be opened; POST then
 			// answers 503 — never the shared cluster's schema.
-			r.With(tenant.RequireMinRole("developer"), tenant.PlatformTenantContextForSettings(pool, developerPool, tenantPoolResolver)).Mount("/migrations", query.HandleTenantMigrations(migrationExec, pool))
+			r.With(tenant.RequireMinRole("developer"), tenant.PlatformTenantContextForSettings(pool, developerPool, tenantPoolResolver)).With(query.WarningsMiddleware).Mount("/migrations", query.HandleTenantMigrations(migrationExec, pool))
 			r.With(tenant.RequireMinRole("developer")).Mount("/webhooks", webhook.Routes(pool, limitsSvc))
 			cronSvc := cron.NewCronService(pool)
 			// Test Run (#645): dry-run as the tenant login, like the worker.
@@ -1563,8 +1588,8 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				// (closes #50). HandlePlatformSQL{,Transaction} can run
 				// arbitrary SQL including DDL, so they belong in the
 				// "Edit data, schema, functions" row.
-				r.With(tenant.RequireMinRole("developer")).Post("/sql", query.HandlePlatformSQL(queryEngine))
-				r.With(tenant.RequireMinRole("developer")).Post("/sql/transaction", query.HandlePlatformSQLTransaction(queryEngine))
+				r.With(tenant.RequireMinRole("developer"), query.WarningsMiddleware).Post("/sql", query.HandlePlatformSQL(queryEngine))
+				r.With(tenant.RequireMinRole("developer"), query.WarningsMiddleware).Post("/sql/transaction", query.HandlePlatformSQLTransaction(queryEngine))
 				r.With(tenant.RequireMinRole("viewer")).Get("/{table}", query.HandleTableGet(queryEngine))
 				r.With(tenant.RequireMinRole("viewer")).Get("/{table}/{id}", query.HandleTableGetByID(queryEngine))
 				r.With(tenant.RequireMinRole("developer")).Post("/{table}", query.HandleTableInsert(queryEngine, publisher))

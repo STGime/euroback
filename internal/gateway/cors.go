@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/eurobase/euroback/internal/auth"
+	"github.com/eurobase/euroback/internal/query"
 	"github.com/eurobase/euroback/internal/tenant"
 )
 
@@ -81,6 +82,8 @@ func NewCORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler 
 
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			// Lets the console read warnings next to a successful result.
+			w.Header().Set("Access-Control-Expose-Headers", query.WarningsHeader)
 			w.Header().Set("Vary", "Origin")
 
 			if r.Method == http.MethodOptions {

@@ -347,7 +347,7 @@ func TestOwnerRightsObjectsAuthorization_DB(t *testing.T) {
 	// The platform (superuser here; eurobase_migrator members in prod) may
 	// list any schema.
 	var m int
-	if err := pool.QueryRow(ctx, `SELECT count(*)::int FROM public.owner_rights_objects($1) WHERE kind <> 'extensions'`, a).Scan(&m); err != nil || m != 1 {
+	if err := pool.QueryRow(ctx, `SELECT count(*)::int FROM public.owner_rights_objects($1) WHERE kind <> 'extensions' AND kind NOT LIKE 'rls\_%'`, a).Scan(&m); err != nil || m != 1 {
 		t.Fatalf("platform: got %d, %v", m, err)
 	}
 }

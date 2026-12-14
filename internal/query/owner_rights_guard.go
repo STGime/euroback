@@ -42,25 +42,25 @@ type guardedObject struct {
 // changed search_path (e.g. inside a DO block) and defined operators in
 // its own schema, so the query runs with only pg_catalog on the path and
 // the previous path is restored afterwards. View options are read in Go.
-func ownerRightsObjects(ctx context.Context, tx pgx.Tx, schemaName string) (map[string]guardedObject, error) {
+func ownerRightsObjects(ctx context.Context, tx pgx.Tx, schemaName string) (map[string]guardedObject, *rlsGraph, error) {
 	var prevPath string
 	if err := tx.QueryRow(ctx, "SELECT pg_catalog.current_setting('search_path')").Scan(&prevPath); err != nil {
-		return nil, fmt.Errorf("list objects: %w", err)
+		return nil, nil, fmt.Errorf("list objects: %w", err)
 	}
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path TO pg_catalog, pg_temp"); err != nil {
-		return nil, fmt.Errorf("list objects: %w", err)
+		return nil, nil, fmt.Errorf("list objects: %w", err)
 	}
-	objs, err := queryOwnerRightsObjects(ctx, tx, schemaName)
+	objs, graph, err := queryOwnerRightsObjects(ctx, tx, schemaName)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if _, err := tx.Exec(ctx, "SELECT pg_catalog.set_config('search_path', $1, true)", prevPath); err != nil {
-		return nil, fmt.Errorf("list objects: %w", err)
+		return nil, nil, fmt.Errorf("list objects: %w", err)
 	}
-	return objs, nil
+	return objs, graph, nil
 }
 
-func queryOwnerRightsObjects(ctx context.Context, tx pgx.Tx, schemaName string) (map[string]guardedObject, error) {
+func queryOwnerRightsObjects(ctx context.Context, tx pgx.Tx, schemaName string) (map[string]guardedObject, *rlsGraph, error) {
 	// On the shared cluster the tenant's own login has no catalog access:
 	// public.owner_rights_objects (000158) reads it for the caller's own
 	// schema. A dedicated (Team) database has no such helper; its owner
@@ -70,12 +70,12 @@ func queryOwnerRightsObjects(ctx context.Context, tx pgx.Tx, schemaName string) 
 	var viaHelper bool
 	if err := tx.QueryRow(ctx,
 		`SELECT pg_catalog.to_regprocedure('public.owner_rights_objects(text)') IS NOT NULL`).Scan(&viaHelper); err != nil {
-		return nil, fmt.Errorf("list objects: %w", err)
+		return nil, nil, fmt.Errorf("list objects: %w", err)
 	}
 	if viaHelper {
 		rows, err := tx.Query(ctx, `SELECT kind, key, name, options FROM public.owner_rights_objects($1)`, schemaName)
 		if err != nil {
-			return nil, fmt.Errorf("list objects: %w", err)
+			return nil, nil, fmt.Errorf("list objects: %w", err)
 		}
 		return collectOwnerRightsObjects(rows)
 	}
@@ -100,23 +100,52 @@ func queryOwnerRightsObjects(ctx context.Context, tx pgx.Tx, schemaName string) 
 		  FROM pg_catalog.pg_rewrite r
 		  JOIN pg_catalog.pg_class c ON c.oid = r.ev_class
 		 WHERE c.relnamespace = (SELECT oid FROM ns) AND r.rulename <> '_RETURN'
-		   AND r.ev_enabled <> 'D'`, schemaName)
+		   AND r.ev_enabled <> 'D'
+		UNION ALL
+		-- The policy graph, as public.owner_rights_objects returns it (000187).
+		SELECT 'rls_table', c.oid::text, c.relname, ARRAY[c.relrowsecurity::text]
+		  FROM pg_catalog.pg_class c
+		 WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p')
+		UNION ALL
+		SELECT 'rls_policy', p.oid::text, c.relname,
+		       ARRAY[c.oid::text, p.polcmd::text,
+		             coalesce((SELECT pg_catalog.string_agg(m[1], ',') FROM pg_catalog.regexp_matches(coalesce(p.polqual::text, ''),
+		                       ':rtekind 0 :relid (\d+)', 'g') AS m), ''),
+		             coalesce((SELECT pg_catalog.string_agg(m[1], ',') FROM pg_catalog.regexp_matches(coalesce(p.polwithcheck::text, ''),
+		                       ':rtekind 0 :relid (\d+)', 'g') AS m), '')]
+		  FROM pg_catalog.pg_policy p
+		  JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+		 WHERE c.relnamespace = (SELECT oid FROM ns)
+		UNION ALL
+		SELECT 'rls_view', c.oid::text, c.relname,
+		       ARRAY[coalesce((SELECT pg_catalog.string_agg(m[1], ',')
+		                         FROM pg_catalog.pg_rewrite r,
+		                              pg_catalog.regexp_matches(r.ev_action::text, ':rtekind 0 :relid (\d+)', 'g') AS m
+		                        WHERE r.ev_class = c.oid AND r.rulename = '_RETURN'), '')]
+		  FROM pg_catalog.pg_class c
+		 WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('v', 'm')`, schemaName)
 	if err != nil {
-		return nil, fmt.Errorf("list objects: %w", err)
+		return nil, nil, fmt.Errorf("list objects: %w", err)
 	}
 	return collectOwnerRightsObjects(rows)
 }
 
 // collectOwnerRightsObjects reads (kind, key, name, options) rows; views
-// that apply RLS (security_invoker) are left out.
-func collectOwnerRightsObjects(rows pgx.Rows) (map[string]guardedObject, error) {
+// that apply RLS (security_invoker) are left out. The rls_* rows (000187)
+// make up the policy graph; without them (helper from before 000187) the
+// graph is empty and the expansion check finds nothing.
+func collectOwnerRightsObjects(rows pgx.Rows) (map[string]guardedObject, *rlsGraph, error) {
 	defer rows.Close()
 	out := map[string]guardedObject{}
+	graph := newRLSGraph()
 	for rows.Next() {
 		var kind, key, name string
 		var options []string
 		if err := rows.Scan(&kind, &key, &name, &options); err != nil {
-			return nil, fmt.Errorf("list objects: %w", err)
+			return nil, nil, fmt.Errorf("list objects: %w", err)
+		}
+		if graph.add(kind, key, name, options) {
+			continue
 		}
 		if kind == "view" && securityInvokerOn(options) {
 			continue
@@ -124,9 +153,9 @@ func collectOwnerRightsObjects(rows pgx.Rows) (map[string]guardedObject, error) 
 		out[kind+":"+key] = guardedObject{kind: kind, name: name}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list objects: %w", err)
+		return nil, nil, fmt.Errorf("list objects: %w", err)
 	}
-	return out, nil
+	return out, graph, nil
 }
 
 // securityInvokerOn reports whether a view's reloptions turn
@@ -149,16 +178,18 @@ func securityInvokerOn(options []string) bool {
 
 // withOwnerRightsGuard runs fn and then refuses the request if fn left an
 // object in schemaName that runs with its owner's rights and wasn't there
-// (unchanged) before. fn's error is returned unchanged.
+// (unchanged) before, or made a table's row-level security expand too far
+// (checkRLSExpansion: refused on the shared cluster, a warning on a
+// database of the project's own). fn's error is returned unchanged.
 func withOwnerRightsGuard(ctx context.Context, tx pgx.Tx, schemaName string, fn func() error) error {
-	before, err := ownerRightsObjects(ctx, tx, schemaName)
+	before, beforeGraph, err := ownerRightsObjects(ctx, tx, schemaName)
 	if err != nil {
 		return err
 	}
 	if err := fn(); err != nil {
 		return err
 	}
-	after, err := ownerRightsObjects(ctx, tx, schemaName)
+	after, afterGraph, err := ownerRightsObjects(ctx, tx, schemaName)
 	if err != nil {
 		return err
 	}
@@ -194,7 +225,7 @@ func withOwnerRightsGuard(ctx context.Context, tx pgx.Tx, schemaName string, fn 
 			"Without it, reading the view skips the row-level security of the tables it reads",
 			quoteList(found["view"]), pgx.Identifier{found["view"][0]}.Sanitize())
 	}
-	return nil
+	return checkRLSExpansion(ctx, schemaName, beforeGraph, afterGraph)
 }
 
 func quoteList(names []string) string {

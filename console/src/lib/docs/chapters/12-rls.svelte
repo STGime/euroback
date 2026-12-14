@@ -147,6 +147,25 @@ create policy "read profiles" on app_profiles
 					This works the same on every plan.
 				</p>
 
+				<h3 id="rls-nested" class="text-lg font-semibold text-gray-900 mt-6 scroll-mt-20">Nested policies</h3>
+				<p class="text-sm text-gray-700 leading-relaxed">
+					When a query reads a table with RLS, Postgres adds that table&rsquo;s policies to the query. If a policy reads another table with RLS (<code class="bg-gray-100 rounded px-1">exists (select &hellip; from other_table)</code>), that table&rsquo;s policies are added too, and so on down the chain. All of this happens before the query runs, and every level multiplies the work: a chain of twelve tables that each check the previous one can take hundreds of megabytes of memory just to plan a single read.
+				</p>
+				<p class="text-sm text-gray-700 leading-relaxed mt-2">
+					Eurobase estimates how far reading each table expands: every reference to a table with RLS in a policy counts twice its own estimate, every other table counts one. On Free and Pro (shared database) the limit is <strong>500</strong>: a change that takes a table above it can be refused, with the table name and its estimate. Changes that keep it the same or lower it are fine. A table or view that is dropped and created again counts as new, so when you rework a chain, do it in one migration or one transaction, or use <code class="bg-gray-100 rounded px-1">create or replace</code>. On Pro+ and Team (a database of your own) nothing is refused; the console shows a warning instead. A table whose existing policies are far over the limit can have its policies paused by us. Reads and writes by app users then fail with &ldquo;row-level security on this table is paused&rdquo;, while you keep full access in the console. Flatten the chain and ask support to restore the policies.
+				</p>
+				<p class="text-sm text-gray-700 leading-relaxed mt-2">
+					To flatten a chain:
+				</p>
+				<ul class="text-sm text-gray-700 leading-relaxed mt-2 list-disc pl-5 space-y-1">
+					<li><strong>Check access against &ldquo;who may&rdquo; tables, not other data tables.</strong> Like <code class="bg-gray-100 rounded px-1">team_coaches</code> above: a small table whose policy only reads its own rows (<code class="bg-gray-100 rounded px-1">user_id = auth_uid()</code>). A policy that joins two such tables stays cheap however many data tables use it. A policy that reads <code class="bg-gray-100 rounded px-1">matches</code>, whose policy reads <code class="bg-gray-100 rounded px-1">seasons</code>, whose policy reads <code class="bg-gray-100 rounded px-1">teams</code>&hellip; is the expensive shape.</li>
+					<li><strong>Or move the check into a function.</strong> A policy that calls a function (<code class="bg-gray-100 rounded px-1">using (can_read_team(team_id))</code>, a plain <code class="bg-gray-100 rounded px-1">language sql stable</code> function that reads the membership tables) isn&rsquo;t expanded into the query: the function runs as the caller, so the policies on the tables it reads still apply, but it is planned on its own. It runs per row, so keep it to indexed lookups.</li>
+					<li><strong>Copy the key you check on.</strong> If a <code class="bg-gray-100 rounded px-1">goals</code> row needs its match&rsquo;s team for the check, store <code class="bg-gray-100 rounded px-1">team_id</code> on <code class="bg-gray-100 rounded px-1">goals</code> too (set it in the insert, or from a trigger), so the policy reads <code class="bg-gray-100 rounded px-1">team_coaches</code> directly instead of going through <code class="bg-gray-100 rounded px-1">matches</code>.</li>
+				</ul>
+				<p class="text-sm text-gray-700 leading-relaxed mt-2">
+					The RLS audit (Database &rarr; RLS audit) lists your tables&rsquo; policies; the refusal message names the table to start with.
+				</p>
+
 				<h3 class="text-lg font-semibold text-gray-900 mt-6">Full example: secure a tasks table</h3>
 				<p class="text-sm text-gray-700 leading-relaxed">
 					Follow these steps to create a table where each user can only see and manage their own rows.
