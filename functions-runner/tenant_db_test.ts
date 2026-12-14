@@ -154,6 +154,10 @@ Deno.test("invalidate during a lease closes the client once the lease is release
 Deno.test("isBrokenConnection", () => {
   // PgBouncer after the server connection died, server shutdown.
   assert(isBrokenConnection({ code: "08P01", severity: "FATAL", message: "server conn crashed?" }));
+  // PgBouncer's own errors may carry only the localized severity.
+  assert(isBrokenConnection({ code: "08P01", severity_local: "FATAL", message: "server conn crashed?" }));
+  assert(isBrokenConnection({ code: "ECONNABORTED" }));
+  assert(isBrokenConnection({ code: "ENOTCONN" }));
   assert(isBrokenConnection({ code: "57P01", severity: "FATAL", severity_local: "FATAL" }));
   // The driver's own connection errors.
   assert(isBrokenConnection({ code: "CONNECTION_CLOSED" }));

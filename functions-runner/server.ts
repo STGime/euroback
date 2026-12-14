@@ -499,7 +499,12 @@ async function executeFunction(
           }
           throw err;
         }
-        if (isConnectionDrop(err) && attempt === 1) {
+        // A connection that closed or ended with a FATAL before any SQL
+        // ran is retried once on a new client (login failures and a busy
+        // pooler are FATAL too, but get their own answers below).
+        const droppedBeforeStart = isConnectionDrop(err) ||
+          (isBrokenConnection(err) && !isLoginError(err) && !isPoolerBusyError(err));
+        if (droppedBeforeStart && attempt === 1) {
           lease?.invalidate();
           console.warn(`[tenant-db] connection for ${funcRole} dropped before the transaction; retrying once`);
           continue;
