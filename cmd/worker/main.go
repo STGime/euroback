@@ -384,6 +384,17 @@ func main() {
 						slog.Info("dedicated: pgcrypto installed", "schema", schema)
 					}
 				}
+				// System-table columns newer than the instance's bootstrap
+				// (email_tokens.attempts: phone sign-in codes).
+				if ok, err := dbprovider.SystemColumnsReady(ctx, pool, schema); err != nil {
+					slog.Warn("dedicated: could not check system-table columns", "schema", schema, "error", err)
+				} else if !ok {
+					if err := dbprovider.EnsureSystemColumns(ctx, pool, schema); err != nil {
+						slog.Error("dedicated: system-table columns not added", "schema", schema, "error", err)
+					} else {
+						slog.Info("dedicated: system-table columns added", "schema", schema)
+					}
+				}
 				ready, err := dbprovider.FuncRoleReady(ctx, pool, schema)
 				if err != nil || ready {
 					return err

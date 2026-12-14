@@ -411,3 +411,50 @@ func PgcryptoReady(ctx context.Context, db interface {
 	err := db.QueryRow(ctx, `SELECT to_regnamespace('ext_pgcrypto') IS NOT NULL`).Scan(&ok)
 	return ok, err
 }
+
+// System-table columns and indexes the shared cluster's provisioning has
+// that dedicated instances bootstrapped before they were added lack
+// (000104: email_tokens.attempts, the phone-code guess counter, and its
+// lookup index). The worker's per-instance pass adds them.
+const systemColumnsReadySQL = `
+SELECT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_attribute
+     WHERE attrelid = to_regclass(quote_ident($1) || '.email_tokens')
+       AND attname = 'attempts' AND NOT attisdropped)
+   AND to_regclass(quote_ident($1) || '.idx_email_tokens_user_type_expires') IS NOT NULL`
+
+// SystemColumnsReady reports whether schema's system tables have the
+// columns and indexes EnsureSystemColumns adds.
+func SystemColumnsReady(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, schema string) (bool, error) {
+	var ok bool
+	err := db.QueryRow(ctx, systemColumnsReadySQL, schema).Scan(&ok)
+	return ok, err
+}
+
+// EnsureSystemColumns adds them, as the instance owner. Idempotent. The
+// column has a constant default, so adding it doesn't rewrite the table;
+// both statements wait at most 5 s for the table's lock (it's the
+// customer's database: the worker's next pass retries).
+func EnsureSystemColumns(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, schema string) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("ensure system columns: begin: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	table := pgx.Identifier{schema, "email_tokens"}.Sanitize()
+	for _, s := range []string{
+		`SET LOCAL lock_timeout = '5s'`,
+		`SET LOCAL statement_timeout = '60s'`,
+		`ALTER TABLE ` + table + ` ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0`,
+		`CREATE INDEX IF NOT EXISTS idx_email_tokens_user_type_expires ON ` + table + ` (user_id, token_type, expires_at DESC)`,
+	} {
+		if _, err := tx.Exec(ctx, s); err != nil {
+			return fmt.Errorf("ensure system columns: %w", err)
+		}
+	}
+	return tx.Commit(ctx)
+}

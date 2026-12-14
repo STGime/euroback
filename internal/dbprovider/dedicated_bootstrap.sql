@@ -288,11 +288,15 @@ BEGIN
             token_type  TEXT        NOT NULL CHECK (token_type IN (''verification'',''password_reset'',''magic_link'',''phone_verification'')),
             expires_at  TIMESTAMPTZ NOT NULL,
             used_at     TIMESTAMPTZ,
-            created_at  TIMESTAMPTZ DEFAULT now()
+            created_at  TIMESTAMPTZ DEFAULT now(),
+            -- Wrong guesses at a phone code (internal/sms), as on the
+            -- shared cluster (000104).
+            attempts    INT         NOT NULL DEFAULT 0
         )',
         v_schema_name, v_schema_name
     );
     EXECUTE format('CREATE INDEX idx_email_tokens_hash ON %I.email_tokens(token_hash)', v_schema_name);
+    EXECUTE format('CREATE INDEX idx_email_tokens_user_type_expires ON %I.email_tokens(user_id, token_type, expires_at DESC)', v_schema_name);
 
     EXECUTE format(
         'CREATE TABLE %I.storage_objects (
