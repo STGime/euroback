@@ -850,6 +850,27 @@ func main() {
 		})
 	}
 
+	// ── Memory of the managed PostgreSQL instances ──
+	// Every 30 s from the provider's metrics: alert ops when an instance's
+	// available memory drops to 20 % / 10 %, when it stops reporting, and
+	// once when it is back to normal. Off without COCKPIT_METRICS_URL /
+	// COCKPIT_METRICS_TOKEN (a read-only metrics token).
+	{
+		alertURL := os.Getenv("DISCORD_ALERTS_WEBHOOK")
+		workers.StartDBMemoryCheck(ctx, os.Getenv("COCKPIT_METRICS_URL"), os.Getenv("COCKPIT_METRICS_TOKEN"), func(title, description, level string) {
+			icon, color := "🟠 ", 0xf59e0b
+			switch level {
+			case "critical":
+				icon, color = "🔴 ", 0xdc2626
+			case "ok":
+				icon, color = "🟢 ", 0x16a34a
+			}
+			tenant.PostDiscordAlert(alertURL, "db_memory", map[string]any{
+				"title": icon + title, "description": description, "color": color,
+			})
+		})
+	}
+
 	// ── Missing dedicated database ──
 	// Hourly: a Pro+ / Team / Legal Team project whose provisioning job
 	// was never queued (CreateProject only logs a failed enqueue) gets it
