@@ -11,9 +11,13 @@ package workers
 // provider's metrics data source every 30 s and alerts ops:
 //
 //   - available memory at or below 20 % (warning) or 10 % (critical);
-//   - no fresh sample for an instance (the provider's own agent stops
-//     reporting when the instance is starved);
-//   - once, when an instance that alerted is back to normal.
+//   - no fresh sample for an instance for 120 s (samples arrive about
+//     once a minute; the provider's own agent stops reporting when the
+//     instance is starved), also when its series is gone altogether
+//     (once: a series gone for 50 min is forgotten, as for a deleted
+//     instance);
+//   - once, when an instance that alerted is back to normal (above 25 %
+//     available, so memory hovering around a threshold doesn't flap).
 //
 // It needs COCKPIT_METRICS_URL (the metrics data source URL) and
 // COCKPIT_METRICS_TOKEN (a read-only metrics token); without them it
@@ -39,9 +43,12 @@ const (
 	memCheckInterval    = 30 * time.Second
 	memWarnPercent      = 20 // available memory, % of total
 	memCriticalPercent  = 10
-	memStaleAfter       = 150 * time.Second // samples arrive about once a minute
+	memRecoverPercent   = 25 // an instance that alerted is normal again above this
+	memStaleAfter       = 120 * time.Second
+	memForgetAfter      = 50 * time.Minute // a series gone this long is dropped: one alert for a deleted instance
 	memRealertAfter     = time.Hour
 	memQueryTimeout     = 10 * time.Second
+	memFailureAlertN    = 10 // consecutive failed checks (5 min) before alerting
 	memMetricAvailable  = "rdb_instance_postgresql_node_memory_MemAvailable_bytes"
 	memMetricTotal      = "rdb_instance_postgresql_node_memory_MemTotal_bytes"
 	memResponseMaxBytes = 4 << 20
@@ -75,18 +82,24 @@ type memSample struct {
 	Available  float64 // bytes
 	Total      float64 // bytes
 	SampleAge  time.Duration
-	HasReading bool // false: only the age is known
+	HasReading bool // an available-memory sample exists
+}
+
+func (s memSample) percent() float64 {
+	if s.Total <= 0 {
+		return 100
+	}
+	return s.Available * 100 / s.Total
 }
 
 func memLevelFor(s memSample) memLevel {
-	if s.SampleAge > memStaleAfter {
+	if !s.HasReading || s.SampleAge > memStaleAfter {
 		return memStale
 	}
-	if !s.HasReading || s.Total <= 0 {
-		return memOK
+	if s.Total <= 0 {
+		return memOK // unknown total: never alert on the value
 	}
-	pct := s.Available * 100 / s.Total
-	switch {
+	switch pct := s.percent(); {
 	case pct <= memCriticalPercent:
 		return memCritical
 	case pct <= memWarnPercent:
@@ -98,7 +111,7 @@ func memLevelFor(s memSample) memLevel {
 
 // memAlerter decides what to send: an alert when the level rises or an
 // hour after the last one while it holds, and one recovery notice when an
-// instance that alerted is back to normal.
+// instance that alerted is back above memRecoverPercent.
 type memAlerter struct {
 	mu   sync.Mutex
 	last map[string]memAlertRecord // by instance id
@@ -114,12 +127,14 @@ func newMemAlerter() *memAlerter {
 	return &memAlerter{last: map[string]memAlertRecord{}, now: time.Now}
 }
 
-func (a *memAlerter) decide(instanceID string, level memLevel) (alert, recovered bool) {
+func (a *memAlerter) decide(instanceID string, level memLevel, percent float64) (alert, recovered bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	prev, ok := a.last[instanceID]
 	if level == memOK {
-		if ok {
+		// Hysteresis: after an alert, normal means clearly above the
+		// warning threshold, not just back over it.
+		if ok && percent > memRecoverPercent {
 			delete(a.last, instanceID)
 			return false, true
 		}
@@ -138,14 +153,36 @@ type memMetrics struct {
 	baseURL string
 	token   string
 	client  *http.Client
+	now     func() time.Time
+
+	mu   sync.Mutex
+	seen map[string]memSeen // instances seen before, by id
+}
+
+type memSeen struct {
+	name       string
+	lastSample time.Time
+}
+
+func newMemMetrics(baseURL, token string) *memMetrics {
+	return &memMetrics{
+		baseURL: baseURL,
+		token:   token,
+		client: &http.Client{
+			Timeout: memQueryTimeout,
+			// The token travels in a header; never follow a redirect with it.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		now:  time.Now,
+		seen: map[string]memSeen{},
+	}
 }
 
 // promVector is the part of an instant query's answer we use.
 type promVector struct {
 	Status string `json:"status"`
 	Data   struct {
-		ResultType string `json:"resultType"`
-		Result     []struct {
+		Result []struct {
 			Metric map[string]string `json:"metric"`
 			Value  [2]any            `json:"value"`
 		} `json:"result"`
@@ -202,48 +239,85 @@ func (m *memMetrics) query(ctx context.Context, q string) ([]promPoint, error) {
 	return out, nil
 }
 
+// Queries aggregate per instance, so several series of one instance (a
+// standby, a rename) never hide a starved one: the lowest available, the
+// highest total, the oldest latest sample.
+const (
+	memQueryAvailable = "min by (resource_id, resource_name) (" + memMetricAvailable + ")"
+	memQueryTotal     = "max by (resource_id, resource_name) (" + memMetricTotal + ")"
+	memQueryAge       = "max by (resource_id, resource_name) (time() - timestamp(" + memMetricAvailable + "))"
+)
+
 // samples returns every instance's latest available / total memory and
-// how old its latest sample is. Instances without any sample in the last
-// five minutes (the query's lookback) don't appear.
+// how old its latest sample is. An instance seen before whose series is
+// gone (instant queries only look back five minutes) is returned without
+// a reading, aged from its last sample, until memForgetAfter.
 func (m *memMetrics) samples(ctx context.Context) ([]memSample, error) {
-	avail, err := m.query(ctx, memMetricAvailable)
+	avail, err := m.query(ctx, memQueryAvailable)
 	if err != nil {
 		return nil, err
 	}
-	total, err := m.query(ctx, memMetricTotal)
+	total, err := m.query(ctx, memQueryTotal)
 	if err != nil {
 		return nil, err
 	}
-	age, err := m.query(ctx, "time() - timestamp("+memMetricAvailable+")")
+	age, err := m.query(ctx, memQueryAge)
 	if err != nil {
 		return nil, err
 	}
+	now := m.now()
 	byID := map[string]*memSample{}
 	get := func(p promPoint) *memSample {
 		s := byID[p.id]
 		if s == nil {
-			s = &memSample{Name: p.name, ID: p.id}
+			s = &memSample{Name: p.name, ID: p.id, Available: -1}
 			byID[p.id] = s
 		}
 		return s
 	}
 	for _, p := range avail {
 		s := get(p)
-		s.Available = p.value
+		if !s.HasReading || p.value < s.Available {
+			s.Available = p.value
+		}
 		s.HasReading = true
 	}
 	for _, p := range total {
-		get(p).Total = p.value
+		if s := get(p); p.value > s.Total {
+			s.Total = p.value
+		}
 	}
 	for _, p := range age {
-		get(p).SampleAge = time.Duration(p.value * float64(time.Second))
+		if s, d := get(p), time.Duration(p.value*float64(time.Second)); d > s.SampleAge {
+			s.SampleAge = d
+		}
 	}
-	out := make([]memSample, 0, len(byID))
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]memSample, 0, len(byID)+len(m.seen))
 	for id, s := range byID {
 		if id == "" {
 			continue
 		}
+		if !s.HasReading {
+			s.Available = 0
+		}
+		if s.HasReading {
+			m.seen[id] = memSeen{name: s.Name, lastSample: now.Add(-s.SampleAge)}
+		}
 		out = append(out, *s)
+	}
+	for id, seen := range m.seen {
+		if _, ok := byID[id]; ok {
+			continue
+		}
+		gone := now.Sub(seen.lastSample)
+		if gone > memForgetAfter {
+			delete(m.seen, id)
+			continue
+		}
+		out = append(out, memSample{Name: seen.name, ID: id, SampleAge: gone})
 	}
 	return out, nil
 }
@@ -259,25 +333,15 @@ func StartDBMemoryCheck(ctx context.Context, metricsURL, token string, alert fun
 		slog.Error("database memory check not started: COCKPIT_METRICS_URL must be an https URL")
 		return
 	}
-	m := &memMetrics{baseURL: metricsURL, token: token, client: &http.Client{Timeout: memQueryTimeout}}
+	m := newMemMetrics(metricsURL, token)
 	alerter := newMemAlerter()
 	go func() {
 		t := time.NewTicker(memCheckInterval)
 		defer t.Stop()
 		failures := 0
 		for {
-			if err := runMemCheck(ctx, m.samples, alerter, alert); err != nil {
-				failures++
-				// Log every failure; alert once after 10 in a row (5 min),
-				// so ops know the check itself is blind.
-				slog.Error("database memory check: failed", "error", err, "consecutive", failures)
-				if failures == 10 && alert != nil {
-					alert("Database memory check can't read metrics",
-						fmt.Sprintf("The worker couldn't read the database memory metrics for 5 minutes: %v", err), "warning")
-				}
-			} else {
-				failures = 0
-			}
+			err := runMemCheck(ctx, m.samples, alerter, alert)
+			failures = trackMemFailures(failures, err, alert)
 			select {
 			case <-ctx.Done():
 				return
@@ -287,6 +351,30 @@ func StartDBMemoryCheck(ctx context.Context, metricsURL, token string, alert fun
 	}()
 	slog.Info("database memory check started", "interval", memCheckInterval,
 		"warn_percent", memWarnPercent, "critical_percent", memCriticalPercent)
+}
+
+// trackMemFailures counts consecutive failed checks: it alerts after five
+// minutes of failures and again every hour while they last, and posts
+// once when the metrics can be read again.
+func trackMemFailures(failures int, err error, alert func(title, description, level string)) int {
+	if err == nil {
+		if failures >= memFailureAlertN {
+			slog.Info("database memory check: metrics readable again", "after_failures", failures)
+			if alert != nil {
+				alert("Database memory check reads metrics again", "The worker can read the database memory metrics again.", "ok")
+			}
+		}
+		return 0
+	}
+	failures++
+	slog.Error("database memory check: failed", "error", err, "consecutive", failures)
+	perHour := int(time.Hour / memCheckInterval)
+	if alert != nil && failures >= memFailureAlertN && (failures-memFailureAlertN)%perHour == 0 {
+		alert("Database memory check can't read metrics",
+			fmt.Sprintf("The worker hasn't been able to read the database memory metrics for %s: %v",
+				(time.Duration(failures)*memCheckInterval).Round(time.Minute), err), "warning")
+	}
+	return failures
 }
 
 var errNoSamples = errors.New("no memory samples for any instance")
@@ -306,7 +394,7 @@ func runMemCheck(
 	}
 	for _, s := range ss {
 		level := memLevelFor(s)
-		send, recovered := alerter.decide(s.ID, level)
+		send, recovered := alerter.decide(s.ID, level, s.percent())
 		switch {
 		case recovered:
 			slog.Info("database memory check: back to normal", "instance", s.Name, "instance_id", s.ID,
@@ -316,15 +404,15 @@ func runMemCheck(
 					fmt.Sprintf("**%s** (`%s`): %s available of %s.", s.Name, s.ID, formatMB(s.Available), formatMB(s.Total)), "ok")
 			}
 		case send && level == memStale:
-			slog.Warn("database memory check: no fresh sample", "instance", s.Name, "instance_id", s.ID,
-				"sample_age", s.SampleAge.Round(time.Second))
+			age := s.SampleAge.Round(time.Second)
+			slog.Warn("database memory check: no fresh sample", "instance", s.Name, "instance_id", s.ID, "sample_age", age)
 			if alert != nil {
-				alert(fmt.Sprintf("No metrics from database %s for %s", s.Name, s.SampleAge.Round(time.Second)),
-					fmt.Sprintf("**%s** (`%s`): the provider's monitoring hasn't reported for %s. A starved instance stops reporting; check that the database answers.",
-						s.Name, s.ID, s.SampleAge.Round(time.Second)), "critical")
+				alert(fmt.Sprintf("No metrics from database %s for %s", s.Name, age),
+					fmt.Sprintf("**%s** (`%s`): the provider's monitoring hasn't reported for %s. A starved instance stops reporting; check that the database answers. (A deleted instance also stops reporting.)",
+						s.Name, s.ID, age), "critical")
 			}
 		case send:
-			pct := s.Available * 100 / s.Total
+			pct := s.percent()
 			slog.Warn("database memory check: memory low", "instance", s.Name, "instance_id", s.ID,
 				"available_mb", int64(s.Available/1e6), "percent", fmt.Sprintf("%.1f", pct), "level", level.String())
 			if alert != nil {
