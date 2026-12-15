@@ -399,13 +399,23 @@ func (e *Ensurer) ensureTeamOne(ctx context.Context, open DedicatedOpener, proje
 	return key, nil
 }
 
+// notMovedSQL leaves out the shared schema of a project that has moved to
+// a database of its own (an upgrade, #685): the upgrade closes that copy's
+// logins at cutover and keeps it unchanged for its rollback window, so the
+// keepers must not open them again. n is pg_namespace.
+const notMovedSQL = `
+	  AND NOT EXISTS (SELECT 1 FROM public.projects p
+	                    JOIN public.project_databases pd ON pd.project_id = p.id
+	                   WHERE p.schema_name = n.nspname
+	                     AND pd.state = 'active' AND pd.deleted_at IS NULL)`
+
 // EnsureAll applies EnsureOne to shared-cluster tenant schemas: only new
 // ones between full passes, every one at least once per FullPassInterval.
 // Returns how many roles were ensured and the first error (it keeps going
 // past per-tenant failures so one bad tenant can't block the rest).
 func (e *Ensurer) EnsureAll(ctx context.Context) (int, error) {
 	rows, err := e.adminPool.Query(ctx,
-		`SELECT n.nspname FROM pg_namespace n WHERE n.nspname ~ '^tenant_[0-9a-f_]+$' ORDER BY 1`)
+		`SELECT n.nspname FROM pg_namespace n WHERE n.nspname ~ '^tenant_[0-9a-f_]+$'`+notMovedSQL+` ORDER BY 1`)
 	if err != nil {
 		return 0, fmt.Errorf("list tenant schemas: %w", err)
 	}

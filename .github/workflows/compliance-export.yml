@@ -197,7 +197,7 @@ jobs:
         env:
           DDL_LOGIN_TEST_ADMIN_URL: postgres://postgres:export-ci-ephemeral@localhost:5432/eurobase?sslmode=disable
           DDL_LOGIN_TEST_DEV_URL: postgres://eurobase_developer:localdev@localhost:5432/eurobase?sslmode=require
-        run: go test -count=1 -v ./internal/tenantlogin/ -run 'TestDDLLoginIntegration'
+        run: go test -count=1 -v ./internal/tenantlogin/ -run 'TestDDLLoginIntegration|TestKeepersSkipMovedProjects'
 
       # Step 6e proof: console/MCP SQL through the real tenantconn.DDLRunner
       # on a project's `_ddl` login reaches its system + app tables (service

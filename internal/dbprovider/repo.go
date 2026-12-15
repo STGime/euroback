@@ -367,6 +367,44 @@ func (r *Repo) GetLiveByProject(ctx context.Context, projectID string) (*Record,
 	return &rec, nil
 }
 
+// GetStandbyByProject returns the project's newest standby row (an
+// upgrade's instance before cutover), or pgx.ErrNoRows.
+func (r *Repo) GetStandbyByProject(ctx context.Context, projectID string) (*Record, error) {
+	const q = `
+		SELECT id, project_id, provider, provider_instance_id, host, port,
+		       database_name, username, password_ciphertext, password_nonce,
+		       password_key_version,
+		       runtime_username, runtime_password_ciphertext,
+		       runtime_password_nonce, runtime_password_key_version,
+		       readonly_username, readonly_password_ciphertext,
+		       readonly_password_nonce, readonly_password_key_version,
+		       region, state,
+		       superseded_by, created_at, updated_at, deleted_at
+		  FROM public.project_databases
+		 WHERE project_id = $1
+		   AND state = 'standby'
+		   AND deleted_at IS NULL
+	     ORDER BY created_at DESC
+		 LIMIT 1
+	`
+	var rec Record
+	err := r.pool.QueryRow(ctx, q, projectID).Scan(
+		&rec.ID, &rec.ProjectID, &rec.Provider, &rec.ProviderInstanceID,
+		&rec.Host, &rec.Port, &rec.DatabaseName, &rec.Username,
+		&rec.PasswordCiphertext, &rec.PasswordNonce, &rec.PasswordKeyVersion,
+		&rec.RuntimeUsername, &rec.RuntimePasswordCiphertext,
+		&rec.RuntimePasswordNonce, &rec.RuntimePasswordKeyVersion,
+		&rec.ReadonlyUsername, &rec.ReadonlyPasswordCiphertext,
+		&rec.ReadonlyPasswordNonce, &rec.ReadonlyPasswordKeyVersion,
+		&rec.Region, &rec.State,
+		&rec.SupersededBy, &rec.CreatedAt, &rec.UpdatedAt, &rec.DeletedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
 // GetLatestByProject returns the most recent project_databases row
 // for a project regardless of state — even failed / deleting /
 // deleted. Used by the console's state-poll endpoint so a tenant

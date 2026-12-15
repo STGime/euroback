@@ -2039,6 +2039,14 @@ func projectMembershipMiddleware(pool, developerPool *pgxpool.Pool, isDev bool) 
 				return
 			}
 
+			// While an upgrade copies the project to its own database
+			// (#685), nothing may change it: a write to the shared copy
+			// would be lost at cutover. Reads keep working.
+			if !readOnlyMethod(r.Method) && upgradeFrozen(r.Context(), developerPool, projectID) {
+				writeUpgradeFrozen(w)
+				return
+			}
+
 			// Stash the resolved role on the context so per-route
 			// middleware (tenant.RequireMinRole) can gate without a
 			// second DB hit. Closes #50.

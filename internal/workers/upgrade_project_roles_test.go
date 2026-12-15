@@ -3,12 +3,16 @@ package workers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/eurobase/euroback/internal/dbprovider"
 	"github.com/eurobase/euroback/internal/jobs"
+	"github.com/eurobase/euroback/internal/upgradecopy"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -37,39 +41,90 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 	developer := poolAsRole(t, adminURL, "eurobase_developer")
 	gateway := poolAsRole(t, adminURL, "eurobase_gateway")
 
-	oldDrain := upgradeMaintenanceDrain
-	upgradeMaintenanceDrain = 10 * time.Millisecond
-	defer func() { upgradeMaintenanceDrain = oldDrain }()
+	oldDrain, oldWait := upgradeMinDrain, upgradeWriterWait
+	upgradeMinDrain, upgradeWriterWait = 10*time.Millisecond, 2*time.Second
+	defer func() { upgradeMinDrain, upgradeWriterWait = oldDrain, oldWait }()
 
-	// newUpgrade creates a Pro project with an upgrade row in state.
-	newUpgrade := func(t *testing.T, state string) (projectID, upgradeID string) {
+	// newUpgrade creates a Pro project (with its shared logins) and an
+	// upgrade row in state.
+	newUpgrade := func(t *testing.T, state, toPlan string) (projectID, upgradeID, schema string) {
 		t.Helper()
 		suffix := randHex(t, 4)
 		projectID = "7d0f1c2e-0000-4000-8000-" + randHex(t, 6)
+		schema = "tenant_upgrade_" + suffix
 		mustExec(t, admin, `INSERT INTO platform_users (id, email) VALUES ($1, $2)`, projectID, "upgrade-"+suffix+"@team.test")
 		mustExec(t, admin, `INSERT INTO projects (id, owner_id, name, slug, schema_name, s3_bucket, region, plan, status)
 			VALUES ($1, $1, 'upgrade', $2, $3, $4, 'fr-par', 'pro', 'active')`,
-			projectID, "upgrade-"+suffix, "tenant_upgrade_"+suffix, "b-upgrade-"+suffix)
+			projectID, "upgrade-"+suffix, schema, "b-upgrade-"+suffix)
+		mustExec(t, admin, `SET ROLE eurobase_migrator; CREATE ROLE `+schema+`_func LOGIN; CREATE ROLE `+schema+`_ddl LOGIN; RESET ROLE`)
 		if err := admin.QueryRow(ctx, `INSERT INTO project_upgrades (project_id, from_plan, to_plan, state)
-			VALUES ($1, 'pro', 'team', $2) RETURNING id`, projectID, state).Scan(&upgradeID); err != nil {
+			VALUES ($1, 'pro', $2, $3) RETURNING id`, projectID, toPlan, state).Scan(&upgradeID); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			_, _ = admin.Exec(context.Background(), `DELETE FROM project_upgrades WHERE project_id = $1`, projectID)
-			_, _ = admin.Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, projectID)
+			c := context.Background()
+			_, _ = admin.Exec(c, `DELETE FROM project_upgrades WHERE project_id = $1`, projectID)
+			_, _ = admin.Exec(c, `DELETE FROM project_databases WHERE project_id = $1`, projectID)
+			_, _ = admin.Exec(c, `DELETE FROM audit_log WHERE project_id = $1`, projectID)
+			_, _ = admin.Exec(c, `DELETE FROM projects WHERE id = $1`, projectID)
+			_, _ = admin.Exec(c, `DROP ROLE IF EXISTS `+schema+`_func`)
+			_, _ = admin.Exec(c, `DROP ROLE IF EXISTS `+schema+`_ddl`)
 		})
-		return projectID, upgradeID
+		return projectID, upgradeID, schema
 	}
-	// runWith runs Work; allowStub lets it past the copy guard (no
-	// Provisioner: the provisioning step then fails cleanly).
-	runWith := func(pool *pgxpool.Pool, upgradeID string, allowStub bool) error {
-		w := &UpgradeProjectWorker{Pool: pool, AllowStubbedCopy: allowStub}
+	// standby inserts the upgrade's new database row as EnsureStandby
+	// leaves it.
+	standby := func(t *testing.T, projectID string) *dbprovider.Record {
+		t.Helper()
+		var id string
+		if err := admin.QueryRow(ctx, `INSERT INTO project_databases
+			    (project_id, provider, provider_instance_id, host, port, database_name, username,
+			     password_ciphertext, password_nonce, state)
+			 VALUES ($1, 'scaleway', 'test-instance', 'db.invalid', 5432, 'rdb', 'owner', '\x00', '\x00', 'standby')
+			 RETURNING id`, projectID).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return &dbprovider.Record{ID: id, ProjectID: projectID, State: dbprovider.StateStandby}
+	}
+	type seams struct {
+		check      []upgradecopy.Finding
+		copyErr    error
+		provision  func(projectID string) (*dbprovider.Record, error)
+		duringCopy func()
+	}
+	worker := func(pool *pgxpool.Pool, sm seams) *UpgradeProjectWorker {
+		w := &UpgradeProjectWorker{Pool: pool}
+		w.checkFn = func(context.Context, *pgxpool.Pool, string, string) ([]upgradecopy.Finding, error) {
+			return sm.check, nil
+		}
+		w.inspectFn = func(context.Context, *pgxpool.Pool, string, upgradecopy.InspectOptions) (*upgradecopy.Report, error) {
+			return &upgradecopy.Report{}, nil
+		}
+		w.provision = func(_ context.Context, args jobs.ProvisionTeamDatabaseArgs, _ int, _ string) (*dbprovider.Record, error) {
+			if sm.provision == nil {
+				return nil, errors.New("no provisioner in this test")
+			}
+			return sm.provision(args.ProjectID)
+		}
+		// The owner DSN needs a real credential; the copy is faked.
+		w.ownerDSNFn = func(context.Context, *upgradeRow) (string, error) { return "postgres://owner@db.invalid/rdb", nil }
+		w.copyFn = func(context.Context, upgradecopy.Source, upgradecopy.Target, upgradecopy.Options) (*upgradecopy.Result, error) {
+			if sm.duringCopy != nil {
+				sm.duringCopy()
+			}
+			if sm.copyErr != nil {
+				return nil, sm.copyErr
+			}
+			return &upgradecopy.Result{}, nil
+		}
+		return w
+	}
+	run := func(w *UpgradeProjectWorker, upgradeID string) error {
 		return w.Work(ctx, &river.Job[jobs.UpgradeProjectArgs]{
-			JobRow: &rivertype.JobRow{Attempt: 1},
+			JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: 3},
 			Args:   jobs.UpgradeProjectArgs{UpgradeID: upgradeID},
 		})
 	}
-	run := func(pool *pgxpool.Pool, upgradeID string) error { return runWith(pool, upgradeID, true) }
 	read := func(t *testing.T, projectID, upgradeID string) (state, errText, plan string, maintenance bool) {
 		t.Helper()
 		var e *string
@@ -83,6 +138,33 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		}
 		return state, errText, plan, maintenance
 	}
+	dbState := func(t *testing.T, id string) (state string, deleted bool) {
+		t.Helper()
+		if err := admin.QueryRow(ctx, `SELECT state, deleted_at IS NOT NULL FROM project_databases WHERE id = $1`, id).Scan(&state, &deleted); err != nil {
+			t.Fatal(err)
+		}
+		return state, deleted
+	}
+	canLogin := func(t *testing.T, role string) bool {
+		t.Helper()
+		var ok bool
+		if err := admin.QueryRow(ctx, `SELECT rolcanlogin FROM pg_roles WHERE rolname = $1`, role).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	runnerState := func(t *testing.T, projectID string) string {
+		t.Helper()
+		var st *string
+		err := admin.QueryRow(ctx, `SELECT state FROM public.runner_get_tenant_db($1)`, projectID).Scan(&st)
+		if errors.Is(err, pgx.ErrNoRows) || st == nil {
+			return ""
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *st
+	}
 
 	t.Run("preflight: refuses the gateway pool, accepts the developer pool", func(t *testing.T) {
 		if err := (&UpgradeProjectWorker{Pool: gateway}).Preflight(ctx); err == nil {
@@ -94,8 +176,8 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 	})
 
 	t.Run("gateway pool: fails at the first query and can't record it (the bug)", func(t *testing.T) {
-		projectID, upgradeID := newUpgrade(t, "requested")
-		err := run(gateway, upgradeID)
+		projectID, upgradeID, _ := newUpgrade(t, "requested", "pro_plus")
+		err := run(worker(gateway, seams{}), upgradeID)
 		if err == nil || !strings.Contains(err.Error(), "permission denied for table project_upgrades") {
 			t.Errorf("err = %v, want 42501 on project_upgrades", err)
 		}
@@ -104,41 +186,111 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		}
 	})
 
-	t.Run("the production worker refuses upgrades while the copy is a stub", func(t *testing.T) {
-		for _, state := range []string{"requested", "provisioning", "copying"} {
-			projectID, upgradeID := newUpgrade(t, state)
-			err := runWith(developer, upgradeID, false)
-			if !errors.Is(err, ErrUpgradeCopyNotImplemented) {
-				t.Errorf("%s: err = %v, want ErrUpgradeCopyNotImplemented", state, err)
-			}
-			st, errText, plan, maintenance := read(t, projectID, upgradeID)
-			if st != "failed" || !strings.Contains(errText, "not implemented") || plan != "pro" || maintenance {
-				t.Errorf("%s: state=%q error=%q plan=%q maintenance=%v; want failed, pro, maintenance off", state, st, errText, plan, maintenance)
-			}
-		}
-	})
-
-	t.Run("developer pool: a failing step is recorded and maintenance cleared", func(t *testing.T) {
-		projectID, upgradeID := newUpgrade(t, "requested")
-		err := run(developer, upgradeID)
-		if err == nil || !strings.Contains(err.Error(), "Provisioner not configured") {
-			t.Fatalf("err = %v, want the provisioner failure", err)
+	t.Run("a blocking finding fails the upgrade before anything is created", func(t *testing.T) {
+		projectID, upgradeID, _ := newUpgrade(t, "requested", "pro_plus")
+		provisioned := false
+		err := run(worker(developer, seams{
+			check:     []upgradecopy.Finding{{Code: "comped", Detail: "comped", Blocking: true}},
+			provision: func(string) (*dbprovider.Record, error) { provisioned = true; return nil, errors.New("unexpected") },
+		}), upgradeID)
+		if err == nil || provisioned {
+			t.Fatalf("err = %v, provisioned = %v; want a failure before provisioning", err, provisioned)
 		}
 		state, errText, plan, maintenance := read(t, projectID, upgradeID)
-		if state != "failed" || !strings.Contains(errText, "Provisioner not configured") || maintenance || plan != "pro" {
-			t.Errorf("state=%q error=%q plan=%q maintenance=%v; want failed, recorded, pro, off", state, errText, plan, maintenance)
+		if state != "failed" || !strings.Contains(errText, "comped") || plan != "pro" || maintenance {
+			t.Errorf("state=%q error=%q plan=%q maintenance=%v; want failed with the finding, pro, off", state, errText, plan, maintenance)
 		}
 	})
 
-	t.Run("developer pool: copying → cutting_over → live flips the plan", func(t *testing.T) {
-		projectID, upgradeID := newUpgrade(t, "copying")
-		mustExec(t, admin, `UPDATE projects SET maintenance_mode = true WHERE id = $1`, projectID)
-		if err := run(developer, upgradeID); err != nil {
+	t.Run("runner: functions keep running while the new database is created", func(t *testing.T) {
+		projectID, _, _ := newUpgrade(t, "provisioning", "pro_plus")
+		standby(t, projectID)
+		if st := runnerState(t, projectID); st != "" {
+			t.Errorf("runner_get_tenant_db during provisioning = %q, want no row (shared cluster)", st)
+		}
+	})
+
+	t.Run("requested → live: standby until cutover, freeze during the copy, logins closed", func(t *testing.T) {
+		projectID, upgradeID, schema := newUpgrade(t, "requested", "pro_plus")
+		var rec *dbprovider.Record
+		var during struct {
+			maintenance bool
+			state       string
+			dbState     string
+			runner      string
+		}
+		w := worker(developer, seams{
+			provision: func(pid string) (*dbprovider.Record, error) {
+				rec = standby(t, pid)
+				// Not yet a route to it.
+				if st := runnerState(t, pid); st != "" {
+					t.Errorf("runner_get_tenant_db with a standby row = %q, want no row", st)
+				}
+				return rec, nil
+			},
+			duringCopy: func() {
+				_, _, _, during.maintenance = read(t, projectID, upgradeID)
+				during.state, _, _, _ = read(t, projectID, upgradeID)
+				during.dbState, _ = dbState(t, rec.ID)
+				during.runner = runnerState(t, projectID)
+			},
+		})
+		if err := run(w, upgradeID); err != nil {
+			t.Fatalf("Work: %v", err)
+		}
+		if !during.maintenance || during.state != "copying" || during.dbState != "standby" || during.runner != "upgrading" {
+			t.Errorf("during the copy: maintenance=%v state=%q db=%q runner=%q; want on, copying, standby, upgrading",
+				during.maintenance, during.state, during.dbState, during.runner)
+		}
+		state, _, plan, maintenance := read(t, projectID, upgradeID)
+		if state != "live" || plan != "pro_plus" || maintenance {
+			t.Errorf("state=%q plan=%q maintenance=%v; want live, pro_plus, off", state, plan, maintenance)
+		}
+		if st, deleted := dbState(t, rec.ID); st != "active" || deleted {
+			t.Errorf("new database %s deleted=%v, want active", st, deleted)
+		}
+		if canLogin(t, schema+"_func") || canLogin(t, schema+"_ddl") {
+			t.Error("the shared copy's logins are still open")
+		}
+		if st := runnerState(t, projectID); st != "active" {
+			t.Errorf("runner_get_tenant_db after cutover = %q, want active", st)
+		}
+	})
+
+	t.Run("a failed copy leaves the project on the shared cluster", func(t *testing.T) {
+		projectID, upgradeID, schema := newUpgrade(t, "requested", "pro_plus")
+		var rec *dbprovider.Record
+		err := run(worker(developer, seams{
+			provision: func(pid string) (*dbprovider.Record, error) { rec = standby(t, pid); return rec, nil },
+			copyErr:   fmt.Errorf("%w: rows differ", upgradecopy.ErrVerify),
+		}), upgradeID)
+		if err == nil {
+			t.Fatal("Work succeeded")
+		}
+		state, errText, plan, maintenance := read(t, projectID, upgradeID)
+		if state != "failed" || !strings.Contains(errText, "rows differ") || plan != "pro" || maintenance {
+			t.Errorf("state=%q error=%q plan=%q maintenance=%v; want failed, pro, off", state, errText, plan, maintenance)
+		}
+		if st, deleted := dbState(t, rec.ID); !deleted || st != "deleting" {
+			t.Errorf("new database %s deleted=%v, want deleting", st, deleted)
+		}
+		if !canLogin(t, schema+"_func") {
+			t.Error("the shared copy's logins were closed although the upgrade failed")
+		}
+	})
+
+	t.Run("cutover resumes after an attempt that flipped the routing", func(t *testing.T) {
+		projectID, upgradeID, _ := newUpgrade(t, "cutting_over", "pro_plus")
+		rec := standby(t, projectID)
+		mustExec(t, admin, `UPDATE project_databases SET state = 'active' WHERE id = $1`, rec.ID)
+		mustExec(t, admin, `UPDATE projects SET plan = 'pro_plus', maintenance_mode = true WHERE id = $1`, projectID)
+		mustExec(t, admin, `UPDATE project_upgrades SET project_database_id = $1 WHERE id = $2`, rec.ID, upgradeID)
+		if err := run(worker(developer, seams{}), upgradeID); err != nil {
 			t.Fatalf("Work: %v", err)
 		}
 		state, _, plan, maintenance := read(t, projectID, upgradeID)
-		if state != "live" || plan != "team" || maintenance {
-			t.Errorf("state=%q plan=%q maintenance=%v; want live, team, off", state, plan, maintenance)
+		if state != "live" || plan != "pro_plus" || maintenance {
+			t.Errorf("state=%q plan=%q maintenance=%v; want live, pro_plus, off", state, plan, maintenance)
 		}
 	})
 }
