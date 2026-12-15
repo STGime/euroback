@@ -392,3 +392,30 @@ func checkRLSExpansion(ctx context.Context, schemaName string, before, after *rl
 func dedicatedDatabase(ctx context.Context) bool {
 	return HasDedicatedDBFromContext(ctx) || TenantPoolFromContext(ctx) != nil
 }
+
+// rlsGraphSelects is the policy graph of the schema in the CTE ns, as
+// public.owner_rights_objects returns it (000187): rls_table, rls_policy
+// and rls_view rows. Used by the guard's direct catalog query (databases
+// without the helper) and by the RLS audit, so both see the same graph.
+const rlsGraphSelects = `
+		SELECT 'rls_table', c.oid::text, c.relname, ARRAY[c.relrowsecurity::text]
+		  FROM pg_catalog.pg_class c
+		 WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p')
+		UNION ALL
+		SELECT 'rls_policy', p.oid::text, c.relname,
+		       ARRAY[c.oid::text, p.polcmd::text,
+		             coalesce((SELECT pg_catalog.string_agg(m[1], ',') FROM pg_catalog.regexp_matches(coalesce(p.polqual::text, ''),
+		                       ':rtekind 0 :relid (\d+)', 'g') AS m), ''),
+		             coalesce((SELECT pg_catalog.string_agg(m[1], ',') FROM pg_catalog.regexp_matches(coalesce(p.polwithcheck::text, ''),
+		                       ':rtekind 0 :relid (\d+)', 'g') AS m), '')]
+		  FROM pg_catalog.pg_policy p
+		  JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+		 WHERE c.relnamespace = (SELECT oid FROM ns)
+		UNION ALL
+		SELECT 'rls_view', c.oid::text, c.relname,
+		       ARRAY[coalesce((SELECT pg_catalog.string_agg(m[1], ',')
+		                         FROM pg_catalog.pg_rewrite r,
+		                              pg_catalog.regexp_matches(r.ev_action::text, ':rtekind 0 :relid (\d+)', 'g') AS m
+		                        WHERE r.ev_class = c.oid AND r.rulename = '_RETURN'), '')]
+		  FROM pg_catalog.pg_class c
+		 WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('v', 'm')`

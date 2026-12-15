@@ -1441,6 +1441,60 @@ type RLSAuditEntry struct {
 	PolicyCount int    `json:"policy_count"`
 	Severity    string `json:"severity"` // "ok" | "warning" | "critical"
 	Message     string `json:"message"`
+	// NestedChecks estimates how far reading the table expands through
+	// policies that read other protected tables: the number the
+	// expansion guard compares with its limit (rls_expansion.go).
+	NestedChecks int64 `json:"nested_checks"`
+	// NestedChecksLevel: "ok", "high" (above half the limit), "over"
+	// (above the limit) or "unknown" (the estimate couldn't be read).
+	NestedChecksLevel string `json:"nested_checks_level"`
+}
+
+// rlsNestedChecksLevel grades an expansion estimate against the guard's
+// limit.
+func rlsNestedChecksLevel(e int64) string {
+	switch {
+	case e > rlsExpansionLimit:
+		return "over"
+	case e > rlsExpansionLimit/2:
+		return "high"
+	default:
+		return "ok"
+	}
+}
+
+// RLSExpansionLimit is the guard's limit on a table's nested
+// row-level-security checks (refused above it on the shared cluster).
+const RLSExpansionLimit = rlsExpansionLimit
+
+// rlsExpansionByTable reads the schema's policy graph from the catalog and
+// returns each table's estimate by name. The audit's pool reads the
+// catalog directly (developer login on the shared cluster, the owner on a
+// dedicated database).
+func rlsExpansionByTable(ctx context.Context, pool *pgxpool.Pool, schemaName string) (map[string]int64, error) {
+	rows, err := pool.Query(ctx,
+		`WITH ns AS (SELECT n.oid FROM pg_catalog.pg_namespace n WHERE n.nspname = $1)`+rlsGraphSelects, schemaName)
+	if err != nil {
+		return nil, fmt.Errorf("query rls graph: %w", err)
+	}
+	defer rows.Close()
+	graph := newRLSGraph()
+	for rows.Next() {
+		var kind, key, name string
+		var options []string
+		if err := rows.Scan(&kind, &key, &name, &options); err != nil {
+			return nil, fmt.Errorf("scan rls graph row: %w", err)
+		}
+		graph.add(kind, key, name, options)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("query rls graph: %w", err)
+	}
+	out := make(map[string]int64, len(graph.names))
+	for oid, e := range graph.expansion() {
+		out[graph.names[oid]] = e
+	}
+	return out, nil
 }
 
 // auditPlatformTables are tenant-schema tables managed by the platform; they
@@ -1496,6 +1550,25 @@ func AuditRLS(ctx context.Context, pool *pgxpool.Pool, schemaName string) ([]RLS
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	rows.Close()
+	// The estimate is extra information: if it can't be read, the audit
+	// still answers (level "unknown").
+	nested, err := rlsExpansionByTable(ctx, pool, schemaName)
+	if err != nil {
+		slog.Warn("rls audit: nested-check estimate unavailable", "schema", schemaName, "error", err)
+		for i := range out {
+			out[i].NestedChecksLevel = "unknown"
+		}
+		return out, nil
+	}
+	for i := range out {
+		e := nested[out[i].TableName]
+		if e == 0 {
+			e = 1
+		}
+		out[i].NestedChecks = e
+		out[i].NestedChecksLevel = rlsNestedChecksLevel(e)
 	}
 	return out, nil
 }

@@ -3435,12 +3435,24 @@ export interface RLSAuditEntry {
 	policy_count: number;
 	severity: 'ok' | 'warning' | 'critical';
 	message: string;
+	/** Estimated nested row-level-security checks when reading the table
+	 *  (Docs > Row-level security > Nested policies). */
+	nested_checks: number;
+	/** high: above half the limit; over: above it; unknown: not available. */
+	nested_checks_level: 'ok' | 'high' | 'over' | 'unknown';
 }
 
 export interface RLSAuditResponse {
 	entries: RLSAuditEntry[];
 	warning_count: number;
 	critical_count: number;
+	/** The limit on nested checks per table (500). */
+	nested_check_limit: number;
+	/** true on the shared database (changes above the limit are refused);
+	 *  false on a database of the project's own (a warning only). */
+	nested_check_enforced: boolean;
+	nested_check_high_count: number;
+	nested_check_over_count: number;
 }
 
 export interface RequestLog {

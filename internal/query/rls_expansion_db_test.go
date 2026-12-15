@@ -87,6 +87,24 @@ func TestRLSExpansionGuard_DB(t *testing.T) {
 		})
 	}
 
+	// The RLS audit reports the same estimates the guard compares.
+	audit, err := AuditRLS(ctx, pool, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][2]any{"c0": {int64(1), "ok"}, "c7": {int64(191), "ok"}, "c8": {int64(383), "high"}, "c9": {int64(767), "over"}}
+	for _, e := range audit {
+		if w, ok := want[e.TableName]; ok {
+			if e.NestedChecks != w[0] || e.NestedChecksLevel != w[1] {
+				t.Errorf("audit %s: nested_checks %d %q, want %v %v", e.TableName, e.NestedChecks, e.NestedChecksLevel, w[0], w[1])
+			}
+			delete(want, e.TableName)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("audit lacks %v", want)
+	}
+
 	ConfigureRLSExpansionGuard(RLSExpansionEnforce, nil)
 	refused := []string{
 		// A new table on top of the chain (E 1 + 2·767).

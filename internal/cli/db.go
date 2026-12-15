@@ -21,6 +21,7 @@ func DbCmd() *cobra.Command {
 	cmd.AddCommand(dbTablesCmd())
 	cmd.AddCommand(dbSchemaCmd())
 	cmd.AddCommand(dbObjectsCmd())
+	cmd.AddCommand(dbRLSAuditCmd())
 	cmd.AddCommand(dbQueryCmd())
 	cmd.AddCommand(dbDumpCmd())
 	cmd.AddCommand(dbCreateTableCmd())
@@ -93,6 +94,84 @@ func dbTablesCmd() *cobra.Command {
 				})
 			}
 			PrintTable(headers, rows)
+			return nil
+		},
+	}
+}
+
+// dbRLSAuditCmd prints the RLS audit: each table's row-level-security
+// state, policy count and nested-policy estimate (#1119).
+func dbRLSAuditCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "rls-audit",
+		Short: "Show each table's RLS state and nested policy checks",
+		Long: "Shows each table's row-level security, its number of policies and how far reading it\n" +
+			"expands through policies that read other protected tables (nested policy checks).\n" +
+			"On Free and Pro a change that takes a table above the limit is refused.\n" +
+			"See Docs > Row-level security > Nested policies.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := LoadConfig()
+			if err != nil {
+				return err
+			}
+			if err := RequireProject(cfg); err != nil {
+				return err
+			}
+			client, err := NewClientFromConfig()
+			if err != nil {
+				return err
+			}
+			data, err := client.Get("/platform/projects/" + cfg.ActiveProject + "/schema/rls-audit")
+			if err != nil {
+				return err
+			}
+			var audit struct {
+				Entries []struct {
+					TableName         string `json:"table_name"`
+					RLSEnabled        bool   `json:"rls_enabled"`
+					ForceRLS          bool   `json:"force_rls"`
+					PolicyCount       int    `json:"policy_count"`
+					Severity          string `json:"severity"`
+					Message           string `json:"message"`
+					NestedChecks      int64  `json:"nested_checks"`
+					NestedChecksLevel string `json:"nested_checks_level"`
+				} `json:"entries"`
+				NestedCheckLimit    int64 `json:"nested_check_limit"`
+				NestedCheckEnforced bool  `json:"nested_check_enforced"`
+			}
+			if err := json.Unmarshal(data, &audit); err != nil {
+				return fmt.Errorf("parsing response: %w", err)
+			}
+			if jsonOut, _ := cmd.Flags().GetBool("json"); jsonOut {
+				PrintJSON(audit)
+				return nil
+			}
+			headers := []string{"Table", "RLS", "Policies", "Nested checks"}
+			var rows [][]string
+			for _, e := range audit.Entries {
+				rls := colorGreen + "on" + colorReset
+				if !e.RLSEnabled {
+					rls = colorRed + "off" + colorReset
+				} else if e.ForceRLS {
+					rls = colorGreen + "on (forced)" + colorReset
+				}
+				nested := fmt.Sprintf("%d", e.NestedChecks)
+				switch e.NestedChecksLevel {
+				case "over":
+					nested = colorRed + nested + " (over the limit)" + colorReset
+				case "high":
+					nested = colorYellow + nested + " (close to the limit)" + colorReset
+				case "unknown":
+					nested = "?"
+				}
+				rows = append(rows, []string{e.TableName, rls, fmt.Sprintf("%d", e.PolicyCount), nested})
+			}
+			PrintTable(headers, rows)
+			if audit.NestedCheckEnforced {
+				fmt.Printf("\nLimit: %d nested checks per table; changes that raise a table above it are refused.\n", audit.NestedCheckLimit)
+			} else {
+				fmt.Printf("\nLimit: %d nested checks per table (a warning only on a database of your own).\n", audit.NestedCheckLimit)
+			}
 			return nil
 		},
 	}
