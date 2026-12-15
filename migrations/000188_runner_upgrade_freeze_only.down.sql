@@ -1,5 +1,7 @@
 -- Back to 000131: 'upgrading' for every live upgrade state.
 
+ALTER TABLE public.project_upgrades DROP COLUMN IF EXISTS copy_result;
+
 CREATE OR REPLACE FUNCTION public.runner_get_tenant_db(p_project_id uuid)
 RETURNS TABLE(id uuid, host text, port integer, database_name text, state text)
 LANGUAGE plpgsql

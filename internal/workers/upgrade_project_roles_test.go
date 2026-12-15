@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivermigrate"
 	"github.com/riverqueue/river/rivertype"
 )
 
@@ -91,6 +93,8 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		copyErr    error
 		provision  func(projectID string) (*dbprovider.Record, error)
 		duringCopy func()
+		recheck    error
+		rechecked  *bool
 	}
 	worker := func(pool *pgxpool.Pool, sm seams) *UpgradeProjectWorker {
 		w := &UpgradeProjectWorker{Pool: pool}
@@ -108,6 +112,15 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		}
 		// The owner DSN needs a real credential; the copy is faked.
 		w.ownerDSNFn = func(context.Context, *upgradeRow) (string, error) { return "postgres://owner@db.invalid/rdb", nil }
+		w.recheckFn = func(_ context.Context, _ upgradecopy.Source, _ string, res *upgradecopy.Result) error {
+			if res == nil || res.Schema != "copied" {
+				return errors.New("recheck without the recorded copy result")
+			}
+			if sm.rechecked != nil {
+				*sm.rechecked = true
+			}
+			return sm.recheck
+		}
 		w.copyFn = func(context.Context, upgradecopy.Source, upgradecopy.Target, upgradecopy.Options) (*upgradecopy.Result, error) {
 			if sm.duringCopy != nil {
 				sm.duringCopy()
@@ -115,13 +128,13 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 			if sm.copyErr != nil {
 				return nil, sm.copyErr
 			}
-			return &upgradecopy.Result{}, nil
+			return &upgradecopy.Result{Schema: "copied"}, nil
 		}
 		return w
 	}
 	run := func(w *UpgradeProjectWorker, upgradeID string) error {
 		return w.Work(ctx, &river.Job[jobs.UpgradeProjectArgs]{
-			JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: 3},
+			JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: 10},
 			Args:   jobs.UpgradeProjectArgs{UpgradeID: upgradeID},
 		})
 	}
@@ -219,7 +232,9 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 			dbState     string
 			runner      string
 		}
+		rechecked := false
 		w := worker(developer, seams{
+			rechecked: &rechecked,
 			provision: func(pid string) (*dbprovider.Record, error) {
 				rec = standby(t, pid)
 				// Not yet a route to it.
@@ -254,6 +269,83 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		}
 		if st := runnerState(t, projectID); st != "active" {
 			t.Errorf("runner_get_tenant_db after cutover = %q, want active", st)
+		}
+		if !rechecked {
+			t.Error("cutover didn't check the shared copy against the recorded copy")
+		}
+	})
+
+	t.Run("a project with a running subscription is refused", func(t *testing.T) {
+		projectID, upgradeID, _ := newUpgrade(t, "requested", "pro_plus")
+		mustExec(t, admin, `INSERT INTO subscriptions (project_id, plan, status) VALUES ($1, 'pro', 'active')`, projectID)
+		t.Cleanup(func() {
+			_, _ = admin.Exec(context.Background(), `DELETE FROM subscriptions WHERE project_id = $1`, projectID)
+		})
+		if err := run(worker(developer, seams{}), upgradeID); err == nil {
+			t.Fatal("Work succeeded")
+		}
+		if state, errText, _, _ := read(t, projectID, upgradeID); state != "failed" || !strings.Contains(errText, "subscription") {
+			t.Errorf("state=%q error=%q; want failed for the subscription", state, errText)
+		}
+	})
+
+	t.Run("a write to the shared copy after the copy stops the cutover", func(t *testing.T) {
+		projectID, upgradeID, schema := newUpgrade(t, "requested", "pro_plus")
+		var rec *dbprovider.Record
+		err := run(worker(developer, seams{
+			provision: func(pid string) (*dbprovider.Record, error) { rec = standby(t, pid); return rec, nil },
+			recheck:   fmt.Errorf("%w: items (2 rows copied, 3 now)", upgradecopy.ErrSourceChanged),
+		}), upgradeID)
+		if err == nil {
+			t.Fatal("Work succeeded")
+		}
+		state, errText, plan, maintenance := read(t, projectID, upgradeID)
+		if state != "failed" || !strings.Contains(errText, "items") || plan != "pro" || maintenance {
+			t.Errorf("state=%q error=%q plan=%q maintenance=%v; want failed, pro, off", state, errText, plan, maintenance)
+		}
+		if st, deleted := dbState(t, rec.ID); !deleted || st != "deleting" {
+			t.Errorf("new database %s deleted=%v, want deleting", st, deleted)
+		}
+		if !canLogin(t, schema+"_func") {
+			t.Error("the shared copy's logins were closed although the cutover didn't happen")
+		}
+	})
+
+	t.Run("sweeper: re-enqueues an upgrade without a job, alerts once when frozen too long", func(t *testing.T) {
+		// River's tables (the worker creates them at startup, as migrator).
+		migrator := poolAsRole(t, adminURL, "eurobase_migrator")
+		rm, err := rivermigrate.New(riverpgxv5.New(migrator), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rm.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, upgradeID, _ := newUpgrade(t, "copying", "pro_plus")
+		mustExec(t, admin, `UPDATE project_upgrades SET provisioned_at = now() - interval '2 hours' WHERE id = $1`, upgradeID)
+		var enqueued, alerts []string
+		alerted := map[string]bool{}
+		for i := 0; i < 2; i++ {
+			runUpgradeSweep(ctx, developer, func(_ context.Context, id string) error { enqueued = append(enqueued, id); return nil },
+				func(title, _ string) { alerts = append(alerts, title) }, alerted)
+		}
+		n := 0
+		for _, id := range enqueued {
+			if id == upgradeID {
+				n++
+			}
+		}
+		if n != 2 { // no job exists in this test, so each pass enqueues it
+			t.Errorf("enqueued %d times, want 2", n)
+		}
+		frozen := 0
+		for _, a := range alerts {
+			if a == "Upgrade frozen too long" {
+				frozen++
+			}
+		}
+		if frozen != 1 {
+			t.Errorf("alerts = %v, want exactly one 'frozen too long' for this upgrade", alerts)
 		}
 	})
 

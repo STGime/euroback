@@ -2,6 +2,7 @@ package tenantlogin_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -40,7 +41,9 @@ func TestKeepersSkipMovedProjects(t *testing.T) {
 		 VALUES ($1, 'scaleway', 'test-instance', 'db.invalid', 5432, 'rdb', 'owner', '\x00', '\x00', 'active')`, moved); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), `DELETE FROM project_databases WHERE project_id = $1`, moved) })
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), `DELETE FROM project_databases WHERE project_id = $1`, moved)
+	})
 
 	roles := []string{
 		tenantlogin.FuncRole(movedSchema), tenantlogin.DDLRole(movedSchema),
@@ -66,6 +69,14 @@ func TestKeepersSkipMovedProjects(t *testing.T) {
 	}
 	if _, err := de.EnsureAll(ctx); err != nil {
 		t.Logf("ddl keeper: %v", err)
+	}
+
+	// The on-demand repair (a refused login, a migration) refuses too.
+	if err := fe.EnsureOne(ctx, movedSchema); !errors.Is(err, tenantlogin.ErrSchemaMoved) {
+		t.Errorf("function EnsureOne on a moved project = %v, want ErrSchemaMoved", err)
+	}
+	if err := de.EnsureOne(ctx, movedSchema); !errors.Is(err, tenantlogin.ErrSchemaMoved) {
+		t.Errorf("DDL EnsureOne on a moved project = %v, want ErrSchemaMoved", err)
 	}
 
 	canLogin := func(role string) bool {

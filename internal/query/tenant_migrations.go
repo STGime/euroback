@@ -294,6 +294,13 @@ func (e *MigrationExecutor) setRoleLogin(ctx context.Context, schemaName, ddlRol
 		return tx.Commit(ctx)
 	}
 
+	// Never reopen the shared copy of a project that moved to a database
+	// of its own (#685): its logins stay closed.
+	if moved, err := tenantlogin.SchemaMoved(ctx, tx, schemaName); err != nil {
+		return err
+	} else if moved {
+		return tenantlogin.ErrSchemaMoved
+	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf("ALTER ROLE %s WITH LOGIN PASSWORD '%s'", pgx.Identifier{ddlRole}.Sanitize(), password)); err != nil {
 		return fmt.Errorf("promote ddl role: %w", err)
 	}

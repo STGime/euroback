@@ -74,6 +74,10 @@ type UpgradeProjectWorker struct {
 	Audit *audit.Service
 	// Alert tells ops about a failed or stuck upgrade (nil: logged only).
 	Alert func(title, description string)
+	// EncryptBucket switches on server-side encryption for the project's
+	// bucket (S3Client.EnableDefaultEncryption), as new projects with a
+	// database of their own get at creation. nil: skipped (dev).
+	EncryptBucket func(ctx context.Context, bucket string) error
 
 	// Test seams; nil uses the real thing.
 	provision  func(ctx context.Context, args jobs.ProvisionTeamDatabaseArgs, attempt int, key string) (*dbprovider.Record, error)
@@ -81,7 +85,13 @@ type UpgradeProjectWorker struct {
 	inspectFn  func(ctx context.Context, pool *pgxpool.Pool, schema string, opts upgradecopy.InspectOptions) (*upgradecopy.Report, error)
 	checkFn    func(ctx context.Context, pool *pgxpool.Pool, projectID, upgradeID string) ([]upgradecopy.Finding, error)
 	ownerDSNFn func(ctx context.Context, row *upgradeRow) (string, error)
+	recheckFn  func(ctx context.Context, src upgradecopy.Source, projectID string, res *upgradecopy.Result) error
 }
+
+// upgradePreCutoverAttempts: from this attempt on, a failure before cutover
+// fails the upgrade (the project is untouched then). Cutover retries up to
+// the job's MaxAttempts.
+const upgradePreCutoverAttempts = 3
 
 // upgradeJobTimeout bounds one attempt: creating an instance takes 5–10
 // minutes, the copy of the largest shared project a few more.
@@ -93,17 +103,22 @@ func (w *UpgradeProjectWorker) Timeout(*river.Job[jobs.UpgradeProjectArgs]) time
 }
 
 // Freeze timings. upgradeMinDrain lets requests that passed the
-// maintenance check before it was set finish; upgradeWriterWait bounds the
+// maintenance check before it was set finish (and outlasts the functions
+// runner's 5 s route cache); upgradeWriterWait bounds the
 // wait for transactions still writing to the tenant schema (longer than
 // the longest statement timeout of a plan on the shared cluster).
 var (
-	upgradeMinDrain   = 5 * time.Second
+	upgradeMinDrain   = 10 * time.Second
 	upgradeWriterWait = 75 * time.Second
 	upgradeWriterPoll = time.Second
 )
 
 // errBlocked marks a failure that retrying won't fix.
 var errBlocked = errors.New("the project can't move now")
+
+// errBeforeRouting marks a cutover failure found before the routing
+// flipped: the upgrade can still be failed cleanly.
+var errBeforeRouting = errors.New("before the routing flipped")
 
 func (w *UpgradeProjectWorker) Work(ctx context.Context, job *river.Job[jobs.UpgradeProjectArgs]) error {
 	if w.Pool == nil {
@@ -118,7 +133,10 @@ func (w *UpgradeProjectWorker) Work(ctx context.Context, job *river.Job[jobs.Upg
 		return err
 	}
 	logger = logger.With("project_id", row.projectID, "to_plan", row.toPlan)
-	final := job.Attempt >= job.MaxAttempts && job.MaxAttempts > 0
+	// Per phase: before cutover the project is untouched, so give up
+	// early; cutover keeps retrying.
+	preFinal := job.Attempt >= upgradePreCutoverAttempts || (job.MaxAttempts > 0 && job.Attempt >= job.MaxAttempts)
+	final := job.MaxAttempts > 0 && job.Attempt >= job.MaxAttempts
 
 	switch row.state {
 	case "requested", "provisioning", "copying", "cutting_over":
@@ -142,10 +160,21 @@ func (w *UpgradeProjectWorker) Work(ctx context.Context, job *river.Job[jobs.Upg
 	if row.state == "provisioning" {
 		rec, err := w.provisionStandby(ctx, row, upgradeID, job.Attempt)
 		if err != nil {
-			if final || isCancel(err) {
+			if preFinal || isCancel(err) {
 				return w.fail(ctx, logger, row, upgradeID, "provision the new database", err)
 			}
 			return fmt.Errorf("provision the new database: %w", err)
+		}
+		// The project's files get encryption at rest like a new project
+		// with a database of its own (new objects from now on; objects
+		// written before keep how they were stored).
+		if w.EncryptBucket != nil && row.bucket != "" {
+			if err := w.EncryptBucket(ctx, row.bucket); err != nil {
+				if preFinal {
+					return w.fail(ctx, logger, row, upgradeID, "encrypt the bucket", err)
+				}
+				return fmt.Errorf("encrypt the bucket: %w", err)
+			}
 		}
 		// The freeze starts here: maintenance first, then the state the
 		// gateway's write freeze and the runner read.
@@ -164,12 +193,17 @@ func (w *UpgradeProjectWorker) Work(ctx context.Context, job *river.Job[jobs.Upg
 		frozenAt := time.Now()
 		res, err := w.copyFrozen(ctx, logger, row, upgradeID)
 		if err != nil {
-			if errors.Is(err, errBlocked) || errors.Is(err, upgradecopy.ErrVerify) || final {
+			if errors.Is(err, errBlocked) || errors.Is(err, upgradecopy.ErrVerify) || preFinal {
 				return w.fail(ctx, logger, row, upgradeID, "copy", err)
 			}
 			// Retry with the freeze kept (Copy starts an unfinished copy
 			// over on the same target).
 			return fmt.Errorf("copy: %w", err)
+		}
+		if res != nil {
+			if err := w.storeCopyResult(ctx, upgradeID, res); err != nil {
+				return fmt.Errorf("record the copy: %w", err)
+			}
 		}
 		if err := w.updateState(ctx, upgradeID, "cutting_over", "copying"); err != nil {
 			return w.fail(ctx, logger, row, upgradeID, "advance to cutting_over", err)
@@ -187,6 +221,12 @@ func (w *UpgradeProjectWorker) Work(ctx context.Context, job *river.Job[jobs.Upg
 
 	if row.state == "cutting_over" {
 		if err := w.cutover(ctx, logger, row, upgradeID); err != nil {
+			if errors.Is(err, errBeforeRouting) {
+				// Found before the routing flipped (the shared copy
+				// changed after the copy): the project is still on the
+				// shared cluster, so end the upgrade cleanly.
+				return w.fail(ctx, logger, row, upgradeID, "check before cutover", err)
+			}
 			// The routing may already point at the new database: never
 			// fail or undo here. Retry; ops are told on the last attempt.
 			logger.Error("upgrade cutover failed", "error", err)
@@ -218,19 +258,20 @@ type upgradeRow struct {
 	fromPlan    string
 	toPlan      string
 	databaseID  string
+	bucket      string
 }
 
 func (w *UpgradeProjectWorker) loadUpgrade(ctx context.Context, upgradeID string) (*upgradeRow, error) {
 	var r upgradeRow
-	var schema, dbID *string
+	var schema, dbID, bucket *string
 	err := w.Pool.QueryRow(ctx,
 		`SELECT u.project_id, p.slug, p.name, p.schema_name, u.state, u.from_plan, u.to_plan,
-		        u.project_database_id::text
+		        u.project_database_id::text, p.s3_bucket
 		   FROM public.project_upgrades u
 		   JOIN public.projects p ON p.id = u.project_id
 		  WHERE u.id = $1`,
 		upgradeID,
-	).Scan(&r.projectID, &r.projectSlug, &r.projectName, &schema, &r.state, &r.fromPlan, &r.toPlan, &dbID)
+	).Scan(&r.projectID, &r.projectSlug, &r.projectName, &schema, &r.state, &r.fromPlan, &r.toPlan, &dbID, &bucket)
 	if err != nil {
 		return nil, fmt.Errorf("load upgrade row: %w", err)
 	}
@@ -239,6 +280,9 @@ func (w *UpgradeProjectWorker) loadUpgrade(ctx context.Context, upgradeID string
 	}
 	if dbID != nil {
 		r.databaseID = *dbID
+	}
+	if bucket != nil {
+		r.bucket = *bucket
 	}
 	return &r, nil
 }
@@ -257,6 +301,18 @@ func (w *UpgradeProjectWorker) preflight(ctx context.Context, row *upgradeRow, u
 	findings, err := check(ctx, w.Pool, row.projectID, upgradeID)
 	if err != nil {
 		return err
+	}
+	// Until upgrades are paid for through checkout, a project with a
+	// running subscription can't move: billing would keep charging Pro and
+	// then end the project as a dedicated plan whose subscription ended.
+	var paying bool
+	if err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.subscriptions
+		 WHERE project_id = $1 AND status IN ('incomplete', 'scheduled', 'active', 'past_due'))`, row.projectID).Scan(&paying); err != nil {
+		return fmt.Errorf("read subscriptions: %w", err)
+	}
+	if paying {
+		findings = append(findings, upgradecopy.Finding{Code: "subscription", Blocking: true,
+			Detail: "the project has a running subscription; upgrades of paying projects come with the upgrade checkout"})
 	}
 	var limitBytes int64
 	var sizeMB *int
@@ -353,16 +409,24 @@ func (w *UpgradeProjectWorker) copyFrozen(ctx context.Context, logger *slog.Logg
 	res, err := copyFn(ctx, upgradecopy.Source{Pool: w.Pool}, upgradecopy.Target{OwnerDSN: dsn},
 		upgradecopy.Options{ProjectID: row.projectID, DisplayName: row.projectName, Logger: logger})
 	if errors.Is(err, upgradecopy.ErrAlreadyCopied) {
-		// A previous attempt finished the copy (and its verify) but
-		// crashed before recording it; the source has been frozen since.
+		// A previous attempt finished the copy (and its verify). Its
+		// result must have been recorded: cutover checks the source
+		// against it. Without one it can't be checked, so give up.
+		stored, lerr := w.loadCopyResult(ctx, upgradeID)
+		if lerr != nil {
+			return nil, lerr
+		}
+		if stored == nil {
+			return nil, fmt.Errorf("%w: the copy finished in an attempt that didn't record it", errBlocked)
+		}
 		logger.Info("copy already finished on the new database")
-		return nil, nil
+		return stored, nil
 	}
 	return res, err
 }
 
-// waitForWriters waits until no other session holds a write lock on a
-// relation of the tenant schema: a transaction that passed the
+// waitForWriters waits until no other session holds or waits for a write
+// lock on a relation of the tenant schema: a transaction that passed the
 // maintenance / freeze checks before they were set and commits after the
 // copy's snapshot would be lost. The freeze stops new ones.
 func (w *UpgradeProjectWorker) waitForWriters(ctx context.Context, schema string) error {
@@ -379,8 +443,12 @@ func (w *UpgradeProjectWorker) waitForWriters(ctx context.Context, schema string
 			  FROM pg_catalog.pg_locks l
 			  JOIN pg_catalog.pg_class c ON c.oid = l.relation
 			  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-			 WHERE n.nspname = $1 AND l.granted AND l.pid <> pg_catalog.pg_backend_pid()
-			   AND l.mode IN ('RowExclusiveLock', 'ShareUpdateExclusiveLock', 'ShareLock',
+			 WHERE n.nspname = $1 AND l.pid <> pg_catalog.pg_backend_pid()
+			   AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database())
+			   -- Held or waited for (a blocked writer gets its lock later).
+			   -- ShareUpdateExclusiveLock is left out: autovacuum / ANALYZE
+			   -- hold it and change no row a snapshot sees.
+			   AND l.mode IN ('RowExclusiveLock', 'ShareLock',
 			                  'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')`,
 			schema).Scan(&writers); err != nil {
 			return fmt.Errorf("check for writers: %w", err)
@@ -422,6 +490,34 @@ func (w *UpgradeProjectWorker) standbyOwnerDSN(ctx context.Context, row *upgrade
 func (w *UpgradeProjectWorker) cutover(ctx context.Context, logger *slog.Logger, row *upgradeRow, upgradeID string) error {
 	if row.databaseID == "" {
 		return errors.New("the upgrade has no new database recorded")
+	}
+	// 0. While the routing hasn't flipped: nothing may have written to the
+	//    shared copy since the copy's snapshot (a request that passed the
+	//    freeze checks before they were set and finished late, e.g. a long
+	//    upload). Every table's rows and checksum are compared with what
+	//    was copied.
+	var dbStateNow string
+	if err := w.Pool.QueryRow(ctx, `SELECT state FROM public.project_databases WHERE id = $1`, row.databaseID).Scan(&dbStateNow); err != nil {
+		return fmt.Errorf("read the new database: %w", err)
+	}
+	if dbStateNow == string(dbprovider.StateStandby) {
+		res, err := w.loadCopyResult(ctx, upgradeID)
+		if err != nil {
+			return err
+		}
+		if res == nil {
+			return fmt.Errorf("%w: no copy result recorded", errBeforeRouting)
+		}
+		recheck := w.recheckFn
+		if recheck == nil {
+			recheck = upgradecopy.SourceUnchanged
+		}
+		if err := recheck(ctx, upgradecopy.Source{Pool: w.Pool}, row.projectID, res); err != nil {
+			if errors.Is(err, upgradecopy.ErrSourceChanged) {
+				return fmt.Errorf("%w: %v", errBeforeRouting, err)
+			}
+			return err
+		}
 	}
 	// 1. Routing and plan, together, under the project's row lock (the
 	//    lock checkout takes).
@@ -540,6 +636,19 @@ func (w *UpgradeProjectWorker) markProvisioned(ctx context.Context, upgradeID, p
 	return nil
 }
 
+func (w *UpgradeProjectWorker) storeCopyResult(ctx context.Context, upgradeID string, res *upgradecopy.Result) error {
+	_, err := w.execAndCount(ctx, `UPDATE public.project_upgrades SET copy_result = $1 WHERE id = $2`, res, upgradeID)
+	return err
+}
+
+func (w *UpgradeProjectWorker) loadCopyResult(ctx context.Context, upgradeID string) (*upgradecopy.Result, error) {
+	var res *upgradecopy.Result
+	if err := w.Pool.QueryRow(ctx, `SELECT copy_result FROM public.project_upgrades WHERE id = $1`, upgradeID).Scan(&res); err != nil {
+		return nil, fmt.Errorf("read the copy result: %w", err)
+	}
+	return res, nil
+}
+
 func (w *UpgradeProjectWorker) stampCopied(ctx context.Context, upgradeID string) error {
 	_, err := w.execAndCount(ctx, `UPDATE public.project_upgrades SET copied_at = now() WHERE id = $1`, upgradeID)
 	return err
@@ -554,12 +663,27 @@ func (w *UpgradeProjectWorker) fail(ctx context.Context, logger *slog.Logger, ro
 	freshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 
-	if _, err := w.execAndCount(freshCtx,
-		`UPDATE public.project_upgrades
+	// Only while the routing hasn't flipped to the new database: then the
+	// project is still on the shared cluster and can be put back.
+	n, err := w.execAndCount(freshCtx,
+		`UPDATE public.project_upgrades u
 		    SET state = 'failed', failed_at = now(), error = $1
-		  WHERE id = $2 AND state IN ('requested', 'provisioning', 'copying')`,
-		fmt.Sprintf("%s: %v", step, cause), upgradeID); err != nil {
-		logger.Error("mark failed failed", "error", err)
+		  WHERE u.id = $2 AND u.state IN ('requested', 'provisioning', 'copying', 'cutting_over')
+		    AND NOT EXISTS (SELECT 1 FROM public.project_databases pd
+		                     WHERE pd.id = u.project_database_id AND pd.state = 'active')`,
+		fmt.Sprintf("%s: %v", step, cause), upgradeID)
+	if err != nil {
+		logger.Error("mark failed failed — the freeze stays on; retrying", "error", err)
+		return fmt.Errorf("%s: %w", step, cause)
+	}
+	if n != 1 {
+		// Already failed, or the routing flipped meanwhile: leave the
+		// project alone.
+		logger.Error("upgrade not failed: its state changed or the project already runs on the new database", "step", step)
+		w.alert(row, "Upgrade needs a look",
+			fmt.Sprintf("Project %s, upgrade %s, step %s failed (%v) but the upgrade could not be marked failed (state changed or routing already flipped).",
+				row.projectSlug, upgradeID, step, cause))
+		return river.JobCancel(fmt.Errorf("%s: %w", step, cause))
 	}
 	if err := w.setMaintenance(freshCtx, row.projectID, false); err != nil {
 		logger.Error("clear maintenance failed — ops may need to clear it", "error", err)

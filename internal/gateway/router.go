@@ -1631,7 +1631,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 		// ForSettings: an unavailable dedicated DB doesn't lock the
 		// owner out of platform-table settings; the vault write refuses
 		// on its own (503) rather than touching the shared cluster.
-		r.With(tenant.PlatformTenantContextForSettings(pool, developerPool, tenantPoolResolver)).Patch("/{id}", tenant.HandleUpdateProject(pool, tenantSvc))
+		r.With(upgradeFreezeMiddleware(developerPool), tenant.PlatformTenantContextForSettings(pool, developerPool, tenantPoolResolver)).Patch("/{id}", tenant.HandleUpdateProject(pool, tenantSvc))
 		// PATCH /{id}/org attaches/detaches a project to/from an org.
 		// Kept as a separate route from PATCH /{id} because the shape
 		// + auth check (owner + org membership) is entirely different

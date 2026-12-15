@@ -771,6 +771,10 @@ func HandleDeleteProject(pool *pgxpool.Pool, svc *TenantService) http.HandlerFun
 		}
 
 		if err := svc.DeleteProject(r.Context(), projectID); err != nil {
+			if errors.Is(err, ErrProjectUpgrading) {
+				http.Error(w, `{"error":"the project is moving to its own database; delete it once the upgrade has finished","code":"project_upgrading"}`, http.StatusConflict)
+				return
+			}
 			slog.Error("delete project failed", "error", err, "project_id", projectID)
 			http.Error(w, `{"error":"internal server error"}`, http.StatusInternalServerError)
 			return

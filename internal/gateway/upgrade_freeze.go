@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -45,4 +46,20 @@ func writeUpgradeFrozen(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "60")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	_, _ = w.Write([]byte(upgradeFrozenJSON))
+}
+
+// upgradeFreezeMiddleware applies the freeze to project routes outside
+// /platform/projects/{id} that change the project (PATCH /v1/tenants/{id}
+// writes OAuth secrets to the project's vault). The project id is the
+// {id} URL parameter.
+func upgradeFreezeMiddleware(developerPool *pgxpool.Pool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !readOnlyMethod(r.Method) && upgradeFrozen(r.Context(), developerPool, chi.URLParam(r, "id")) {
+				writeUpgradeFrozen(w)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }

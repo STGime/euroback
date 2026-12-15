@@ -44,6 +44,11 @@ var (
 	ErrLegalTeamBetaAccessMissing = errors.New("Legal-Team-tier upgrade requires legal_team_beta_access")
 	ErrProjectNotFound            = errors.New("project not found")
 	ErrUnsupportedPlan            = errors.New("target plan has no database of its own")
+	// ErrPayingProject: until upgrades are paid for through checkout, a
+	// project with a running subscription can't be upgraded (billing would
+	// keep charging the old plan, then end the project as a dedicated plan
+	// whose subscription ended).
+	ErrPayingProject = errors.New("the project has a running subscription; upgrade it through checkout once that is available")
 
 	// Returned by admin operations that reference a specific upgrade ID.
 	ErrUpgradeNotFound = errors.New("upgrade not found")
@@ -139,6 +144,19 @@ func (s *Service) RequestUpgrade(ctx context.Context, projectID, adminID, toPlan
 		if !ok {
 			return "", ErrLegalTeamBetaAccessMissing
 		}
+	}
+
+	// Guard 2b: no running subscription (see ErrPayingProject).
+	var paying bool
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM public.subscriptions
+		  WHERE project_id = $1 AND status IN ('incomplete', 'scheduled', 'active', 'past_due'))`,
+		projectID,
+	).Scan(&paying); err != nil {
+		return "", fmt.Errorf("check subscriptions: %w", err)
+	}
+	if paying {
+		return "", ErrPayingProject
 	}
 
 	// Guard 3: no in-flight upgrade. The partial unique index would

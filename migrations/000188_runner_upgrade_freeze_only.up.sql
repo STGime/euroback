@@ -5,7 +5,13 @@
 -- the 5-10 minutes the instance takes to create ('requested',
 -- 'provisioning').
 --
+-- Also: project_upgrades.copy_result keeps what the copy copied (rows and
+-- checksum per table), so the worker can check right before cutover that
+-- nothing wrote to the shared copy since, also after a retry.
+--
 -- No explicit BEGIN/COMMIT: golang-migrate wraps the file.
+
+ALTER TABLE public.project_upgrades ADD COLUMN IF NOT EXISTS copy_result jsonb;
 
 CREATE OR REPLACE FUNCTION public.runner_get_tenant_db(p_project_id uuid)
 RETURNS TABLE(id uuid, host text, port integer, database_name text, state text)

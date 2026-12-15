@@ -1393,6 +1393,25 @@ func (s *TenantService) listProjectsByIDs(ctx context.Context, ids []string) ([]
 func (s *TenantService) DeleteProject(ctx context.Context, projectID string) error {
 	repo := dbprovider.NewRepo(s.pool)
 
+	// An upgrade onto a database of its own (#685) may be creating an
+	// instance or copying the schema: deleting under it would leave the
+	// instance or drop the schema mid-copy. project_upgrades is readable
+	// on the developer pool only (000117).
+	upgradesPool := s.developerPool
+	if upgradesPool == nil {
+		upgradesPool = s.pool
+	}
+	var upgrading bool
+	if err := upgradesPool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM public.project_upgrades
+		  WHERE project_id = $1 AND state IN ('requested', 'provisioning', 'copying', 'cutting_over'))`,
+		projectID).Scan(&upgrading); err != nil {
+		return fmt.Errorf("check upgrades before delete: %w", err)
+	}
+	if upgrading {
+		return ErrProjectUpgrading
+	}
+
 	// 0. Cancel billing BEFORE anything is torn down. The subscriptions FK
 	// is ON DELETE CASCADE on the project, so the DELETE FROM projects at
 	// the end drops the row that holds the Mollie subscription id — which
@@ -1500,6 +1519,13 @@ func (s *TenantService) DeleteProject(ctx context.Context, projectID string) err
 		}
 	}
 
+	// 4c. Upgrade history (#685): project_upgrades references the project
+	// ON DELETE RESTRICT, so its finished rows would block the delete below
+	// after everything else is gone.
+	if _, err := upgradesPool.Exec(ctx, `DELETE FROM public.project_upgrades WHERE project_id = $1`, projectID); err != nil {
+		return fmt.Errorf("delete upgrade history: %w", err)
+	}
+
 	// 5. Delete the project row (cascades to api_keys, webhooks,
 	// etc.). project_databases is now clear so the RESTRICT FK
 	// won't block. superseded_by FK on project_databases is SET
@@ -1515,6 +1541,10 @@ func (s *TenantService) DeleteProject(ctx context.Context, projectID string) err
 	slog.Info("project deleted", "project_id", projectID)
 	return nil
 }
+
+// ErrProjectUpgrading: the project can't be deleted while an upgrade onto
+// a database of its own is running.
+var ErrProjectUpgrading = errors.New("the project is moving to its own database; delete it once the upgrade has finished")
 
 // oauthSecretVaultKey returns the canonical vault key used to store an OAuth
 // provider's client_secret for a given project.

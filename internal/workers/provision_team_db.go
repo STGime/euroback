@@ -307,6 +307,17 @@ func (w *ProvisionTeamDatabaseWorker) ensure(ctx context.Context, args jobs.Prov
 		// Never in provisioning: that state already routes the project
 		// to this instance.
 		inst.State = dbprovider.StateStandby
+		// An earlier attempt may have left a standby row that never got
+		// its host (it crashed while the instance came up). The same
+		// idempotency key returns that same instance: drop the row
+		// (deleting it through the sweeper would delete the instance in
+		// use). A row for a different instance (the provider's
+		// idempotency window passed) is marked deleted, so the sweeper
+		// removes that instance.
+		if err := w.dropStaleStandby(ctx, args.ProjectID, inst.ProviderID, logger); err != nil {
+			bestEffortDelete(context.WithoutCancel(ctx), provider, inst.ProviderID, logger, "stale standby cleanup failed")
+			return nil, fmt.Errorf("stale standby rows: %w", err)
+		}
 	}
 	rec, err := w.Repo.InsertProvisioning(ctx, args.ProjectID, inst, provider.Name(), ct, nonce, ver)
 	if err != nil {
@@ -807,4 +818,30 @@ func (w *ProvisionTeamDatabaseWorker) applyBackupSchedule(
 	logger.Info("backup schedule applied at provision time",
 		"retention_days", limits.BackupRetentionDays,
 		"frequency_hours", backupScheduleFrequencyHours)
+}
+
+// dropStaleStandby clears the project's earlier standby rows before a new
+// one is inserted (see ensure).
+func (w *ProvisionTeamDatabaseWorker) dropStaleStandby(ctx context.Context, projectID, providerID string, logger *slog.Logger) error {
+	rows, err := w.Repo.ListAllByProject(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r.State != dbprovider.StateStandby || r.DeletedAt != nil {
+			continue
+		}
+		if r.ProviderInstanceID == providerID {
+			logger.Info("dropping a standby row left by an earlier attempt (same instance)", "project_database_id", r.ID)
+			if err := w.Repo.HardDelete(ctx, r.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		logger.Warn("marking a standby row for another instance deleted", "project_database_id", r.ID, "provider_instance_id", r.ProviderInstanceID)
+		if err := w.Repo.MarkDeleted(ctx, r.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

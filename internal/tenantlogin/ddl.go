@@ -301,6 +301,11 @@ func NewDDLEnsurer(adminPool *pgxpool.Pool, database string, secret []byte) (*DD
 
 // EnsureOne applies EnsureDDLLogin to one tenant.
 func (e *DDLEnsurer) EnsureOne(ctx context.Context, schema string) error {
+	if moved, err := SchemaMoved(ctx, e.adminPool, schema); err != nil {
+		return err
+	} else if moved {
+		return ErrSchemaMoved
+	}
 	return EnsureDDLLogin(ctx, e.adminPool, e.database, e.secret, schema)
 }
 

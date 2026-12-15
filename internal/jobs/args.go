@@ -277,12 +277,13 @@ type UpgradeProjectArgs struct {
 
 func (UpgradeProjectArgs) Kind() string { return "upgrade_project" }
 
-// MaxAttempts = 3 with River's exponential backoff. Provisioning
-// alone is retryable via ProvisionTeamDatabaseWorker; copying is
-// idempotent (ON CONFLICT DO NOTHING); cutting_over is the
-// short-critical section. Three attempts is enough to weather a
-// single provider blip; more and we're just retrying on a broken
-// upgrade that ops needs to abort manually.
+// MaxAttempts = 10 with River's exponential backoff. The worker
+// budgets them per phase: the steps before cutover (checks,
+// provisioning, copy) fail the upgrade from their third attempt on
+// (upgradePreCutoverAttempts) — the project is untouched then — while
+// cutover, once the routing may have flipped, keeps retrying up to the
+// tenth and alerts ops on the last. The upgrade sweeper re-enqueues an
+// upgrade whose job is gone (a killed worker, a discarded job).
 //
 // UniqueOpts.ByArgs collapses duplicate enqueues on the SAME
 // UpgradeID. The service layer's UNIQUE INDEX on project_upgrades
@@ -291,7 +292,7 @@ func (UpgradeProjectArgs) Kind() string { return "upgrade_project" }
 // same row.
 func (UpgradeProjectArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{
-		MaxAttempts: 3,
+		MaxAttempts: 10,
 		UniqueOpts:  river.UniqueOpts{ByArgs: true},
 	}
 }
