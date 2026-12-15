@@ -129,6 +129,20 @@ export async function onboardCompany(company, employees) {
   return results
 }`;
 
+	const sqlDeleteCode = `-- Create it in the SQL editor; a scheduled SQL job calls it: SELECT purge_inactive_users();
+CREATE OR REPLACE FUNCTION purge_inactive_users() RETURNS integer
+LANGUAGE plpgsql AS $$
+DECLARE n integer;
+BEGIN
+  IF NOT public.is_service_role() THEN
+    RAISE EXCEPTION 'service role only';
+  END IF;
+  DELETE FROM users
+   WHERE last_sign_in_at < now() - interval '12 months';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END $$;`;
+
 	const deleteCode = `// DELETE /account — the signed-in user deletes their own account.
 import express from 'express'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
@@ -318,6 +332,14 @@ console.log({ created, existing, failed })`;
 			<li><strong>Delete</strong> removes the user, their sign-in methods and tokens, and rows of your tables that reference them with <code class={c}>ON DELETE CASCADE</code>. Files in storage are not deleted for you.</li>
 			<li><strong>Access tokens already issued stay valid until they expire</strong>, after any of these. Keep <strong>Session duration</strong> short (Auth settings). Where it matters, ask the server about the user, not only the token: <code class={c}>GET /v1/auth/user</code> with their token (the SDK's <code class={c}>getUser</code>) fails for a deleted or suspended user, while verifying the token locally (JWKS, or the SDK's <code class={c}>verifyAccessToken</code>) checks only the token's signature and expiry. With the secret key, <code class={c}>admin.getUserById(id)</code> shows <code class={c}>banned_at</code> for a suspended user and 404 for a deleted one.</li>
 		</ul>
+
+		<h3 id="delete-sql" class="text-lg font-semibold text-gray-900 mt-6 scroll-mt-20">Deleting users from a scheduled job or edge function</h3>
+		<p class="text-sm text-gray-700 leading-relaxed">Scheduled jobs and edge functions can't call the admin API. For automatic removal (for example, deleting accounts after a retention period), delete the row with SQL while running as the service role: a SQL or function job with <strong>Run as service role</strong> (chapter 14), an edge function called without a signed-in user, or <code class={c}>ctx.db.asService().sql(…)</code> in a function that has that setting (chapter 15). The result is the same as the admin API's delete: the user, their sign-in methods and refresh tokens, and rows of your tables that reference them with <code class={c}>ON DELETE CASCADE</code> go in one transaction, so a delete either happens completely or not at all, and retrying is safe. A row that still points to the user without <code class={c}>ON DELETE CASCADE</code> (files they uploaded, your own tables) makes the delete fail with error <code class={c}>23503</code>; remove or reassign those first.</p>
+		<div class="relative rounded-lg bg-gray-900 p-4 text-xs font-mono text-green-400 overflow-x-auto mt-2">
+			<button onclick={() => copyCode(sqlDeleteCode, 'sqldelete')} class="absolute top-2 right-2 rounded bg-gray-700 px-2 py-1 text-[10px] text-gray-300 hover:bg-gray-600 cursor-pointer">{copiedId === 'sqldelete' ? 'Copied!' : 'Copy'}</button>
+			<pre>{sqlDeleteCode}</pre>
+		</div>
+		<p class="text-sm text-gray-700 leading-relaxed mt-2">Unlike the admin API, a delete with SQL isn't written to the project's audit log (keep your own record if you need one), and it doesn't check retention holds (Legal Team): leave out users under a hold. Access tokens already issued stay valid until they expire, as above. To confirm a delete, <code class={c}>SELECT 1 FROM users WHERE id = $1</code> returns no row, and <code class={c}>admin.getUserById(id)</code> answers 404.</p>
 
 		<h3 id="audit" class="text-lg font-semibold text-gray-900 mt-6 scroll-mt-20">Audit log</h3>
 		<p class="text-sm text-gray-700 leading-relaxed">Every change — create, update, delete, suspend, lift, set password, sign out — is written to the project's audit log (console → Compliance), from the console and from the API alike: <code class={c}>end_user.created</code>, <code class={c}>end_user.updated</code> (the names of the changed fields, not their values), <code class={c}>end_user.deleted</code>, <code class={c}>end_user.suspended</code>, <code class={c}>end_user.unsuspended</code>, <code class={c}>end_user.password_set</code>, <code class={c}>end_user.signed_out</code>. Calls with the secret key show the actor <em>secret API key</em> and <code class={c}>"via": "secret_key"</code>. Reads (list, get) aren't logged. Passwords are never logged.</p>
