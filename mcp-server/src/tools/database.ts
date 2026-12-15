@@ -34,7 +34,7 @@ export function registerDatabaseTools(server: McpServer, getClient: () => ApiCli
 
   server.tool(
     'rlsAudit',
-    'Audit row-level security for every table in a project: RLS on/off, forced, number of policies, and nested_checks: how far reading the table expands through policies that read other protected tables (nested_checks_level ok / high / over). On Free and Pro a change that takes a table above nested_check_limit (500) is refused; on Pro+ and Team it is a warning. Run it after changing policies; to lower a high table, check access against a small membership table or move the check into a function (see Docs > Row-level security > Nested policies).',
+    'Audit row-level security for every table in a project: RLS on/off, forced, number of policies, and nested_checks: how far reading the table expands through policies that read other protected tables (nested_checks_level ok / high / over / paused; views and partitioned tables in nested_objects). On Free and Pro a change that takes a table above nested_check_limit (500) is refused; on Pro+ and Team it is a warning. Run it after changing policies; to lower a high table, check access against a small membership table or move the check into a function (see Docs > Row-level security > Nested policies).',
     { projectId: z.string().uuid().describe('The project UUID') },
     async ({ projectId }) => {
       const data = await getClient().get(`/platform/projects/${projectId}/schema/rls-audit`);

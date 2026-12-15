@@ -87,12 +87,24 @@
 	let rlsAudit = $state<RLSAuditResponse | null>(null);
 	let rlsAuditDismissed = $state(false);
 	let nestedAuditDismissed = $state(false);
-	// Tables whose policies expand furthest, deepest first (for the banner).
+	// Tables (and views / partitioned tables) whose policies expand
+	// furthest, deepest first (for the banner).
 	let nestedDeep = $derived(
-		(rlsAudit?.entries ?? [])
-			.filter(e => e.nested_checks_level === 'high' || e.nested_checks_level === 'over')
-			.sort((a, b) => b.nested_checks - a.nested_checks)
+		[
+			...(rlsAudit?.entries ?? [])
+				.filter(e => e.nested_checks_level === 'high' || e.nested_checks_level === 'over' || e.nested_checks_level === 'paused')
+				.map(e => ({ name: e.table_name, checks: e.nested_checks, level: e.nested_checks_level, table: true })),
+			...(rlsAudit?.nested_objects ?? [])
+				.map(o => ({ name: o.name, checks: o.nested_checks, level: o.nested_checks_level, table: o.kind === 'table' && tables.some(t => t.name === o.name) }))
+		].sort((a, b) => b.checks - a.checks)
 	);
+
+	// Select a table from the nested-checks notice and show its RLS panel.
+	function showNested(name: string) {
+		selectTableAndLoad(name);
+		showPolicies = true;
+		loadPolicies();
+	}
 	let selectedNested = $derived(rlsAudit?.entries.find(e => e.table_name === selectedTable) ?? null);
 
 	async function loadRLSAudit() {
@@ -107,7 +119,6 @@
 	// ---- Load schema on mount ----
 	onMount(() => {
 		loadSchema();
-		loadRLSAudit();
 	});
 
 	// ---- Reload data when table selection changes ----
@@ -127,6 +138,9 @@
 	}
 
 	async function loadSchema() {
+		// Schema changes (RLS on / off, tables created or dropped) change
+		// the audit too.
+		loadRLSAudit();
 		schemaLoading = true;
 		schemaError = null;
 		try {
@@ -612,13 +626,16 @@
 				{/if}
 			</p>
 			<p class="mt-0.5 {isOver ? 'text-red-700' : 'text-amber-700'}">
+				{#if nestedDeep.some(e => e.level === 'paused')}
+					App reads and writes on paused tables are refused until their policies are flattened and restored.
+				{/if}
 				{#if rlsAudit.nested_check_enforced}
 					Their policies read other protected tables, level after level, so a single read takes a lot of memory to plan. Changes that raise a table above the limit are refused.
 				{:else}
 					Their policies read other protected tables, level after level, so a single read takes a lot of memory to plan on your database.
 				{/if}
 				<a href="/docs/rls#rls-nested" class="underline hover:no-underline">How to flatten them</a>:
-				{#each nestedDeep.slice(0, 5) as entry, i}{i === 0 ? ' ' : ', '}<button type="button" class="underline hover:no-underline cursor-pointer font-mono text-xs" onclick={() => selectTableAndLoad(entry.table_name)}>{entry.table_name}</button> ({entry.nested_checks.toLocaleString('en')}){/each}{#if nestedDeep.length > 5}, …{/if}
+				{#each nestedDeep.slice(0, 5) as entry, i}{i === 0 ? ' ' : ', '}{#if entry.table}<button type="button" class="underline hover:no-underline cursor-pointer font-mono text-xs" onclick={() => showNested(entry.name)}>{entry.name}</button>{:else}<span class="font-mono text-xs">{entry.name}</span>{/if} ({entry.checks.toLocaleString('en')}{entry.level === 'over' ? ', above the limit' : entry.level === 'paused' ? ', paused' : ''}){/each}{#if nestedDeep.length > 5}, …{/if}
 			</p>
 		</div>
 		<button
@@ -812,8 +829,8 @@
 
 					{#if selectedSchema?.rls_enabled && selectedNested && rlsAudit && selectedNested.nested_checks_level !== 'unknown'}
 						{@const lvl = selectedNested.nested_checks_level}
-						<p class="text-xs {lvl === 'over' ? 'text-red-700' : lvl === 'high' ? 'text-amber-700' : 'text-gray-500'}" title="How far reading this table expands through policies that read other protected tables. Functions called from a policy don't count.">
-							Nested policy checks: <span class="font-medium">{selectedNested.nested_checks.toLocaleString('en')}</span> of {rlsAudit.nested_check_limit}{#if lvl === 'over'} — above the limit{rlsAudit.nested_check_enforced ? '; changes that raise it are refused' : ''}{:else if lvl === 'high'} — close to the limit{/if}.
+						<p class="text-xs {lvl === 'over' || lvl === 'paused' ? 'text-red-700' : lvl === 'high' ? 'text-amber-700' : 'text-gray-500'}" title="How far reading this table expands through policies that read other protected tables. Functions called from a policy don't count.">
+							Nested policy checks: <span class="font-medium">{selectedNested.nested_checks.toLocaleString('en')}</span> of {rlsAudit.nested_check_limit}{#if lvl === 'paused'} — paused: app reads and writes are refused until the policies are flattened and restored{:else if lvl === 'over'} — above the limit{rlsAudit.nested_check_enforced ? '; changes that raise it are refused' : ''}{:else if lvl === 'high'} — close to the limit{/if}.
 							{#if lvl !== 'ok'}<a href="/docs/rls#rls-nested" class="underline hover:no-underline">Flatten the chain</a>{/if}
 						</p>
 					{/if}

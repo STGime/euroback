@@ -3438,8 +3438,18 @@ export interface RLSAuditEntry {
 	/** Estimated nested row-level-security checks when reading the table
 	 *  (Docs > Row-level security > Nested policies). */
 	nested_checks: number;
-	/** high: above half the limit; over: above it; unknown: not available. */
-	nested_checks_level: 'ok' | 'high' | 'over' | 'unknown';
+	/** high: above half the limit; over: above it; paused: the platform
+	 *  paused the table's policies (nested_checks is the estimate they had);
+	 *  unknown: not available. */
+	nested_checks_level: 'ok' | 'high' | 'over' | 'paused' | 'unknown';
+}
+
+/** A view or partitioned table above half the nested-check limit. */
+export interface RLSNestedObject {
+	name: string;
+	kind: 'view' | 'table';
+	nested_checks: number;
+	nested_checks_level: 'high' | 'over';
 }
 
 export interface RLSAuditResponse {
@@ -3453,6 +3463,7 @@ export interface RLSAuditResponse {
 	nested_check_enforced: boolean;
 	nested_check_high_count: number;
 	nested_check_over_count: number;
+	nested_objects: RLSNestedObject[];
 }
 
 export interface RequestLog {

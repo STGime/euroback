@@ -142,7 +142,7 @@ func HandleRLSAudit(pool *pgxpool.Pool) http.HandlerFunc {
 			return
 		}
 
-		entries, err := AuditRLS(r.Context(), pool, schemaName)
+		entries, objects, err := AuditRLSWithObjects(r.Context(), pool, schemaName)
 		if err != nil {
 			slog.Error("rls audit failed", "error", err, "schema", schemaName)
 			jsonError(w, "internal server error", http.StatusInternalServerError)
@@ -163,10 +163,22 @@ func HandleRLSAudit(pool *pgxpool.Pool) http.HandlerFunc {
 			switch e.NestedChecksLevel {
 			case "high":
 				nestedHigh++
+			case "over", "paused":
+				nestedOver++
+			}
+		}
+		for _, o := range objects {
+			switch o.NestedChecksLevel {
+			case "high":
+				nestedHigh++
 			case "over":
 				nestedOver++
 			}
 		}
+		if objects == nil {
+			objects = []RLSNestedObject{}
+		}
+		mode, _ := currentRLSExpansionMode()
 
 		jsonResponse(w, map[string]any{
 			"entries":        entries,
@@ -178,7 +190,8 @@ func HandleRLSAudit(pool *pgxpool.Pool) http.HandlerFunc {
 			// only warned about (a database of the project's own), and
 			// how many tables are above half the limit / above it.
 			"nested_check_limit":      RLSExpansionLimit,
-			"nested_check_enforced":   !dedicatedDatabase(r.Context()),
+			"nested_check_enforced":   mode == RLSExpansionEnforce && !dedicatedDatabase(r.Context()),
+			"nested_objects":          objects,
 			"nested_check_high_count": nestedHigh,
 			"nested_check_over_count": nestedOver,
 		}, http.StatusOK)

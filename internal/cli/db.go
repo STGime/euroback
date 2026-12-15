@@ -136,6 +136,12 @@ func dbRLSAuditCmd() *cobra.Command {
 					NestedChecks      int64  `json:"nested_checks"`
 					NestedChecksLevel string `json:"nested_checks_level"`
 				} `json:"entries"`
+				NestedObjects []struct {
+					Name              string `json:"name"`
+					Kind              string `json:"kind"`
+					NestedChecks      int64  `json:"nested_checks"`
+					NestedChecksLevel string `json:"nested_checks_level"`
+				} `json:"nested_objects"`
 				NestedCheckLimit    int64 `json:"nested_check_limit"`
 				NestedCheckEnforced bool  `json:"nested_check_enforced"`
 			}
@@ -143,7 +149,7 @@ func dbRLSAuditCmd() *cobra.Command {
 				return fmt.Errorf("parsing response: %w", err)
 			}
 			if jsonOut, _ := cmd.Flags().GetBool("json"); jsonOut {
-				PrintJSON(audit)
+				PrintJSON(json.RawMessage(data))
 				return nil
 			}
 			headers := []string{"Table", "RLS", "Policies", "Nested checks"}
@@ -161,16 +167,26 @@ func dbRLSAuditCmd() *cobra.Command {
 					nested = colorRed + nested + " (over the limit)" + colorReset
 				case "high":
 					nested = colorYellow + nested + " (close to the limit)" + colorReset
+				case "paused":
+					nested = colorRed + nested + " (paused: app reads and writes refused)" + colorReset
 				case "unknown":
 					nested = "?"
 				}
 				rows = append(rows, []string{e.TableName, rls, fmt.Sprintf("%d", e.PolicyCount), nested})
 			}
 			PrintTable(headers, rows)
+			if len(audit.NestedObjects) > 0 {
+				fmt.Println("\nViews and partitioned tables close to or above the limit:")
+				var orows [][]string
+				for _, o := range audit.NestedObjects {
+					orows = append(orows, []string{o.Name, o.Kind, fmt.Sprintf("%d", o.NestedChecks), o.NestedChecksLevel})
+				}
+				PrintTable([]string{"Name", "Kind", "Nested checks", "Level"}, orows)
+			}
 			if audit.NestedCheckEnforced {
 				fmt.Printf("\nLimit: %d nested checks per table; changes that raise a table above it are refused.\n", audit.NestedCheckLimit)
 			} else {
-				fmt.Printf("\nLimit: %d nested checks per table (a warning only on a database of your own).\n", audit.NestedCheckLimit)
+				fmt.Printf("\nLimit: %d nested checks per table (not refused here: a warning only).\n", audit.NestedCheckLimit)
 			}
 			return nil
 		},

@@ -104,6 +104,45 @@ func TestRLSExpansionGuard_DB(t *testing.T) {
 	if len(want) != 0 {
 		t.Errorf("audit lacks %v", want)
 	}
+	// A view over the deepest table is listed among the nested objects.
+	asOwner("CREATE VIEW " + ident + ".vv WITH (security_invoker = true) AS SELECT a.id FROM " + ident + ".c9 a JOIN " + ident + ".c9 b USING (id)")
+	_, objects, err := AuditRLSWithObjects(ctx, pool, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objects) != 1 || objects[0].Name != "vv" || objects[0].Kind != "view" || objects[0].NestedChecks != 1+4*767 || objects[0].NestedChecksLevel != "over" {
+		t.Errorf("nested objects = %+v", objects)
+	}
+	asOwner("DROP VIEW " + ident + ".vv")
+
+	// A table the platform paused reads as 1; the audit reports it as
+	// paused with the estimate it had (public.blocked_rls_policies, 000187).
+	var hasBlocked bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.blocked_rls_policies') IS NOT NULL`).Scan(&hasBlocked); err != nil {
+		t.Fatal(err)
+	}
+	if !hasBlocked {
+		mustExec(`CREATE TABLE public.blocked_rls_policies (schema_name text NOT NULL, table_name text NOT NULL, estimate bigint NOT NULL, restored_at timestamptz)`)
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DROP TABLE IF EXISTS public.blocked_rls_policies`) })
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO public.blocked_rls_policies (schema_name, table_name, estimate) VALUES ($1, 'c8', 383)`, schema); err != nil {
+		t.Skipf("blocked_rls_policies has other required columns here: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM public.blocked_rls_policies WHERE schema_name = $1`, schema)
+	})
+	audit, err = AuditRLS(ctx, pool, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range audit {
+		if e.TableName == "c8" && (e.NestedChecksLevel != "paused" || e.NestedChecks != 383) {
+			t.Errorf("paused c8: %d %q", e.NestedChecks, e.NestedChecksLevel)
+		}
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM public.blocked_rls_policies WHERE schema_name = $1`, schema); err != nil {
+		t.Fatal(err)
+	}
 
 	ConfigureRLSExpansionGuard(RLSExpansionEnforce, nil)
 	refused := []string{
