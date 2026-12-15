@@ -134,6 +134,10 @@ type TenantService struct {
 	// aborts if this errors, before anything is torn down. Optional
 	// (dev/tests without billing); nil = skip.
 	subscriptionCanceller func(ctx context.Context, projectID string) error
+
+	// upgradeInProgress reports whether an upgrade onto a database of the
+	// project's own is running; nil uses upgradeRunning. Tests replace it.
+	upgradeInProgress func(ctx context.Context, projectID string) (bool, error)
 	// bucketDeleter deletes a project's S3 bucket and its objects during
 	// DeleteProject — deprovision_tenant drops the schema but not storage,
 	// so without this a "permanent delete" leaves customer files in S3.
@@ -1397,15 +1401,12 @@ func (s *TenantService) DeleteProject(ctx context.Context, projectID string) err
 	// instance or copying the schema: deleting under it would leave the
 	// instance or drop the schema mid-copy. project_upgrades is readable
 	// on the developer pool only (000117).
-	upgradesPool := s.developerPool
-	if upgradesPool == nil {
-		upgradesPool = s.pool
+	check := s.upgradeInProgress
+	if check == nil {
+		check = s.upgradeRunning
 	}
-	var upgrading bool
-	if err := upgradesPool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM public.project_upgrades
-		  WHERE project_id = $1 AND state IN ('requested', 'provisioning', 'copying', 'cutting_over'))`,
-		projectID).Scan(&upgrading); err != nil {
+	upgrading, err := check(ctx, projectID)
+	if err != nil {
 		return fmt.Errorf("check upgrades before delete: %w", err)
 	}
 	if upgrading {
@@ -1522,7 +1523,7 @@ func (s *TenantService) DeleteProject(ctx context.Context, projectID string) err
 	// 4c. Upgrade history (#685): project_upgrades references the project
 	// ON DELETE RESTRICT, so its finished rows would block the delete below
 	// after everything else is gone.
-	if _, err := upgradesPool.Exec(ctx, `DELETE FROM public.project_upgrades WHERE project_id = $1`, projectID); err != nil {
+	if _, err := s.upgradesPool().Exec(ctx, `DELETE FROM public.project_upgrades WHERE project_id = $1`, projectID); err != nil {
 		return fmt.Errorf("delete upgrade history: %w", err)
 	}
 
@@ -1688,4 +1689,23 @@ func (s *TenantService) rateLimitsUnchanged(ctx context.Context, projectID strin
 	a, errA := json.Marshal(storedRL)
 	b, errB := json.Marshal(rl)
 	return errA == nil && errB == nil && bytes.Equal(a, b)
+}
+
+// upgradeRunning reports whether project_upgrades has a live row for the
+// project. project_upgrades is readable on the developer pool only (000117).
+func (s *TenantService) upgradeRunning(ctx context.Context, projectID string) (bool, error) {
+	var upgrading bool
+	err := s.upgradesPool().QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM public.project_upgrades
+		  WHERE project_id = $1 AND state IN ('requested', 'provisioning', 'copying', 'cutting_over'))`,
+		projectID).Scan(&upgrading)
+	return upgrading, err
+}
+
+// upgradesPool is the pool that can read and write project_upgrades.
+func (s *TenantService) upgradesPool() *pgxpool.Pool {
+	if s.developerPool != nil {
+		return s.developerPool
+	}
+	return s.pool
 }
