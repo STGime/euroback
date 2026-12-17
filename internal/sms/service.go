@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	edb "github.com/eurobase/euroback/internal/db"
+	"github.com/eurobase/euroback/internal/query"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -23,6 +24,18 @@ type Service struct {
 }
 
 // NewService creates a new SMS service.
+// tenantPool is the pool holding the project's tenant schema: the
+// project's own database when the request carries its pool (Pro+ / Team:
+// sdkTenantPoolMw on /v1/auth), else the shared cluster. Never the shared
+// cluster for a project with a database of its own: the middleware
+// answers 503 when that pool can't be opened.
+func (s *Service) tenantPool(ctx context.Context) *pgxpool.Pool {
+	if p := query.TenantPoolFromContext(ctx); p != nil {
+		return p
+	}
+	return s.pool
+}
+
 func NewService(client *Client, pool *pgxpool.Pool) *Service {
 	return &Service{
 		client: client,
@@ -59,7 +72,7 @@ func (s *Service) SendOTP(ctx context.Context, projectID, schemaName, userID, ph
 	)
 	// Closes #164. Phone OTP writes to email_tokens, which is now
 	// RLS-gated behind the internal_auth_path intent (migration 000055).
-	if err := edb.RunAsAuthService(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := edb.RunAsAuthService(ctx, s.tenantPool(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, q, userID, codeHash)
 		return err
 	}); err != nil {
@@ -121,7 +134,7 @@ func (s *Service) VerifyOTP(ctx context.Context, schemaName, phone, code string)
 		attempts    int
 		verifyErr   error
 	)
-	err := edb.RunAsAuthService(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := edb.RunAsAuthService(ctx, s.tenantPool(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		selectQ := fmt.Sprintf(
 			`SELECT et.id, et.token_hash, et.user_id, et.attempts
 			   FROM %s.email_tokens et
