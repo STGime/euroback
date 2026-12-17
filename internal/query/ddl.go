@@ -8,9 +8,11 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -1441,6 +1443,76 @@ type RLSAuditEntry struct {
 	PolicyCount int    `json:"policy_count"`
 	Severity    string `json:"severity"` // "ok" | "warning" | "critical"
 	Message     string `json:"message"`
+	// NestedChecks estimates how far reading the table expands through
+	// policies that read other protected tables: the number the
+	// expansion guard compares with its limit (rls_expansion.go).
+	NestedChecks int64 `json:"nested_checks"`
+	// NestedChecksLevel: "ok", "high" (above half the limit), "over"
+	// (above the limit), "paused" (the platform paused the table's
+	// policies; NestedChecks is the estimate they had) or "unknown" (the
+	// estimate couldn't be read).
+	NestedChecksLevel string `json:"nested_checks_level"`
+}
+
+// RLSNestedObject is a view or partitioned table the audit doesn't list
+// as a table but the expansion guard checks too, reported when it is
+// above half the limit.
+type RLSNestedObject struct {
+	Name              string `json:"name"`
+	Kind              string `json:"kind"` // "view" | "table" (partitioned)
+	NestedChecks      int64  `json:"nested_checks"`
+	NestedChecksLevel string `json:"nested_checks_level"`
+}
+
+// rlsNestedChecksLevel grades an expansion estimate against the guard's
+// limit.
+func rlsNestedChecksLevel(e int64) string {
+	switch {
+	case e > rlsExpansionLimit:
+		return "over"
+	case e > rlsExpansionLimit/2:
+		return "high"
+	default:
+		return "ok"
+	}
+}
+
+// RLSExpansionLimit is the guard's limit on a table's nested
+// row-level-security checks (refused above it on the shared cluster).
+const RLSExpansionLimit = rlsExpansionLimit
+
+// rlsExpansionByTable reads the schema's policy graph from the catalog and
+// returns each table's estimate by name. The audit's pool reads the
+// catalog directly (developer login on the shared cluster, the owner on a
+// dedicated database).
+func rlsExpansionByTable(ctx context.Context, pool *pgxpool.Pool, schemaName string) (map[string]int64, map[string]bool, error) {
+	rows, err := pool.Query(ctx,
+		`WITH ns AS (SELECT n.oid FROM pg_catalog.pg_namespace n WHERE n.nspname = $1)`+rlsGraphSelects, schemaName)
+	if err != nil {
+		return nil, nil, fmt.Errorf("query rls graph: %w", err)
+	}
+	defer rows.Close()
+	graph := newRLSGraph()
+	for rows.Next() {
+		var kind, key, name string
+		var options []string
+		if err := rows.Scan(&kind, &key, &name, &options); err != nil {
+			return nil, nil, fmt.Errorf("scan rls graph row: %w", err)
+		}
+		graph.add(kind, key, name, options)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("query rls graph: %w", err)
+	}
+	out := make(map[string]int64, len(graph.names))
+	views := map[string]bool{}
+	for oid, e := range graph.expansion() {
+		out[graph.names[oid]] = e
+		if _, ok := graph.views[oid]; ok {
+			views[graph.names[oid]] = true
+		}
+	}
+	return out, views, nil
 }
 
 // auditPlatformTables are tenant-schema tables managed by the platform; they
@@ -1452,9 +1524,17 @@ var auditPlatformTables = internalTenantTables
 // tenant schema. Use it to surface tables where RLS is disabled or has no
 // policies — the "silent multi-tenant data leak" class of bug.
 func AuditRLS(ctx context.Context, pool *pgxpool.Pool, schemaName string) ([]RLSAuditEntry, error) {
+	entries, _, err := AuditRLSWithObjects(ctx, pool, schemaName)
+	return entries, err
+}
+
+// AuditRLSWithObjects is AuditRLS plus the views and partitioned tables
+// whose nested-check estimate is above half the limit.
+func AuditRLSWithObjects(ctx context.Context, pool *pgxpool.Pool, schemaName string) ([]RLSAuditEntry, []RLSNestedObject, error) {
+	shared := pool
 	pool, perr := tenantDDLPool(ctx, pool)
 	if perr != nil {
-		return nil, perr
+		return nil, nil, perr
 	}
 	rows, err := pool.Query(ctx,
 		`SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity, COALESCE(p.policy_count, 0)
@@ -1468,7 +1548,7 @@ func AuditRLS(ctx context.Context, pool *pgxpool.Pool, schemaName string) ([]RLS
 		 WHERE n.nspname = $1 AND c.relkind = 'r'
 		 ORDER BY c.relname`, schemaName)
 	if err != nil {
-		return nil, fmt.Errorf("query rls audit: %w", err)
+		return nil, nil, fmt.Errorf("query rls audit: %w", err)
 	}
 	defer rows.Close()
 
@@ -1476,7 +1556,7 @@ func AuditRLS(ctx context.Context, pool *pgxpool.Pool, schemaName string) ([]RLS
 	for rows.Next() {
 		var e RLSAuditEntry
 		if err := rows.Scan(&e.TableName, &e.RLSEnabled, &e.ForceRLS, &e.PolicyCount); err != nil {
-			return nil, fmt.Errorf("scan rls audit row: %w", err)
+			return nil, nil, fmt.Errorf("scan rls audit row: %w", err)
 		}
 		if auditPlatformTables[e.TableName] {
 			continue
@@ -1495,9 +1575,84 @@ func AuditRLS(ctx context.Context, pool *pgxpool.Pool, schemaName string) ([]RLS
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	rows.Close()
+	// The estimate is extra information: if it can't be read, the audit
+	// still answers (level "unknown").
+	nested, views, err := rlsExpansionByTable(ctx, pool, schemaName)
+	if err != nil {
+		slog.Warn("rls audit: nested-check estimate unavailable", "schema", schemaName, "error", err)
+		for i := range out {
+			out[i].NestedChecksLevel = "unknown"
+		}
+		return out, nil, nil
+	}
+	listed := make(map[string]bool, len(out))
+	for i := range out {
+		listed[out[i].TableName] = true
+		e := nested[out[i].TableName]
+		if e == 0 {
+			e = 1
+		}
+		out[i].NestedChecks = e
+		out[i].NestedChecksLevel = rlsNestedChecksLevel(e)
+	}
+	// Tables the platform paused (their policies swapped for one that
+	// refuses, 000187) read as 1: report them with the estimate they had.
+	// Only on the shared cluster, where pausing happens.
+	if !dedicatedDatabase(ctx) {
+		paused, perr := pausedRLSTables(ctx, shared, schemaName)
+		var pgErr *pgconn.PgError
+		if perr != nil && !(errors.As(perr, &pgErr) && pgErr.Code == "42P01") { // 42P01: before 000187
+			slog.Warn("rls audit: paused tables unavailable", "schema", schemaName, "error", perr)
+		}
+		for i := range out {
+			if e, ok := paused[out[i].TableName]; ok {
+				out[i].NestedChecks = e
+				out[i].NestedChecksLevel = "paused"
+			}
+		}
+	}
+	var objects []RLSNestedObject
+	for name, e := range nested {
+		if listed[name] || auditPlatformTables[name] {
+			continue
+		}
+		lvl := rlsNestedChecksLevel(e)
+		if lvl == "ok" {
+			continue
+		}
+		kind := "table"
+		if views[name] {
+			kind = "view"
+		}
+		objects = append(objects, RLSNestedObject{Name: name, Kind: kind, NestedChecks: e, NestedChecksLevel: lvl})
+	}
+	sort.Slice(objects, func(i, j int) bool { return objects[i].Name < objects[j].Name })
+	return out, objects, nil
+}
+
+// pausedRLSTables returns the schema's tables whose policies the platform
+// paused and hasn't restored, with the estimate they had.
+func pausedRLSTables(ctx context.Context, pool *pgxpool.Pool, schemaName string) (map[string]int64, error) {
+	rows, err := pool.Query(ctx,
+		`SELECT table_name, max(estimate) FROM public.blocked_rls_policies
+		  WHERE schema_name = $1 AND restored_at IS NULL GROUP BY table_name`, schemaName)
+	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var name string
+		var e int64
+		if err := rows.Scan(&name, &e); err != nil {
+			return nil, err
+		}
+		out[name] = e
+	}
+	return out, rows.Err()
 }
 
 // ownerColumnCandidates is the list of column names we auto-detect as the

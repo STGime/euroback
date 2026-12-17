@@ -86,6 +86,26 @@
 	// ---- RLS audit state ----
 	let rlsAudit = $state<RLSAuditResponse | null>(null);
 	let rlsAuditDismissed = $state(false);
+	let nestedAuditDismissed = $state(false);
+	// Tables (and views / partitioned tables) whose policies expand
+	// furthest, deepest first (for the banner).
+	let nestedDeep = $derived(
+		[
+			...(rlsAudit?.entries ?? [])
+				.filter(e => e.nested_checks_level === 'high' || e.nested_checks_level === 'over' || e.nested_checks_level === 'paused')
+				.map(e => ({ name: e.table_name, checks: e.nested_checks, level: e.nested_checks_level, table: true })),
+			...(rlsAudit?.nested_objects ?? [])
+				.map(o => ({ name: o.name, checks: o.nested_checks, level: o.nested_checks_level, table: o.kind === 'table' && tables.some(t => t.name === o.name) }))
+		].sort((a, b) => b.checks - a.checks)
+	);
+
+	// Select a table from the nested-checks notice and show its RLS panel.
+	function showNested(name: string) {
+		selectTableAndLoad(name);
+		showPolicies = true;
+		loadPolicies();
+	}
+	let selectedNested = $derived(rlsAudit?.entries.find(e => e.table_name === selectedTable) ?? null);
 
 	async function loadRLSAudit() {
 		if (!projectId) return;
@@ -99,7 +119,6 @@
 	// ---- Load schema on mount ----
 	onMount(() => {
 		loadSchema();
-		loadRLSAudit();
 	});
 
 	// ---- Reload data when table selection changes ----
@@ -119,6 +138,9 @@
 	}
 
 	async function loadSchema() {
+		// Schema changes (RLS on / off, tables created or dropped) change
+		// the audit too.
+		loadRLSAudit();
 		schemaLoading = true;
 		schemaError = null;
 		try {
@@ -207,6 +229,7 @@
 		try {
 			await api.applyPolicyPreset(projectId, selectedTable, preset, policyUserIdColumn);
 			await loadPolicies();
+			loadRLSAudit();
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : 'Failed to apply preset';
 			const m = msg.match(/\{"error":"(.+?)"\}/);
@@ -219,6 +242,7 @@
 		try {
 			await api.dropPolicy(projectId, selectedTable, name);
 			await loadPolicies();
+			loadRLSAudit();
 		} catch { /* ignore */ }
 	}
 
@@ -587,6 +611,46 @@
 	</div>
 {/if}
 
+{#if rlsAudit && !nestedAuditDismissed && nestedDeep.length > 0}
+	{@const isOver = rlsAudit.nested_check_over_count > 0}
+	<div class="mb-4 rounded-lg border px-4 py-3 flex items-start gap-3 {isOver ? 'border-red-200 bg-red-50' : 'border-amber-200 bg-amber-50'}">
+		<svg class="h-5 w-5 shrink-0 mt-0.5 {isOver ? 'text-red-500' : 'text-amber-500'}" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+			<path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z" />
+		</svg>
+		<div class="flex-1 min-w-0 text-sm">
+			<p class="font-medium {isOver ? 'text-red-900' : 'text-amber-900'}">
+				{#if isOver}
+					{rlsAudit.nested_check_over_count} {rlsAudit.nested_check_over_count === 1 ? 'table has' : 'tables have'} policies nested above the limit of {rlsAudit.nested_check_limit} checks
+				{:else}
+					{rlsAudit.nested_check_high_count} {rlsAudit.nested_check_high_count === 1 ? 'table is' : 'tables are'} close to the limit of {rlsAudit.nested_check_limit} nested policy checks
+				{/if}
+			</p>
+			<p class="mt-0.5 {isOver ? 'text-red-700' : 'text-amber-700'}">
+				{#if nestedDeep.some(e => e.level === 'paused')}
+					App reads and writes on paused tables are refused until their policies are flattened and restored.
+				{/if}
+				{#if rlsAudit.nested_check_enforced}
+					Their policies read other protected tables, level after level, so a single read takes a lot of memory to plan. Changes that raise a table above the limit are refused.
+				{:else}
+					Their policies read other protected tables, level after level, so a single read takes a lot of memory to plan on your database.
+				{/if}
+				<a href="/docs/rls#rls-nested" class="underline hover:no-underline">How to flatten them</a>:
+				{#each nestedDeep.slice(0, 5) as entry, i}{i === 0 ? ' ' : ', '}{#if entry.table}<button type="button" class="underline hover:no-underline cursor-pointer font-mono text-xs" onclick={() => showNested(entry.name)}>{entry.name}</button>{:else}<span class="font-mono text-xs">{entry.name}</span>{/if} ({entry.checks.toLocaleString('en')}{entry.level === 'over' ? ', above the limit' : entry.level === 'paused' ? ', paused' : ''}){/each}{#if nestedDeep.length > 5}, …{/if}
+			</p>
+		</div>
+		<button
+			type="button"
+			onclick={() => { nestedAuditDismissed = true; }}
+			class="shrink-0 rounded p-1 {isOver ? 'text-red-400 hover:bg-red-100' : 'text-amber-400 hover:bg-amber-100'} cursor-pointer"
+			aria-label="Dismiss"
+		>
+			<svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+				<path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+			</svg>
+		</button>
+	</div>
+{/if}
+
 <div class="flex flex-col md:flex-row gap-4 md:gap-6 md:h-[calc(100vh-13rem)] md:overflow-hidden">
 	<!-- Left sidebar: table list -->
 	<div class="w-full max-h-56 md:max-h-none md:w-56 shrink-0 flex flex-col rounded-xl border border-gray-200 bg-white overflow-hidden">
@@ -762,6 +826,14 @@
 							</button>
 						</div>
 					</div>
+
+					{#if selectedSchema?.rls_enabled && selectedNested && rlsAudit && selectedNested.nested_checks_level !== 'unknown'}
+						{@const lvl = selectedNested.nested_checks_level}
+						<p class="text-xs {lvl === 'over' || lvl === 'paused' ? 'text-red-700' : lvl === 'high' ? 'text-amber-700' : 'text-gray-500'}" title="How far reading this table expands through policies that read other protected tables. Functions called from a policy don't count.">
+							Nested policy checks: <span class="font-medium">{selectedNested.nested_checks.toLocaleString('en')}</span> of {rlsAudit.nested_check_limit}{#if lvl === 'paused'} — paused: app reads and writes are refused until the policies are flattened and restored{:else if lvl === 'over'} — above the limit{rlsAudit.nested_check_enforced ? '; changes that raise it are refused' : ''}{:else if lvl === 'high'} — close to the limit{/if}.
+							{#if lvl !== 'ok'}<a href="/docs/rls#rls-nested" class="underline hover:no-underline">Flatten the chain</a>{/if}
+						</p>
+					{/if}
 
 					{#if selectedSchema?.rls_enabled}
 						{@const uuidColumns = selectedSchema.columns.filter(c => c.data_type.toLowerCase().includes('uuid') && c.name !== 'id')}

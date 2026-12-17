@@ -96,6 +96,7 @@
 							<tr><td class="px-3 py-1 font-mono text-gray-700">db tables</td><td class="px-3 py-1 text-gray-500">List tables (excludes system tables)</td></tr>
 							<tr><td class="px-3 py-1 font-mono text-gray-700">db schema [table]</td><td class="px-3 py-1 text-gray-500">Show columns and types</td></tr>
 							<tr><td class="px-3 py-1 font-mono text-gray-700">db objects</td><td class="px-3 py-1 text-gray-500">List views, sequences and types</td></tr>
+							<tr><td class="px-3 py-1 font-mono text-gray-700">db rls-audit</td><td class="px-3 py-1 text-gray-500">Each table's RLS state, policy count and nested policy checks</td></tr>
 							<tr><td class="px-3 py-1 font-mono text-gray-700">db query "SQL"</td><td class="px-3 py-1 text-gray-500">Execute SQL and print results</td></tr>
 							<tr><td class="px-3 py-1 font-mono text-gray-700">db create-table &lt;name&gt; &lt;col:type&gt;...</td><td class="px-3 py-1 text-gray-500">Create a table with RLS preset</td></tr>
 							<tr><td class="px-3 py-1 font-mono text-gray-700">db add-column &lt;table&gt; &lt;col:type&gt;</td><td class="px-3 py-1 text-gray-500">Add a column</td></tr>

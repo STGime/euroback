@@ -142,7 +142,7 @@ func HandleRLSAudit(pool *pgxpool.Pool) http.HandlerFunc {
 			return
 		}
 
-		entries, err := AuditRLS(r.Context(), pool, schemaName)
+		entries, objects, err := AuditRLSWithObjects(r.Context(), pool, schemaName)
 		if err != nil {
 			slog.Error("rls audit failed", "error", err, "schema", schemaName)
 			jsonError(w, "internal server error", http.StatusInternalServerError)
@@ -151,6 +151,8 @@ func HandleRLSAudit(pool *pgxpool.Pool) http.HandlerFunc {
 
 		warnings := 0
 		critical := 0
+		nestedHigh := 0
+		nestedOver := 0
 		for _, e := range entries {
 			switch e.Severity {
 			case "warning":
@@ -158,12 +160,40 @@ func HandleRLSAudit(pool *pgxpool.Pool) http.HandlerFunc {
 			case "critical":
 				critical++
 			}
+			switch e.NestedChecksLevel {
+			case "high":
+				nestedHigh++
+			case "over", "paused":
+				nestedOver++
+			}
 		}
+		for _, o := range objects {
+			switch o.NestedChecksLevel {
+			case "high":
+				nestedHigh++
+			case "over":
+				nestedOver++
+			}
+		}
+		if objects == nil {
+			objects = []RLSNestedObject{}
+		}
+		mode, _ := currentRLSExpansionMode()
 
 		jsonResponse(w, map[string]any{
 			"entries":        entries,
 			"warning_count":  warnings,
 			"critical_count": critical,
+			// Nested row-level-security checks (see Docs > Row-level
+			// security > Nested policies): the guard's limit, whether
+			// changes above it are refused here (shared database) or
+			// only warned about (a database of the project's own), and
+			// how many tables are above half the limit / above it.
+			"nested_check_limit":      RLSExpansionLimit,
+			"nested_check_enforced":   mode == RLSExpansionEnforce && !dedicatedDatabase(r.Context()),
+			"nested_objects":          objects,
+			"nested_check_high_count": nestedHigh,
+			"nested_check_over_count": nestedOver,
 		}, http.StatusOK)
 	}
 }
