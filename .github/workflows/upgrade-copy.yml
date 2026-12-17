@@ -1,0 +1,79 @@
+name: Upgrade copy
+
+# Runs the copy engine for moving a project from the shared cluster onto a
+# database of its own (internal/upgradecopy, #685) between two PostgreSQL
+# 16 servers: one built by scripts/db/apply-migrations.sh (the shared
+# cluster's shape and roles; Copy and Inspect run as eurobase_developer,
+# as in production), one shaped like a dedicated instance (eurobase_owner
+# owns the database and is not a superuser; the test bootstraps it with
+# BootstrapDedicated).
+# Also checks that the system tables have the same shape on both
+# (TestSystemTableParity_DB).
+#
+# Path-filtered: don't make this a required check without dropping the
+# filter.
+
+on:
+  pull_request:
+    paths:
+      - internal/upgradecopy/**
+      - internal/dbprovider/dedicated_bootstrap.sql
+      - internal/dbprovider/dedicated_func_role.sql
+      - internal/dbprovider/dedicated_pgcrypto.sql
+      - internal/dbprovider/bootstrap.go
+      - internal/query/func_readiness.go
+      - migrations/**
+      - scripts/db/**
+      - .github/workflows/upgrade-copy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade-copy:
+    # postgresql-client-16 is in the 24.04 archive.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Start the two PostgreSQL 16 servers
+        run: |
+          docker run -d --name shared -p 5432:5432 \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=copy-ci-ephemeral -e POSTGRES_DB=eurobase \
+            postgres:16
+          docker run -d --name dedicated -p 5433:5432 \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=copy-ci-admin -e POSTGRES_DB=postgres \
+            postgres:16
+          for i in $(seq 1 30); do
+            docker exec shared pg_isready -U postgres -d eurobase && docker exec dedicated pg_isready -U postgres && break
+            sleep 2
+          done
+          # As on the provider: the instance owner owns the database and may
+          # create roles, but isn't a superuser (FORCE ROW LEVEL SECURITY
+          # applies to it, extensions need to be trusted ones).
+          docker exec dedicated psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE eurobase_owner LOGIN PASSWORD 'copy-ci-ephemeral' NOSUPERUSER CREATEROLE CREATEDB" \
+            -c "CREATE DATABASE rdb OWNER eurobase_owner"
+
+      - name: PostgreSQL 16 client tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-client-16
+
+      - name: Apply migrations to the shared server
+        run: scripts/db/apply-migrations.sh "postgres://postgres:copy-ci-ephemeral@localhost:5432/eurobase?sslmode=disable"
+
+      - name: Copy suites
+        env:
+          UPGRADE_COPY_REQUIRE: "1"
+          UPGRADE_COPY_SRC_ADMIN_URL: postgres://postgres:copy-ci-ephemeral@localhost:5432/eurobase?sslmode=disable
+          UPGRADE_COPY_SRC_DEV_URL: postgres://eurobase_developer:localdev@localhost:5432/eurobase?sslmode=disable
+          UPGRADE_COPY_DST_OWNER_URL: postgres://eurobase_owner:copy-ci-ephemeral@localhost:5433/rdb?sslmode=disable
+          UPGRADE_COPY_PG_BIN: /usr/lib/postgresql/16/bin
+        run: go test -count=1 -v ./internal/upgradecopy/

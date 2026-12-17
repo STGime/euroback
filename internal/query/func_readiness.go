@@ -33,6 +33,12 @@ var tenantSystemTables = []string{
 	"user_passkey_credentials", "webauthn_challenges",
 }
 
+// TenantSystemTables returns the platform-managed tables every tenant
+// schema has (a copy; callers may modify it).
+func TenantSystemTables() []string {
+	return append([]string(nil), tenantSystemTables...)
+}
+
 // sqlGatewayOwnedAppTables lists application tables in a schema ($1) still
 // owned by eurobase_gateway ($2 = system-table names to exclude).
 const sqlGatewayOwnedAppTables = `
