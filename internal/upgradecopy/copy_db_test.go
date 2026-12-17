@@ -223,6 +223,18 @@ func TestCopy_DB(t *testing.T) {
 	if res.Markers != 2 {
 		t.Errorf("markers = %d, want 2", res.Markers)
 	}
+	// The source is unchanged since the copy (FORCE tables included) …
+	if err := SourceUnchanged(ctx, Source{Pool: e.dev}, id, res); err != nil {
+		t.Errorf("SourceUnchanged right after the copy: %v", err)
+	}
+	// … until something writes to it (the row is removed again).
+	itemsSeq := scalar[int64](t, e.admin, `SELECT last_value FROM `+q("items_id_seq"))
+	run(t, e.admin, `INSERT INTO `+q("items")+` (title) VALUES ('recheck')`)
+	if err := SourceUnchanged(ctx, Source{Pool: e.dev}, id, res); !errors.Is(err, ErrSourceChanged) || !strings.Contains(err.Error(), "items") {
+		t.Errorf("SourceUnchanged after an update = %v, want ErrSourceChanged naming items", err)
+	}
+	run(t, e.admin, `DELETE FROM `+q("items")+` WHERE title = 'recheck'`,
+		`SELECT setval('`+q("items_id_seq")+`', `+itoa(itemsSeq)+`, true)`)
 
 	// Rows.
 	for table, want := range map[string]int64{

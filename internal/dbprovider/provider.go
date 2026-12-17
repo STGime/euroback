@@ -32,6 +32,13 @@ const (
 	StateRestoring    State = "restoring"
 	StateFailed       State = "failed"
 	StateDeleting     State = "deleting"
+	// StateStandby is an upgrade's new instance before cutover: created,
+	// bootstrapped and being filled, but not the project's database yet.
+	// Every route finds a project's database by a row in provisioning /
+	// active / restoring, so nothing serves traffic from it; the keepers
+	// read active rows only. The upgrade worker flips it to active at
+	// cutover (#685).
+	StateStandby State = "standby"
 	// StateUnknown is returned when the provider reports a state we
 	// don't recognise. Callers should treat it as a transient warning
 	// and retry Health() with backoff rather than as terminal.

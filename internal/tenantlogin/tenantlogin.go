@@ -167,6 +167,11 @@ func NewEnsurer(adminPool *pgxpool.Pool, database string, secret []byte) (*Ensur
 // credentials and verifies CONNECT (a GRANT by a non-owner can silently
 // no-op, so the check is authoritative).
 func (e *Ensurer) EnsureOne(ctx context.Context, schema string) error {
+	if moved, err := SchemaMoved(ctx, e.adminPool, schema); err != nil {
+		return err
+	} else if moved {
+		return ErrSchemaMoved
+	}
 	return ensureOn(ctx, e.adminPool, e.database, e.secret, schema, schema, FuncConnLimit, true)
 }
 
@@ -399,13 +404,44 @@ func (e *Ensurer) ensureTeamOne(ctx context.Context, open DedicatedOpener, proje
 	return key, nil
 }
 
+// notMovedSQL leaves out the shared schema of a project that has moved to
+// a database of its own (an upgrade, #685): the upgrade closes that copy's
+// logins at cutover and keeps it unchanged for its rollback window, so the
+// keepers must not open them again. n is pg_namespace.
+const notMovedSQL = `
+	  AND NOT EXISTS (SELECT 1 FROM public.projects p
+	                    JOIN public.project_databases pd ON pd.project_id = p.id
+	                   WHERE p.schema_name = n.nspname
+	                     AND pd.state = 'active' AND pd.deleted_at IS NULL)`
+
+// ErrSchemaMoved: the schema's project runs on a database of its own; its
+// shared copy's logins stay closed.
+var ErrSchemaMoved = errors.New("tenantlogin: the project has moved to a database of its own; its shared logins stay closed")
+
+// SchemaMoved reports whether schema belongs to a project with an active
+// database of its own (notMovedSQL, for one schema). Every path that
+// opens a shared per-project login checks it, so a request that resolved
+// to the shared cluster just before an upgrade's cutover can't reopen the
+// closed copy.
+func SchemaMoved(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, schema string) (bool, error) {
+	var moved bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.projects p
+		    JOIN public.project_databases pd ON pd.project_id = p.id
+		   WHERE p.schema_name = $1 AND pd.state = 'active' AND pd.deleted_at IS NULL)`, schema).Scan(&moved); err != nil {
+		return false, fmt.Errorf("tenantlogin: check whether the project moved: %w", err)
+	}
+	return moved, nil
+}
+
 // EnsureAll applies EnsureOne to shared-cluster tenant schemas: only new
 // ones between full passes, every one at least once per FullPassInterval.
 // Returns how many roles were ensured and the first error (it keeps going
 // past per-tenant failures so one bad tenant can't block the rest).
 func (e *Ensurer) EnsureAll(ctx context.Context) (int, error) {
 	rows, err := e.adminPool.Query(ctx,
-		`SELECT n.nspname FROM pg_namespace n WHERE n.nspname ~ '^tenant_[0-9a-f_]+$' ORDER BY 1`)
+		`SELECT n.nspname FROM pg_namespace n WHERE n.nspname ~ '^tenant_[0-9a-f_]+$'`+notMovedSQL+` ORDER BY 1`)
 	if err != nil {
 		return 0, fmt.Errorf("list tenant schemas: %w", err)
 	}

@@ -1631,7 +1631,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 		// ForSettings: an unavailable dedicated DB doesn't lock the
 		// owner out of platform-table settings; the vault write refuses
 		// on its own (503) rather than touching the shared cluster.
-		r.With(tenant.PlatformTenantContextForSettings(pool, developerPool, tenantPoolResolver)).Patch("/{id}", tenant.HandleUpdateProject(pool, tenantSvc))
+		r.With(upgradeFreezeMiddleware(developerPool), tenant.PlatformTenantContextForSettings(pool, developerPool, tenantPoolResolver)).Patch("/{id}", tenant.HandleUpdateProject(pool, tenantSvc))
 		// PATCH /{id}/org attaches/detaches a project to/from an org.
 		// Kept as a separate route from PATCH /{id} because the shape
 		// + auth check (owner + org membership) is entirely different
@@ -2036,6 +2036,14 @@ func projectMembershipMiddleware(pool, developerPool *pgxpool.Pool, isDev bool) 
 			if tenant.ProjectSuspended(r.Context(), pool, projectID) &&
 				!tenant.SuspendedProjectRouteOpen(r.Context(), pool, projectID, r) {
 				http.Error(w, tenant.ErrProjectSuspendedJSON, http.StatusForbidden)
+				return
+			}
+
+			// While an upgrade copies the project to its own database
+			// (#685), nothing may change it: a write to the shared copy
+			// would be lost at cutover. Reads keep working.
+			if !readOnlyMethod(r.Method) && upgradeFrozen(r.Context(), developerPool, projectID) {
+				writeUpgradeFrozen(w)
 				return
 			}
 

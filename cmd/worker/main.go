@@ -618,9 +618,21 @@ func main() {
 	// idempotency, runtime + readonly credential bootstrap.
 	// Developer pool: project_upgrades is revoked from eurobase_gateway
 	// (000117) and the writes SET ROLE eurobase_migrator (#673).
+	upgradeAlertURL := os.Getenv("DISCORD_ALERTS_WEBHOOK")
 	upgradeWorker := &workers.UpgradeProjectWorker{
 		Pool:        developerPool,
 		Provisioner: provisionTeamDBWorker,
+		Repo:        providerRepo,
+		Cipher:      cipher,
+		Audit:       audit.NewService(pool),
+		Alert: func(title, description string) {
+			tenant.PostDiscordAlert(upgradeAlertURL, "upgrade", map[string]any{
+				"title": "🔴 " + title, "description": description, "color": 0xdc2626,
+			})
+		},
+	}
+	if s3Client != nil {
+		upgradeWorker.EncryptBucket = s3Client.EnableDefaultEncryption
 	}
 	if err := upgradeWorker.Preflight(ctx); err != nil {
 		slog.Error("Team-tier upgrades will fail: the upgrade worker's pool lacks the privileges it needs", "error", err)
@@ -869,6 +881,19 @@ func main() {
 		alertURL := os.Getenv("DISCORD_ALERTS_WEBHOOK")
 		workers.StartMissingDatabaseSweeper(ctx, pool, riverClient, func(title, description string) {
 			tenant.PostDiscordAlert(alertURL, "missing_db", map[string]any{
+				"title": "🟠 " + title, "description": description, "color": 0xf59e0b,
+			})
+		})
+	}
+
+	// ── Upgrade sweeper (#685) ──
+	// Every 10 min: re-enqueue a live upgrade whose job is gone (a worker
+	// killed mid-upgrade), and tell ops about one frozen for too long.
+	// Developer pool: project_upgrades is revoked from eurobase_gateway.
+	{
+		alertURL := os.Getenv("DISCORD_ALERTS_WEBHOOK")
+		workers.StartUpgradeSweeper(ctx, developerPool, riverClient, func(title, description string) {
+			tenant.PostDiscordAlert(alertURL, "upgrade", map[string]any{
 				"title": "🟠 " + title, "description": description, "color": 0xf59e0b,
 			})
 		})

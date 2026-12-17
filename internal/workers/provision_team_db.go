@@ -162,6 +162,27 @@ func isFinalAttempt(err error, attempt, maxAttempts int) bool {
 // for the same project. First success returns the record; subsequent
 // calls hit the resume-from-active branch (attempt >= 2).
 func (w *ProvisionTeamDatabaseWorker) Ensure(ctx context.Context, args jobs.ProvisionTeamDatabaseArgs, attempt int, idempotencyKey string) (*dbprovider.Record, error) {
+	return w.ensure(ctx, args, attempt, idempotencyKey, false)
+}
+
+// EnsureStandby is Ensure for an upgrade (#685): the instance is created,
+// encrypted, bootstrapped and given its backup schedule like any other,
+// but its row is inserted and left in state standby, so no route serves
+// the project from it until the upgrade worker flips it to active at
+// cutover. A retry (attempt > 1) resumes from the project's standby row.
+func (w *ProvisionTeamDatabaseWorker) EnsureStandby(ctx context.Context, args jobs.ProvisionTeamDatabaseArgs, attempt int, idempotencyKey string) (*dbprovider.Record, error) {
+	return w.ensure(ctx, args, attempt, idempotencyKey, true)
+}
+
+func (w *ProvisionTeamDatabaseWorker) ensure(ctx context.Context, args jobs.ProvisionTeamDatabaseArgs, attempt int, idempotencyKey string, standby bool) (*dbprovider.Record, error) {
+	// The row's state once the instance is ready, and how a retry or the
+	// final refetch finds it.
+	readyState := dbprovider.StateActive
+	lookup := w.Repo.GetLiveByProject
+	if standby {
+		readyState = dbprovider.StateStandby
+		lookup = w.Repo.GetStandbyByProject
+	}
 	logger := slog.With(
 		"project_id", args.ProjectID,
 		"slug", args.Slug,
@@ -202,7 +223,7 @@ func (w *ProvisionTeamDatabaseWorker) Ensure(ctx context.Context, args jobs.Prov
 	// without a live platform pool. On a River retry (Attempt >= 2)
 	// the platform pool is always populated in production.
 	if attempt > 1 {
-		if existing, err := w.Repo.GetLiveByProject(ctx, args.ProjectID); err == nil && existing.State == dbprovider.StateActive {
+		if existing, err := lookup(ctx, args.ProjectID); err == nil && existing.State == readyState && existing.Host != "" {
 			logger.Info("resuming from active row — re-running bootstrapRuntime only",
 				"project_database_id", existing.ID,
 				"host", existing.Host,
@@ -223,7 +244,7 @@ func (w *ProvisionTeamDatabaseWorker) Ensure(ctx context.Context, args jobs.Prov
 			// runtime + readonly credential slots reflect what
 			// bootstrapRuntime just wrote (existing was fetched
 			// BEFORE bootstrap, so its slots are stale).
-			fresh, refetchErr := w.Repo.GetLiveByProject(ctx, args.ProjectID)
+			fresh, refetchErr := lookup(ctx, args.ProjectID)
 			if refetchErr != nil {
 				logger.Warn("final GetLiveByProject failed on resume path — returning pre-bootstrap rec (runtime slots may be stale)",
 					"error", refetchErr)
@@ -282,6 +303,22 @@ func (w *ProvisionTeamDatabaseWorker) Ensure(ctx context.Context, args jobs.Prov
 	// Wipe plaintext to reduce accidental exposure via slog / panic.
 	inst.Password = ""
 
+	if standby {
+		// Never in provisioning: that state already routes the project
+		// to this instance.
+		inst.State = dbprovider.StateStandby
+		// An earlier attempt may have left a standby row that never got
+		// its host (it crashed while the instance came up). The same
+		// idempotency key returns that same instance: drop the row
+		// (deleting it through the sweeper would delete the instance in
+		// use). A row for a different instance (the provider's
+		// idempotency window passed) is marked deleted, so the sweeper
+		// removes that instance.
+		if err := w.dropStaleStandby(ctx, args.ProjectID, inst.ProviderID, logger); err != nil {
+			bestEffortDelete(context.WithoutCancel(ctx), provider, inst.ProviderID, logger, "stale standby cleanup failed")
+			return nil, fmt.Errorf("stale standby rows: %w", err)
+		}
+	}
 	rec, err := w.Repo.InsertProvisioning(ctx, args.ProjectID, inst, provider.Name(), ct, nonce, ver)
 	if err != nil {
 		// Same story — provider instance exists but no local record.
@@ -340,14 +377,14 @@ func (w *ProvisionTeamDatabaseWorker) Ensure(ctx context.Context, args jobs.Prov
 		return nil, fmt.Errorf("%s: %w", stage, err)
 	}
 
-	if err := w.Repo.UpdateState(ctx, rec.ID, dbprovider.StateActive, active.Host, active.Port); err != nil {
-		return nil, fmt.Errorf("mark active: %w", err)
+	if err := w.Repo.UpdateState(ctx, rec.ID, readyState, active.Host, active.Port); err != nil {
+		return nil, fmt.Errorf("mark %s: %w", readyState, err)
 	}
 	// Keep the in-memory record in sync with the row we just wrote,
 	// so Ensure's return value accurately reflects live state for
 	// callers (e.g. the upgrade orchestrator reads Host/Port to
 	// connect to the fresh instance for the data-copy step).
-	rec.State = dbprovider.StateActive
+	rec.State = readyState
 	rec.Host = active.Host
 	rec.Port = active.Port
 	logger.Info("team-tier database ready", "host", active.Host, "port", active.Port)
@@ -408,7 +445,7 @@ func (w *ProvisionTeamDatabaseWorker) Ensure(ctx context.Context, args jobs.Prov
 	// is still close-enough (state/host/port synced above) and the
 	// caller can retry. Do NOT fail Ensure on refetch error — the
 	// database is provably active and bootstrapped at this point.
-	fresh, refetchErr := w.Repo.GetLiveByProject(ctx, args.ProjectID)
+	fresh, refetchErr := lookup(ctx, args.ProjectID)
 	if refetchErr != nil {
 		logger.Warn("final GetLiveByProject failed after successful bootstrap — returning in-memory rec (runtime/readonly slots may be stale)",
 			"error", refetchErr)
@@ -781,4 +818,30 @@ func (w *ProvisionTeamDatabaseWorker) applyBackupSchedule(
 	logger.Info("backup schedule applied at provision time",
 		"retention_days", limits.BackupRetentionDays,
 		"frequency_hours", backupScheduleFrequencyHours)
+}
+
+// dropStaleStandby clears the project's earlier standby rows before a new
+// one is inserted (see ensure).
+func (w *ProvisionTeamDatabaseWorker) dropStaleStandby(ctx context.Context, projectID, providerID string, logger *slog.Logger) error {
+	rows, err := w.Repo.ListAllByProject(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r.State != dbprovider.StateStandby || r.DeletedAt != nil {
+			continue
+		}
+		if r.ProviderInstanceID == providerID {
+			logger.Info("dropping a standby row left by an earlier attempt (same instance)", "project_database_id", r.ID)
+			if err := w.Repo.HardDelete(ctx, r.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		logger.Warn("marking a standby row for another instance deleted", "project_database_id", r.ID, "provider_instance_id", r.ProviderInstanceID)
+		if err := w.Repo.MarkDeleted(ctx, r.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -121,6 +121,8 @@ func writeErrByType(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrAlreadyTeam):
 		writeJSONError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrPayingProject):
+		writeJSONError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrUpgradeInFlight):
 		writeJSONError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrTeamBetaAccessMissing),

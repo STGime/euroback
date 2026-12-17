@@ -301,6 +301,11 @@ func NewDDLEnsurer(adminPool *pgxpool.Pool, database string, secret []byte) (*DD
 
 // EnsureOne applies EnsureDDLLogin to one tenant.
 func (e *DDLEnsurer) EnsureOne(ctx context.Context, schema string) error {
+	if moved, err := SchemaMoved(ctx, e.adminPool, schema); err != nil {
+		return err
+	} else if moved {
+		return ErrSchemaMoved
+	}
 	return EnsureDDLLogin(ctx, e.adminPool, e.database, e.secret, schema)
 }
 
@@ -315,7 +320,7 @@ func (e *DDLEnsurer) EnsureAll(ctx context.Context) (int, error) {
 		`SELECT n.nspname, COALESCE(r.rolcanlogin AND r.rolconnlimit = $1, false)
 		   FROM pg_namespace n
 		   LEFT JOIN pg_roles r ON r.rolname = n.nspname || '_ddl'
-		  WHERE n.nspname ~ '^tenant_[0-9a-f_]+$'
+		  WHERE n.nspname ~ '^tenant_[0-9a-f_]+$'`+notMovedSQL+`
 		  ORDER BY 1`, DDLConnLimit)
 	if err != nil {
 		return 0, fmt.Errorf("list tenant schemas: %w", err)

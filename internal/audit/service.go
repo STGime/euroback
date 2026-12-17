@@ -65,6 +65,13 @@ const (
 	ActionProjectUnsuspended  = "project.unsuspended"
 	ActionProjectBetaExtended = "project.beta_extended"
 
+	// Upgrade onto a database of its own (#685), written by the upgrade
+	// worker: started (past the checks), live (cut over) or failed
+	// (before cutover; the project stays on the shared cluster).
+	ActionProjectUpgradeStarted = "project.upgrade.started"
+	ActionProjectUpgradeLive    = "project.upgrade.live"
+	ActionProjectUpgradeFailed  = "project.upgrade.failed"
+
 	// ActionUserDeleted is emitted when a superadmin deletes a
 	// platform user + all of their projects via
 	// DELETE /platform/admin/users/{id} (superadmin-only). The

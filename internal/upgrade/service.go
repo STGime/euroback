@@ -38,12 +38,17 @@ const (
 // user-facing failures (return 4xx) from platform errors
 // (return 5xx) via errors.Is / errors.As.
 var (
-	ErrAlreadyTeam                = errors.New("project is already on a Team tier")
+	ErrAlreadyTeam                = errors.New("project already has a database of its own")
 	ErrUpgradeInFlight            = errors.New("an upgrade is already in progress for this project")
 	ErrTeamBetaAccessMissing      = errors.New("Team-tier upgrade requires team_beta_access")
 	ErrLegalTeamBetaAccessMissing = errors.New("Legal-Team-tier upgrade requires legal_team_beta_access")
 	ErrProjectNotFound            = errors.New("project not found")
-	ErrUnsupportedPlan            = errors.New("target plan is not a Team tier")
+	ErrUnsupportedPlan            = errors.New("target plan has no database of its own")
+	// ErrPayingProject: until upgrades are paid for through checkout, a
+	// project with a running subscription can't be upgraded (billing would
+	// keep charging the old plan, then end the project as a dedicated plan
+	// whose subscription ended).
+	ErrPayingProject = errors.New("the project has a running subscription; upgrade it through checkout once that is available")
 
 	// Returned by admin operations that reference a specific upgrade ID.
 	ErrUpgradeNotFound = errors.New("upgrade not found")
@@ -83,18 +88,19 @@ func NewService(pool *pgxpool.Pool, rc *river.Client[pgx.Tx]) *Service {
 //   - Project's current plan must be free or pro (Team → higher
 //     isn't a supported delta here; use tenant/service.go's
 //     create-time path instead).
-//   - toPlan must be team or legal_team (plans.IsTeamTier). Anything
+//   - toPlan must be a plan with a database of its own
+//     (plans.IsDedicatedPlan: pro_plus, team, legal_team). Anything
 //     else 4xx.
-//   - Owner must have team_beta_access = true. Same gate as
-//     CreateProject(plan='team') — matches beta posture.
+//   - For team / legal_team the owner must have the beta flag. Same
+//     gate as CreateProject(plan='team') — matches beta posture.
 //   - No prior upgrade row for this project may be in a non-terminal
 //     state. The partial unique index ux_project_upgrades_active
 //     enforces this at write time; we pre-check to return a nicer
 //     error than "unique violation".
 func (s *Service) RequestUpgrade(ctx context.Context, projectID, adminID, toPlan string) (upgradeID string, err error) {
-	// Team and Legal Team only: other plans with their own database
-	// (Pro+) have no upgrade path yet.
-	if !plans.IsTeamTier(toPlan) {
+	// Any plan with a database of its own: Pro+, Team, Legal Team (#685).
+	// Team and Legal Team keep their beta gates below.
+	if !plans.IsDedicatedPlan(toPlan) {
 		return "", ErrUnsupportedPlan
 	}
 
@@ -138,6 +144,19 @@ func (s *Service) RequestUpgrade(ctx context.Context, projectID, adminID, toPlan
 		if !ok {
 			return "", ErrLegalTeamBetaAccessMissing
 		}
+	}
+
+	// Guard 2b: no running subscription (see ErrPayingProject).
+	var paying bool
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM public.subscriptions
+		  WHERE project_id = $1 AND status IN ('incomplete', 'scheduled', 'active', 'past_due'))`,
+		projectID,
+	).Scan(&paying); err != nil {
+		return "", fmt.Errorf("check subscriptions: %w", err)
+	}
+	if paying {
+		return "", ErrPayingProject
 	}
 
 	// Guard 3: no in-flight upgrade. The partial unique index would
