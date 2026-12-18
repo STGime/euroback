@@ -11,6 +11,7 @@ import (
 
 	"github.com/eurobase/euroback/internal/dbprovider"
 	"github.com/eurobase/euroback/internal/jobs"
+	"github.com/eurobase/euroback/internal/storage"
 	"github.com/eurobase/euroback/internal/upgradecopy"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -95,6 +96,8 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		duringCopy func()
 		recheck    error
 		rechecked  *bool
+		// filesErr: the bucket's existing files can't all be encrypted.
+		filesErr error
 	}
 	worker := func(pool *pgxpool.Pool, sm seams) *UpgradeProjectWorker {
 		w := &UpgradeProjectWorker{Pool: pool}
@@ -121,6 +124,10 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 			}
 			return sm.recheck
 		}
+		if sm.filesErr != nil {
+			w.EncryptBucket = func(context.Context, string) error { return nil }
+			w.EncryptObjects = func(context.Context, string) error { return sm.filesErr }
+		}
 		w.copyFn = func(context.Context, upgradecopy.Source, upgradecopy.Target, upgradecopy.Options) (*upgradecopy.Result, error) {
 			if sm.duringCopy != nil {
 				sm.duringCopy()
@@ -132,12 +139,13 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		}
 		return w
 	}
-	run := func(w *UpgradeProjectWorker, upgradeID string) error {
+	runAt := func(w *UpgradeProjectWorker, upgradeID string, attempt int) error {
 		return w.Work(ctx, &river.Job[jobs.UpgradeProjectArgs]{
-			JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: 10},
+			JobRow: &rivertype.JobRow{Attempt: attempt, MaxAttempts: 10},
 			Args:   jobs.UpgradeProjectArgs{UpgradeID: upgradeID},
 		})
 	}
+	run := func(w *UpgradeProjectWorker, upgradeID string) error { return runAt(w, upgradeID, 1) }
 	read := func(t *testing.T, projectID, upgradeID string) (state, errText, plan string, maintenance bool) {
 		t.Helper()
 		var e *string
@@ -308,6 +316,42 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		}
 		if !canLogin(t, schema+"_func") {
 			t.Error("the shared copy's logins were closed although the cutover didn't happen")
+		}
+	})
+
+	t.Run("files that can't be encrypted stop the upgrade before the freeze", func(t *testing.T) {
+		projectID, upgradeID, schema := newUpgrade(t, "requested", "pro_plus")
+		var rec *dbprovider.Record
+		w := worker(developer, seams{
+			provision: func(pid string) (*dbprovider.Record, error) {
+				if rec == nil {
+					rec = standby(t, pid)
+				}
+				return rec, nil
+			},
+			filesErr: fmt.Errorf("bucket b: 2 of 5 %w", storage.ErrObjectsNotEncrypted),
+		})
+		// First attempt: retried, nothing changes for the project.
+		if err := runAt(w, upgradeID, 1); err == nil {
+			t.Fatal("Work succeeded")
+		}
+		state, _, plan, maintenance := read(t, projectID, upgradeID)
+		if state != "provisioning" || plan != "pro" || maintenance {
+			t.Errorf("after attempt 1: state=%q plan=%q maintenance=%v; want provisioning, pro, off", state, plan, maintenance)
+		}
+		// Last attempt before cutover: the upgrade fails, the project stays.
+		if err := runAt(w, upgradeID, upgradePreCutoverAttempts); err == nil {
+			t.Fatal("Work succeeded")
+		}
+		state, errText, plan, maintenance := read(t, projectID, upgradeID)
+		if state != "failed" || !strings.Contains(errText, "encrypt the files") || plan != "pro" || maintenance {
+			t.Errorf("state=%q error=%q plan=%q maintenance=%v; want failed (encrypt the files), pro, off", state, errText, plan, maintenance)
+		}
+		if st, deleted := dbState(t, rec.ID); !deleted || st != "deleting" {
+			t.Errorf("new database %s deleted=%v, want deleting", st, deleted)
+		}
+		if !canLogin(t, schema+"_func") {
+			t.Error("the shared copy's logins were closed although nothing moved")
 		}
 	})
 

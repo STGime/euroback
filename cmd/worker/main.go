@@ -633,6 +633,10 @@ func main() {
 	}
 	if s3Client != nil {
 		upgradeWorker.EncryptBucket = s3Client.EnableDefaultEncryption
+		upgradeWorker.EncryptObjects = func(ctx context.Context, bucket string) error {
+			_, err := s3Client.EncryptExistingObjects(ctx, bucket)
+			return err
+		}
 	}
 	if err := upgradeWorker.Preflight(ctx); err != nil {
 		slog.Error("Team-tier upgrades will fail: the upgrade worker's pool lacks the privileges it needs", "error", err)
