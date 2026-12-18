@@ -79,6 +79,10 @@ type UpgradeProjectWorker struct {
 	// gets at creation (buckets created before that may not have it).
 	// nil: skipped (dev).
 	EncryptBucket func(ctx context.Context, bucket string) error
+	// EncryptObjects rewrites the bucket's objects that were stored
+	// before EncryptBucket, so every file is encrypted at rest
+	// (S3Client.EncryptExistingObjects). nil: skipped (dev).
+	EncryptObjects func(ctx context.Context, bucket string) error
 
 	// Test seams; nil uses the real thing.
 	provision  func(ctx context.Context, args jobs.ProvisionTeamDatabaseArgs, attempt int, key string) (*dbprovider.Record, error)
@@ -167,14 +171,25 @@ func (w *UpgradeProjectWorker) Work(ctx context.Context, job *river.Job[jobs.Upg
 			return fmt.Errorf("provision the new database: %w", err)
 		}
 		// The project's files get encryption at rest like a new project
-		// with a database of its own (new objects from now on; objects
-		// written before keep how they were stored).
+		// with a database of its own: the bucket default first (new
+		// objects), then every object stored before is rewritten. Both
+		// run before the freeze (no downtime) and are idempotent, so a
+		// retry finishes them; a file left unencrypted fails the upgrade
+		// before anything changes for the project.
 		if w.EncryptBucket != nil && row.bucket != "" {
 			if err := w.EncryptBucket(ctx, row.bucket); err != nil {
 				if preFinal {
 					return w.fail(ctx, logger, row, upgradeID, "encrypt the bucket", err)
 				}
 				return fmt.Errorf("encrypt the bucket: %w", err)
+			}
+			if w.EncryptObjects != nil {
+				if err := w.EncryptObjects(ctx, row.bucket); err != nil {
+					if preFinal {
+						return w.fail(ctx, logger, row, upgradeID, "encrypt the files", err)
+					}
+					return fmt.Errorf("encrypt the files: %w", err)
+				}
 			}
 		}
 		// The freeze starts here: maintenance first, then the state the
