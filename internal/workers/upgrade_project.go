@@ -75,8 +75,9 @@ type UpgradeProjectWorker struct {
 	// Alert tells ops about a failed or stuck upgrade (nil: logged only).
 	Alert func(title, description string)
 	// EncryptBucket switches on server-side encryption for the project's
-	// bucket (S3Client.EnableDefaultEncryption), as new projects with a
-	// database of their own get at creation. nil: skipped (dev).
+	// bucket (S3Client.EnableDefaultEncryption), as every new project
+	// gets at creation (buckets created before that may not have it).
+	// nil: skipped (dev).
 	EncryptBucket func(ctx context.Context, bucket string) error
 
 	// Test seams; nil uses the real thing.
