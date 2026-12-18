@@ -305,7 +305,8 @@ func createFilePart(w *multipart.Writer, localPath string) (io.Writer, error) {
 	return w.CreatePart(h)
 }
 
-var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
+// quoteEscaper is mime/multipart's own escaper for CreateFormFile.
+var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"", "\r", "%0D", "\n", "%0A")
 
 func uploadContentType(name string) string {
 	if ct := mime.TypeByExtension(strings.ToLower(filepath.Ext(name))); ct != "" {

@@ -54,3 +54,28 @@ func TestCreateFilePart_RoundTrip(t *testing.T) {
 		t.Errorf("filename %q size %d", fh.Filename, fh.Size)
 	}
 }
+
+// A filename with CR/LF must not break the part's headers.
+func TestCreateFilePart_NewlineInName(t *testing.T) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	part, err := createFilePart(w, "a\r\nContent-Type: text/html\r\n\r\nx.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	part.Write([]byte("%PDF"))
+	w.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, "/", &buf)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	_, fh, err := req.FormFile("file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ct := fh.Header.Get("Content-Type"); ct != "application/pdf" {
+		t.Errorf("content type %q", ct)
+	}
+	if fh.Size != 4 {
+		t.Errorf("size %d", fh.Size)
+	}
+}
