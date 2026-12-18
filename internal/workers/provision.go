@@ -7,7 +7,6 @@ import (
 	"log/slog"
 
 	"github.com/eurobase/euroback/internal/jobs"
-	"github.com/eurobase/euroback/internal/plans"
 	"github.com/eurobase/euroback/internal/storage"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
@@ -19,10 +18,9 @@ type ProvisionProjectWorker struct {
 	river.WorkerDefaults[jobs.ProvisionProjectArgs]
 	S3     *storage.S3Client
 	DBPool *pgxpool.Pool
-	// OnEncryptionFailure is called once when bucket encryption for a
-	// plan with its own database still fails on the job's last attempt
-	// (ops alert). The project stays active with an unencrypted bucket
-	// until ops fixes it. Optional.
+	// OnEncryptionFailure is called once when bucket encryption still
+	// fails on the job's last attempt (ops alert). The project stays
+	// active with an unencrypted bucket until ops fixes it. Optional.
 	OnEncryptionFailure func(ctx context.Context, projectID, slug string, err error)
 }
 
@@ -49,23 +47,21 @@ func (w *ProvisionProjectWorker) Work(ctx context.Context, job *river.Job[jobs.P
 		w.markFailed(ctx, args.ProjectID)
 		return fmt.Errorf("create s3 bucket: %w", err)
 	}
-	// Plans with a database of their own (Pro+, Team, Legal Team) also
-	// get their files encrypted at rest. Run on every attempt, after
-	// CreateBucket (which succeeds without doing anything when an
-	// earlier attempt created the bucket), so a retry finishes it.
+	// Every project's files are encrypted at rest, whatever the plan.
+	// Run on every attempt, after CreateBucket (which succeeds without
+	// doing anything when an earlier attempt created the bucket), so a
+	// retry finishes it.
 	//
-	// A failure never takes the project offline (it is usually paid for
-	// by now): River retries the job, and when no attempt is left ops
-	// get an alert to switch encryption on by hand.
-	if plans.IsDedicatedPlan(args.Plan) {
-		if err := w.S3.EnableDefaultEncryption(ctx, bucketName); err != nil {
-			logger.Error("failed to enable s3 bucket encryption", "bucket", bucketName,
-				"attempt", job.Attempt, "max_attempts", job.MaxAttempts, "error", err)
-			if w.OnEncryptionFailure != nil && isFinalAttempt(err, job.Attempt, job.MaxAttempts) {
-				w.OnEncryptionFailure(context.WithoutCancel(ctx), args.ProjectID, args.Slug, err)
-			}
-			return fmt.Errorf("enable s3 bucket encryption: %w", err)
+	// A failure never takes the project offline (it may be paid for by
+	// now): River retries the job, and when no attempt is left ops get
+	// an alert to switch encryption on by hand.
+	if err := w.S3.EnableDefaultEncryption(ctx, bucketName); err != nil {
+		logger.Error("failed to enable s3 bucket encryption", "bucket", bucketName,
+			"attempt", job.Attempt, "max_attempts", job.MaxAttempts, "error", err)
+		if w.OnEncryptionFailure != nil && isFinalAttempt(err, job.Attempt, job.MaxAttempts) {
+			w.OnEncryptionFailure(context.WithoutCancel(ctx), args.ProjectID, args.Slug, err)
 		}
+		return fmt.Errorf("enable s3 bucket encryption: %w", err)
 	}
 
 	logger.Info("async project provisioning completed successfully")

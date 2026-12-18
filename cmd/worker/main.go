@@ -263,7 +263,7 @@ func main() {
 			}
 			tenant.PostDiscordAlert(alertsWebhook, "bucket_encryption_failed", map[string]any{
 				"title":       "🟠 Bucket encryption could not be switched on",
-				"description": fmt.Sprintf("**%s** (`%s`): the project is up, but its bucket `eurobase-%s` is not encrypted. Switch SSE-ONE on by hand (`aws s3api put-bucket-encryption`).\n`%s`", slug, projectID, slug, msg),
+				"description": fmt.Sprintf("**%s** (`%s`): the project is up, but its bucket `eurobase-%s` is not encrypted. Switch SSE-ONE on by hand (`aws s3api put-bucket-encryption`), then rewrite any objects already uploaded (copy in place, metadata kept): switching it on doesn't encrypt them.\n`%s`", slug, projectID, slug, msg),
 				"color":       0xf59e0b,
 			})
 		},
