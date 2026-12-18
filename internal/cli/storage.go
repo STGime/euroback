@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -126,7 +129,7 @@ func storageUploadCmd() *cobra.Command {
 
 				_ = writer.WriteField("key", remoteKey)
 
-				part, err := writer.CreateFormFile("file", filepath.Base(localPath))
+				part, err := createFilePart(writer, localPath)
 				if err != nil {
 					pw.CloseWithError(err)
 					return
@@ -257,10 +260,7 @@ func storageUrlCmd() *cobra.Command {
 
 			expires, _ := cmd.Flags().GetInt("expires")
 
-			body := map[string]interface{}{
-				"key":        args[0],
-				"expires_in": expires,
-			}
+			body := signedURLRequestBody(args[0], expires)
 
 			data, err := client.Post("/platform/projects/"+cfg.ActiveProject+"/storage/signed-url", body)
 			if err != nil {
@@ -280,6 +280,38 @@ func storageUrlCmd() *cobra.Command {
 	}
 	cmd.Flags().IntP("expires", "e", 3600, "URL expiration in seconds")
 	return cmd
+}
+
+// signedURLRequestBody is the request for a signed download URL. The
+// API needs "operation" ("upload" or "download") and refuses the request
+// without it.
+func signedURLRequestBody(key string, expires int) map[string]interface{} {
+	return map[string]interface{}{
+		"key":        key,
+		"operation":  "download",
+		"expires_in": expires,
+	}
+}
+
+// createFilePart adds the file part of an upload with the file's content
+// type, taken from its extension (application/octet-stream when unknown).
+// The API stores the part's Content-Type with the object, and
+// multipart.Writer.CreateFormFile always sends application/octet-stream.
+func createFilePart(w *multipart.Writer, localPath string) (io.Writer, error) {
+	name := filepath.Base(localPath)
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, quoteEscaper.Replace(name)))
+	h.Set("Content-Type", uploadContentType(name))
+	return w.CreatePart(h)
+}
+
+var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
+
+func uploadContentType(name string) string {
+	if ct := mime.TypeByExtension(strings.ToLower(filepath.Ext(name))); ct != "" {
+		return ct
+	}
+	return "application/octet-stream"
 }
 
 func formatSize(bytes int64) string {
