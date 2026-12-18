@@ -56,7 +56,8 @@ func TestEncryptObjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rewritten, already, err := c.encryptObjects(context.Background(), "b", []string{"plain", "enc", "gone", "busy", "a b/é+1.pdf"})
+	rewritten, already, err := c.forEachKey(context.Background(), []string{"plain", "enc", "gone", "busy", "a b/é+1.pdf"},
+		func(ctx context.Context, key string) (bool, error) { return c.encryptObject(ctx, "b", key) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +78,11 @@ func TestEncryptObjects(t *testing.T) {
 		t.Errorf("metadata directive %q", got)
 	}
 	if got := h.Get("x-amz-copy-source"); got != "b/plain" {
+		t.Errorf("copy source %q", got)
+	}
+	if h, ok := copies["/b/a b/é+1.pdf"]; !ok {
+		t.Errorf("no copy of the unicode key; copies: %v", copies)
+	} else if got := h.Get("x-amz-copy-source"); got != "b/a%20b%2F%C3%A9%2B1.pdf" {
 		t.Errorf("copy source %q", got)
 	}
 	if _, ok := copies["/b/busy"]; !ok {

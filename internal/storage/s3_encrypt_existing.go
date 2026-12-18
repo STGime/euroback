@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"strings"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -51,12 +52,22 @@ func (s *S3Client) EncryptExistingObjects(ctx context.Context, bucket string) (E
 		slog.Warn("s3 server isn't Scaleway; existing objects left as they are", "bucket", bucket)
 		return res, nil
 	}
+	// A versioned bucket (object-lock buckets always are) would keep the
+	// unencrypted version next to the encrypted copy. Only Legal Team
+	// buckets get object lock, and they are encrypted from creation.
+	if v, err := s.client.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: aws.String(bucket)}); err != nil {
+		return res, fmt.Errorf("read versioning of %s: %w", bucket, err)
+	} else if v.Status != "" {
+		return res, fmt.Errorf("bucket %s has versioning %s; rewriting in place would keep unencrypted versions", bucket, v.Status)
+	}
 	keys, err := s.allKeys(ctx, bucket)
 	if err != nil {
 		return res, err
 	}
 	res.Objects = len(keys)
-	rewritten, already, err := s.encryptObjects(ctx, bucket, keys)
+	rewritten, already, err := s.forEachKey(ctx, keys, func(ctx context.Context, key string) (bool, error) {
+		return s.encryptObject(ctx, bucket, key)
+	})
 	res.Rewritten, res.Already = rewritten, already
 	if err != nil {
 		return res, err
@@ -66,18 +77,18 @@ func (s *S3Client) EncryptExistingObjects(ctx context.Context, bucket string) (E
 	if err != nil {
 		return res, err
 	}
-	left := 0
-	for _, key := range keys {
+	left, _, err := s.forEachKey(ctx, keys, func(ctx context.Context, key string) (bool, error) {
 		head, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 		if err != nil {
 			if isNotFound(err) {
-				continue // deleted meanwhile
+				return false, nil // deleted meanwhile
 			}
-			return res, fmt.Errorf("check object in %s: %w", bucket, err)
+			return false, fmt.Errorf("check object in %s: %w", bucket, err)
 		}
-		if head.ServerSideEncryption == "" {
-			left++
-		}
+		return head.ServerSideEncryption == "", nil
+	})
+	if err != nil {
+		return res, err
 	}
 	if left > 0 {
 		return res, fmt.Errorf("bucket %s: %d of %d %w", bucket, left, len(keys), ErrObjectsNotEncrypted)
@@ -87,13 +98,14 @@ func (s *S3Client) EncryptExistingObjects(ctx context.Context, bucket string) (E
 	return res, nil
 }
 
-// encryptParallel is how many objects are rewritten at once (one copy
-// takes ~0.1 s; 8 at a time do ~200k objects in under an hour).
+// encryptParallel is how many objects are handled at once (one copy
+// takes ~0.1 s; measured ~20 objects/s for 8 at a time on Scaleway).
 const encryptParallel = 8
 
-// encryptObjects rewrites the keys with encryptParallel copies at a
-// time and stops at the first error.
-func (s *S3Client) encryptObjects(ctx context.Context, bucket string, keys []string) (rewritten, already int, err error) {
+// forEachKey runs fn for the keys, encryptParallel at a time, and stops
+// at the first error. It counts the keys fn answered true (yes) and
+// false (no) for.
+func (s *S3Client) forEachKey(ctx context.Context, keys []string, fn func(context.Context, string) (bool, error)) (yes, no int, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	work := make(chan string)
@@ -108,7 +120,7 @@ func (s *S3Client) encryptObjects(ctx context.Context, bucket string, keys []str
 		go func() {
 			defer wg.Done()
 			for key := range work {
-				r, err := s.encryptObject(ctx, bucket, key)
+				r, err := fn(ctx, key)
 				results <- result{r, err}
 			}
 		}()
@@ -132,12 +144,12 @@ func (s *S3Client) encryptObjects(ctx context.Context, bucket string, keys []str
 				cancel()
 			}
 		case r.rewritten:
-			rewritten++
+			yes++
 		default:
-			already++
+			no++
 		}
 	}
-	return rewritten, already, err
+	return yes, no, err
 }
 
 // encryptObject rewrites one object if it isn't encrypted. It reports
@@ -155,13 +167,15 @@ func (s *S3Client) encryptObject(ctx context.Context, bucket, key string) (bool,
 		if head.ServerSideEncryption != "" {
 			return false, nil
 		}
+		// The platform has no multipart uploads, so objects stay within a
+		// single PUT's 5 GB; this guards against one made outside it.
 		if aws.ToInt64(head.ContentLength) > maxSingleCopyBytes {
 			return false, fmt.Errorf("object in %s is larger than 5 GB; rewrite it by hand", bucket)
 		}
 		_, err = s.client.CopyObject(ctx, &s3.CopyObjectInput{
 			Bucket:               aws.String(bucket),
 			Key:                  aws.String(key),
-			CopySource:           aws.String(url.PathEscape(bucket) + "/" + url.PathEscape(key)),
+			CopySource:           aws.String(copySource(bucket, key)),
 			CopySourceIfMatch:    head.ETag,
 			MetadataDirective:    types.MetadataDirectiveCopy,
 			ServerSideEncryption: types.ServerSideEncryptionAes256,
@@ -208,4 +222,11 @@ func isNotFound(err error) bool {
 func isPreconditionFailed(err error) bool {
 	var api smithy.APIError
 	return errors.As(err, &api) && api.ErrorCode() == "PreconditionFailed"
+}
+
+// copySource is the x-amz-copy-source value: bucket and key URL-escaped,
+// "+" included (PathEscape leaves it, and S3 servers may read it as a
+// space).
+func copySource(bucket, key string) string {
+	return url.PathEscape(bucket) + "/" + strings.ReplaceAll(url.PathEscape(key), "+", "%2B")
 }
