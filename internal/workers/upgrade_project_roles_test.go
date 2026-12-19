@@ -711,10 +711,25 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		if _, err := svc.RequestUpgrade(ctx, projectID, "", "pro_plus"); !errors.Is(err, upgrade.ErrPayingProject) {
 			t.Errorf("admin upgrade of a paying project: err = %v, want ErrPayingProject", err)
 		}
-		id, err := svc.RequestPaidUpgrade(ctx, checkoutID)
-		if err != nil {
-			t.Fatalf("RequestPaidUpgrade: %v", err)
+		// Two callers at once (the webhook and the sweep, two gateway pods):
+		// both get the same upgrade; neither sees "upgrade in flight" (which
+		// billing would take for a refusal and refund).
+		type res struct {
+			id  string
+			err error
 		}
+		results := make(chan res, 2)
+		for i := 0; i < 2; i++ {
+			go func() {
+				id, err := svc.RequestPaidUpgrade(ctx, checkoutID)
+				results <- res{id, err}
+			}()
+		}
+		r1, r2 := <-results, <-results
+		if r1.err != nil || r2.err != nil || r1.id == "" || r1.id != r2.id {
+			t.Fatalf("concurrent RequestPaidUpgrade: %+v, %+v; want the same upgrade twice", r1, r2)
+		}
+		id := r1.id
 		again, err := svc.RequestPaidUpgrade(ctx, checkoutID)
 		if err != nil || again != id || !jobQueued(t, "upgrade_project", id) {
 			t.Fatalf("second call: %q, %v; want the same upgrade %q with its job", again, err, id)

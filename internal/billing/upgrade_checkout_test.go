@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/eurobase/euroback/internal/upgradecopy"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -349,4 +350,130 @@ func TestUpgradeCheckout_RefusalsAndRefunds(t *testing.T) {
 			t.Errorf("late payment: state=%s refunded=%v requests=%d; want refunded, no upgrade", state, refunded, stub.requests)
 		}
 	})
+}
+
+// rolePool connects like DATABASE_URL but runs every session as role (the
+// tests' superuser would hide a missing grant).
+func rolePool(t *testing.T, role string) *pgxpool.Pool {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
+	if err != nil {
+		t.Skipf("parse DATABASE_URL: %v", err)
+	}
+	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+		_, err := c.Exec(ctx, "SET ROLE "+pgx.Identifier{role}.Sanitize())
+		return err
+	}
+	p, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Skipf("pool as %s: %v", role, err)
+	}
+	t.Cleanup(p.Close)
+	return p
+}
+
+// The paid path and the refund with the production roles: the gateway
+// pool for billing, the developer pool for billing profiles.
+func TestUpgradeCheckout_ProductionRoles(t *testing.T) {
+	admin := handoverTestDB(t)
+	ctx := context.Background()
+	if os.Getenv("DATABASE_URL") == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	gw, dev := rolePool(t, "eurobase_gateway"), rolePool(t, "eurobase_developer")
+	stub := &stubUpgrades{}
+	fake, client := newFakeMollie(t)
+	svc := NewService(gw, client, Config{ConsoleBaseURL: "https://console.test", WebhookBaseURL: "https://api.test",
+		ProPlusCheckoutEnabled: true, ProPlusUpgradeEnabled: true}, true).WithUpgrades(stub).WithDeveloperPool(dev)
+	fx := seedUpgrade(t, admin, "pro", 20*24*time.Hour)
+
+	res, err := svc.StartUpgradeCheckout(ctx, fx.owner, fx.projectID)
+	if err != nil {
+		t.Fatalf("checkout as the gateway: %v", err)
+	}
+	var payID string
+	if err := admin.QueryRow(ctx, `SELECT mollie_payment_id FROM public.upgrade_checkouts WHERE id = $1`, res.CheckoutID).Scan(&payID); err != nil {
+		t.Fatal(err)
+	}
+	fake.setPayment(payID, map[string]any{
+		"status": "paid", "sequenceType": "first", "customerId": fx.customerID, "mandateId": "mdt_1",
+		"amount":   map[string]any{"value": fmt.Sprintf("%d.00", res.AmountCents/100), "currency": "EUR"},
+		"metadata": map[string]any{"purpose": purposeUpgrade, "upgrade_checkout_id": res.CheckoutID},
+	})
+	if err := svc.processPaymentWebhook(ctx, payID); err != nil {
+		t.Fatalf("webhook as the gateway: %v", err)
+	}
+	if state, _, inv := fx.checkout(t, res.CheckoutID); state != "upgrading" || inv != "paid" {
+		t.Fatalf("state=%s invoice=%s; want upgrading, paid", state, inv)
+	}
+	// The invoice renders with its lines, the Pro+ line with the paid period.
+	var invoiceID string
+	if err := admin.QueryRow(ctx, `SELECT invoice_id FROM public.upgrade_checkouts WHERE id = $1`, res.CheckoutID).Scan(&invoiceID); err != nil {
+		t.Fatal(err)
+	}
+	data, _, err := svc.loadInvoiceData(ctx, invoiceID)
+	if err != nil {
+		t.Fatalf("render data: %v", err)
+	}
+	if len(data.Lines) != 2 || data.Lines[0].PeriodFrom.IsZero() || !data.Lines[1].PeriodFrom.IsZero() {
+		t.Errorf("lines = %+v; want the Pro+ month with the invoice's period, then the credit", data.Lines)
+	}
+	if _, err := svc.CancelSubscription(ctx, fx.owner, fx.proSubID, CancelModeImmediate); !errors.Is(err, ErrProjectUpgrading) {
+		t.Errorf("cancel as the gateway: err = %v, want ErrProjectUpgrading", err)
+	}
+	stub.state = "failed"
+	svc.RunUpgradeBillingSweep(ctx)
+	if state, refunded, inv := fx.checkout(t, res.CheckoutID); state != "refunded" || !refunded || inv != "refunded" {
+		t.Errorf("refund as the gateway: state=%s refunded=%v invoice=%s", state, refunded, inv)
+	}
+}
+
+// A refund whose record was lost (a crash between Mollie and the database)
+// or that ops made by hand is recorded, not made again; a payment that
+// isn't the checkout's amount is refunded.
+func TestUpgradeCheckout_RefundOnceAndAmount(t *testing.T) {
+	pool := handoverTestDB(t)
+	ctx := context.Background()
+	stub := &stubUpgrades{}
+	svc, fake := upgradeService(t, pool, stub)
+	fx := seedUpgrade(t, pool, "free", 0)
+	res, err := svc.StartUpgradeCheckout(ctx, fx.owner, fx.projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payID string
+	if err := pool.QueryRow(ctx, `SELECT mollie_payment_id FROM public.upgrade_checkouts WHERE id = $1`, res.CheckoutID).Scan(&payID); err != nil {
+		t.Fatal(err)
+	}
+	// Paid less than the checkout's amount: refunded, no upgrade.
+	fake.setPayment(payID, map[string]any{
+		"status": "paid", "sequenceType": "first", "customerId": fx.customerID,
+		"amount":   map[string]any{"value": "1.00", "currency": "EUR"},
+		"metadata": map[string]any{"purpose": purposeUpgrade, "upgrade_checkout_id": res.CheckoutID},
+	})
+	if err := svc.processPaymentWebhook(ctx, payID); err != nil {
+		t.Fatal(err)
+	}
+	if state, refunded, _ := fx.checkout(t, res.CheckoutID); state != "refunded" || !refunded || stub.requests != 0 || len(fake.refunded) != 1 {
+		t.Fatalf("wrong amount: state=%s refunded=%v requests=%d refunds=%v; want refunded once, no upgrade", state, refunded, stub.requests, fake.refunded)
+	}
+
+	// Another checkout, its refund made but not recorded: recorded, not repeated.
+	fx2 := seedUpgrade(t, pool, "free", 0)
+	res2, err := svc.StartUpgradeCheckout(ctx, fx2.owner, fx2.projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pay2 string
+	if err := pool.QueryRow(ctx, `UPDATE public.upgrade_checkouts SET state = 'refund_pending' WHERE id = $1 RETURNING mollie_payment_id`, res2.CheckoutID).Scan(&pay2); err != nil {
+		t.Fatal(err)
+	}
+	fake.setPayment(pay2, map[string]any{"status": "paid", "amount": map[string]any{"value": "59.00", "currency": "EUR"},
+		"amountRefunded": map[string]any{"value": "59.00", "currency": "EUR"},
+		"metadata":       map[string]any{"purpose": purposeUpgrade, "upgrade_checkout_id": res2.CheckoutID}})
+	before := len(fake.refunded)
+	svc.RunUpgradeBillingSweep(ctx)
+	if state, _, inv := fx2.checkout(t, res2.CheckoutID); state != "refunded" || inv != "refunded" || len(fake.refunded) != before {
+		t.Errorf("lost refund record: state=%s invoice=%s new mollie refunds=%d; want recorded, none created", state, inv, len(fake.refunded)-before)
+	}
 }

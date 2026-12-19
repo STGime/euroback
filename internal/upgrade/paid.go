@@ -91,6 +91,17 @@ func (s *Service) RequestPaidUpgrade(ctx context.Context, checkoutID string) (up
 	if _, err := tx.Exec(ctx, `SET LOCAL ROLE eurobase_migrator`); err != nil {
 		return "", fmt.Errorf("set role: %w", err)
 	}
+	// The checkout's row lock serialises two callers (the webhook and the
+	// sweep, two gateway pods): the second sees the first's upgrade here
+	// instead of failing on the one-live-upgrade index (which a caller
+	// would take for a refusal and refund a running upgrade).
+	var locked string
+	if err := tx.QueryRow(ctx, `SELECT id FROM public.upgrade_checkouts WHERE id = $1 FOR UPDATE`, checkoutID).Scan(&locked); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrProjectNotFound
+		}
+		return "", fmt.Errorf("lock checkout: %w", err)
+	}
 	if err := tx.QueryRow(ctx, `SELECT id FROM public.project_upgrades WHERE checkout_id = $1`, checkoutID).Scan(&upgradeID); err == nil {
 		return upgradeID, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {

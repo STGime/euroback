@@ -28,12 +28,13 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 			projectID, ownerID *string
 			proSubID, payID    *string
 			invoiceID          *string
+			amount             int
 		}
 		err := tx.QueryRow(ctx,
 			`SELECT state, from_plan, project_id::text, owner_id::text, pro_subscription_id::text,
-			        mollie_payment_id, invoice_id::text
+			        mollie_payment_id, invoice_id::text, amount_cents
 			   FROM public.upgrade_checkouts WHERE id = $1 FOR UPDATE`, checkoutID).
-			Scan(&c.state, &c.fromPlan, &c.projectID, &c.ownerID, &c.proSubID, &c.payID, &c.invoiceID)
+			Scan(&c.state, &c.fromPlan, &c.projectID, &c.ownerID, &c.proSubID, &c.payID, &c.invoiceID, &c.amount)
 		if errors.Is(err, pgx.ErrNoRows) {
 			slog.Warn("billing.upgrade_webhook.unknown_checkout", "checkout_id", checkoutID, "mollie_payment_id", payment.ID)
 			return nil
@@ -69,7 +70,12 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 		if refundStarted(payment) || chargedBack(payment) {
 			// Never start an upgrade for money that is going back.
 			switch c.state {
-			case "open", "paid", "expired", "failed_payment", "refund_pending":
+			case "refund_pending":
+				// Our own refund (its record lost in a crash) or one made
+				// by hand: refundUpgradeCheckout records it.
+				next = "refund"
+				return nil
+			case "open", "paid", "expired", "failed_payment":
 				return setState("reversed", "payment refunded or charged back")
 			case "upgrading", "swap_pending", "done":
 				if chargedBack(payment) {
@@ -101,6 +107,9 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 		if err != nil {
 			return err
 		}
+		if reason == "" && (payment.Amount.Currency != "EUR" || payment.Amount.Cents() != c.amount) {
+			reason = fmt.Sprintf("the payment (%s %s) isn't the checkout's amount", payment.Amount.Value, payment.Amount.Currency)
+		}
 		if reason != "" {
 			next = "refund"
 			return setState("refund_pending", reason)
@@ -115,11 +124,6 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 		if c.invoiceID != nil {
 			if _, err := tx.Exec(ctx,
 				`UPDATE public.invoices SET status = 'paid', paid_at = $2, period_start = $2, period_end = $3 WHERE id = $1`,
-				*c.invoiceID, now, periodEnd); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx,
-				`UPDATE public.invoice_lines SET period_start = $2, period_end = $3 WHERE invoice_id = $1 AND position = 1`,
 				*c.invoiceID, now, periodEnd); err != nil {
 				return err
 			}
@@ -172,15 +176,20 @@ func (s *Service) upgradeStillValid(ctx context.Context, tx pgx.Tx, projectID, o
 		return "the payment wasn't made by the owner's account", nil
 	}
 	if fromPlan == "pro" {
-		var ok bool
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM public.subscriptions
-			                 WHERE id = $1 AND project_id = $2 AND status = 'active' AND canceled_at IS NULL)`,
-			proSubID, *projectID).Scan(&ok); err != nil {
-			return "", err
-		}
-		if !ok {
+		// Locked, like CancelSubscription's guard: a cancel that comes after
+		// this payment waits for it and then refuses (project_upgrading). A
+		// cancel that passed its guard just before is caught at cutover,
+		// which re-checks the credited subscription.
+		var one int
+		err := tx.QueryRow(ctx,
+			`SELECT 1 FROM public.subscriptions
+			  WHERE id = $1 AND project_id = $2 AND status = 'active' AND canceled_at IS NULL
+			  FOR UPDATE`, proSubID, *projectID).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return "the Pro subscription the credit was for ended meanwhile", nil
+		}
+		if err != nil {
+			return "", err
 		}
 	}
 	return "", nil
@@ -243,6 +252,22 @@ func (s *Service) refundUpgradeCheckout(ctx context.Context, checkoutID string) 
 	if paymentID == nil {
 		return fmt.Errorf("checkout %s has no payment to refund", checkoutID)
 	}
+	refunded := amount
+	if refundID == nil {
+		// A refund may already exist: ours, its record lost in a crash
+		// between Mollie and the database, or one made by hand. Record it
+		// rather than asking Mollie for another.
+		p, err := s.client.GetPayment(ctx, *paymentID)
+		if err != nil {
+			return fmt.Errorf("read payment: %w", err)
+		}
+		if refundStarted(p) {
+			if p.AmountRefunded != nil && p.AmountRefunded.Cents() > 0 {
+				refunded = p.AmountRefunded.Cents()
+			}
+			return s.recordUpgradeRefund(ctx, checkoutID, nil, refunded, invoiceID, projectID, reason, "already refunded at Mollie")
+		}
+	}
 	if refundID == nil {
 		ref, err := s.client.CreateRefund(ctx, *paymentID, mollie.RefundCreateRequest{
 			Amount:      mollie.AmountFromCents(amount, "EUR"),
@@ -255,11 +280,18 @@ func (s *Service) refundUpgradeCheckout(ctx context.Context, checkoutID string) 
 		id := ref.ID
 		refundID = &id
 	}
-	err = s.inTx(ctx, func(tx pgx.Tx) error {
+	return s.recordUpgradeRefund(ctx, checkoutID, refundID, refunded, invoiceID, projectID, reason, "")
+}
+
+// recordUpgradeRefund marks a checkout refunded (refundID nil: a refund we
+// didn't create, or whose id was lost) and alerts ops.
+func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, refundID *string, cents int,
+	invoiceID, projectID, reason *string, note string) error {
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
 			`UPDATE public.upgrade_checkouts
 			    SET state = 'refunded', refund_mollie_id = $2, refunded_cents = $3, refunded_at = now()
-			  WHERE id = $1 AND state = 'refund_pending'`, checkoutID, *refundID, amount); err != nil {
+			  WHERE id = $1 AND state = 'refund_pending'`, checkoutID, refundID, cents); err != nil {
 			return err
 		}
 		if invoiceID != nil {
@@ -272,14 +304,14 @@ func (s *Service) refundUpgradeCheckout(ctx context.Context, checkoutID string) 
 	if err != nil {
 		return err
 	}
-	why := ""
-	if reason != nil {
-		why = *reason
+	why := strOr(reason, "")
+	if note != "" {
+		why += " (" + note + ")"
 	}
 	s.alertOps("Pro+ upgrade refunded",
-		fmt.Sprintf("Upgrade checkout %s (project %s): %s refunded in full (%s).", checkoutID, strOr(projectID, "deleted"),
-			formatEUR(amount, "EUR"), why))
-	slog.Warn("billing.upgrade.refunded", "checkout_id", checkoutID, "refund_id", *refundID, "amount_cents", amount, "reason", why)
+		fmt.Sprintf("Upgrade checkout %s (project %s): %s refunded (%s).", checkoutID, strOr(projectID, "deleted"),
+			formatEUR(cents, "EUR"), why))
+	slog.Warn("billing.upgrade.refunded", "checkout_id", checkoutID, "refund_id", strOr(refundID, ""), "amount_cents", cents, "reason", why)
 	return nil
 }
 

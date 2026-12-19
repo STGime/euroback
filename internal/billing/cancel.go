@@ -107,8 +107,25 @@ func (s *Service) CancelSubscription(ctx context.Context, userID, subscriptionID
 		return nil, fmt.Errorf("load subscription %s: %w", subscriptionID, err)
 	}
 	// A paid upgrade not finished yet: cancelling Pro now would refund it
-	// on top of the credit the upgrade already gave.
-	if err := s.refuseWhileUpgrading(ctx, projectID); err != nil {
+	// on top of the credit the upgrade already gave. Checked under the
+	// subscription's row lock, which the upgrade payment's webhook holds
+	// while it checks the same subscription.
+	if err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM public.subscriptions WHERE id = $1 FOR UPDATE`, subscriptionID); err != nil {
+			return err
+		}
+		var busy bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM public.upgrade_checkouts
+			                 WHERE project_id = $1 AND state IN ('paid', 'upgrading', 'swap_pending', 'rollback_pending'))`,
+			projectID).Scan(&busy); err != nil {
+			return err
+		}
+		if busy {
+			return ErrProjectUpgrading
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 
