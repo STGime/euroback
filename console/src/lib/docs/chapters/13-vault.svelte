@@ -1,5 +1,5 @@
 		<section id="vault" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">13. Vault (Encrypted Secrets)</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">13. Vault (Encrypted Secrets)</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex needs to store API keys for Mollie payments and Twilio SMS securely.</p>
 
 			<div class="space-y-4">

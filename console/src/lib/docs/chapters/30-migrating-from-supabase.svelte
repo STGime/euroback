@@ -1,5 +1,5 @@
 		<section id="migrating-from-supabase" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">30. Migrating from Supabase (FAQ)</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">30. Migrating from Supabase (FAQ)</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Common questions from teams moving an existing Supabase project to Eurobase — what ports cleanly, what needs a rewrite, and where we're honest about the differences.</p>
 
 			<div class="space-y-4">

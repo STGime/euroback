@@ -1,5 +1,5 @@
 		<section id="rls" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">12. Row-Level Security (RLS)</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">12. Row-Level Security (RLS)</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex needs each law firm employee to only see their own cases.</p>
 
 			<div class="space-y-4">

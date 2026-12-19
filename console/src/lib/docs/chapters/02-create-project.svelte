@@ -12,7 +12,7 @@
 </script>
 
 		<section id="create-project" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">2. Creating Your First Project</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">2. Creating Your First Project</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex is signed in and ready to set up LexVault's backend.</p>
 
 			<div class="space-y-4">

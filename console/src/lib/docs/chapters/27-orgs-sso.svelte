@@ -1,5 +1,5 @@
 		<section id="orgs-sso" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">27. Organizations &amp; SSO <span class="text-sm font-normal text-emerald-700">(Team &amp; Legal Team)</span></h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">27. Organizations &amp; SSO <span class="text-sm font-normal text-emerald-700">(Team &amp; Legal Team)</span></h1>
 			<p class="text-sm italic text-gray-500 mb-4">
 				Alex hires Bea. She needs her own login for LexVault's projects — no shared passwords, no forwarded API keys.
 			</p>

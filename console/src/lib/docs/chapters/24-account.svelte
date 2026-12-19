@@ -1,5 +1,5 @@
 		<section id="account" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">24. Your Account</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">24. Your Account</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex wants to set a display name, update their password, and turn on multi-factor authentication with a passkey.</p>
 
 			<div class="space-y-4">

@@ -438,7 +438,7 @@ export async function POST(request: Request) {
 {/snippet}
 
 <section id="server-side" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">32. Using the SDK on a server</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">32. Using the SDK on a server</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Your own backend serves many users with one SDK client: check who is calling, act as that user under row-level security, or do privileged work with the secret key — in Node, Deno, Bun or an edge runtime.</p>
 
 			<div class="space-y-4">

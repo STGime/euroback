@@ -1,5 +1,5 @@
 		<section id="migrations" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">21. Schema Migrations</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">21. Schema Migrations</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex wants schema changes that are versioned, reviewable, and repeatable across environments.</p>
 
 			<div class="space-y-4">

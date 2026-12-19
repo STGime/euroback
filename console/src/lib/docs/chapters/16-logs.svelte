@@ -1,5 +1,5 @@
 		<section id="logs" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">16. Monitoring with Logs</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">16. Monitoring with Logs</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex notices slow responses and wants to investigate API traffic.</p>
 
 			<div class="space-y-4">

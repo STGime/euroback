@@ -12,7 +12,7 @@
 </script>
 
 		<section id="storage" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">5. File Storage</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">5. File Storage</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex needs to store legal documents that clients upload.</p>
 
 			<div class="space-y-4">

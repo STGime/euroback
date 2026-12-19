@@ -246,7 +246,7 @@ console.log({ created, existing, failed })`;
 </script>
 
 <section id="user-admin" class="scroll-mt-20">
-	<h2 class="text-2xl font-bold text-gray-900 mb-1">33. User admin API (server-side)</h2>
+	<h1 class="text-2xl font-bold text-gray-900 mb-1">33. User admin API (server-side)</h1>
 	<p class="text-sm italic text-gray-500 mb-4">Create, list, change, suspend and delete your app's users from your own server, with the project's secret key.</p>
 
 	<div class="space-y-4">

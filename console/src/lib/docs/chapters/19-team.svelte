@@ -1,5 +1,5 @@
 		<section id="team" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">19. Team Collaboration</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">19. Team Collaboration</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex wants to give a colleague access to the project without sharing API keys.</p>
 
 			<div class="space-y-4">

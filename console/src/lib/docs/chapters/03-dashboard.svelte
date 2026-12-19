@@ -1,5 +1,5 @@
 		<section id="dashboard" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">3. The Project Dashboard</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">3. The Project Dashboard</h1>
 			<p class="text-sm italic text-gray-500 mb-4">LexVault is created. Alex lands on the project overview.</p>
 
 			<div class="space-y-4">
