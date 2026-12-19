@@ -502,6 +502,11 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		if err := svc.AbortUpgrade(ctx, upgradeID); !errors.Is(err, upgrade.ErrUpgradeNotAbortable) {
 			t.Fatalf("abort of a live upgrade: err = %v, want ErrUpgradeNotAbortable", err)
 		}
+		// Migration history: v1 from before the move stays, v2 applied on the
+		// project's own database since the move goes (it never ran on the
+		// shared copy).
+		mustExec(t, admin, `INSERT INTO tenant_migrations (project_id, version, sql, checksum, applied_at)
+			VALUES ($1, 1, 'select 1', 'c1', now() - interval '3 days'), ($1, 2, 'select 2', 'c2', now())`, projectID)
 		if err := svc.RollbackUpgrade(ctx, upgradeID, slug); err != nil {
 			t.Fatalf("RollbackUpgrade: %v", err)
 		}
@@ -540,6 +545,17 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		if !schemaExists(t, schema) {
 			t.Error("the shared copy is gone")
 		}
+		var versions []int64
+		rows, err := admin.Query(ctx, `SELECT version FROM tenant_migrations WHERE project_id = $1 ORDER BY version`, projectID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if versions, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+			t.Fatal(err)
+		}
+		if len(versions) != 1 || versions[0] != 1 {
+			t.Errorf("migration history after the rollback = %v, want [1] (v2 ran only on the project's own database)", versions)
+		}
 		// Idempotent, and the project can be upgraded again.
 		if err := w.Work(ctx, rollbackJob(upgradeID, 2)); err != nil {
 			t.Errorf("second Work: %v", err)
@@ -562,6 +578,43 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		if err := svc.RollbackUpgrade(ctx, upgradeID2, slug2); !errors.Is(err, upgrade.ErrUpgradeNotLive) {
 			t.Errorf("copying: err = %v, want ErrUpgradeNotLive", err)
 		}
+		// A running subscription: billing doesn't follow a rollback.
+		projectIDs, upgradeIDs, _, slugS, _ := liveUpgrade(t)
+		mustExec(t, admin, `INSERT INTO subscriptions (project_id, plan, status) VALUES ($1, 'team', 'active')`, projectIDs)
+		t.Cleanup(func() {
+			_, _ = admin.Exec(context.Background(), `DELETE FROM subscriptions WHERE project_id = $1`, projectIDs)
+		})
+		if err := svc.RollbackUpgrade(ctx, upgradeIDs, slugS); !errors.Is(err, upgrade.ErrPayingProject) {
+			t.Errorf("with a subscription: err = %v, want ErrPayingProject", err)
+		}
+		// A restore of the project's database in flight: refused by the worker.
+		projectIDr, upgradeIDr, _, _, dbIDr := liveUpgrade(t)
+		mustExec(t, admin, `UPDATE project_upgrades SET state = 'rolling_back' WHERE id = $1`, upgradeIDr)
+		mustExec(t, admin, `INSERT INTO restore_operations (project_id, kind, source_ref, state, old_instance_id)
+			VALUES ($1, 'snapshot', 'snap', 'provisioning', $2)`, projectIDr, dbIDr)
+		t.Cleanup(func() {
+			_, _ = admin.Exec(context.Background(), `DELETE FROM restore_operations WHERE project_id = $1`, projectIDr)
+		})
+		wr := &RollbackUpgradeWorker{Up: worker(developer, seams{}), ReopenShared: func(context.Context, string) error { return nil }, RouteWait: time.Millisecond}
+		if err := wr.Work(ctx, rollbackJob(upgradeIDr, 1)); err == nil {
+			t.Error("rollback ran during a restore")
+		}
+		if state, errText, _, _ := read(t, projectIDr, upgradeIDr); state != "live" || !strings.Contains(errText, "restore") {
+			t.Errorf("during a restore: state=%q error=%q, want live with the reason", state, errText)
+		}
+		// Without a way to reopen the shared logins: refused before anything changes.
+		projectIDn, upgradeIDn, _, _, dbIDn := liveUpgrade(t)
+		mustExec(t, admin, `UPDATE project_upgrades SET state = 'rolling_back' WHERE id = $1`, upgradeIDn)
+		if err := (&RollbackUpgradeWorker{Up: worker(developer, seams{})}).Work(ctx, rollbackJob(upgradeIDn, 1)); err == nil {
+			t.Error("rollback ran without ReopenShared")
+		}
+		if st, deleted := dbState(t, dbIDn); st != "active" || deleted {
+			t.Errorf("without ReopenShared: own database %s deleted=%v, want untouched", st, deleted)
+		}
+		if _, _, plan, maintenance := read(t, projectIDn, upgradeIDn); plan != "pro_plus" || maintenance {
+			t.Errorf("without ReopenShared: plan=%q maintenance=%v, want pro_plus, off", plan, maintenance)
+		}
+
 		// The worker refuses (and puts the upgrade back to live) when the
 		// project's plan changed meanwhile; nothing else changes.
 		projectID3, upgradeID3, schema3, _, dbID3 := liveUpgrade(t)
@@ -605,6 +658,20 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		}
 		if err := p.Work(ctx, purgeJob(upgradeID)); err != nil {
 			t.Errorf("second purge: %v", err)
+		}
+
+		// A restore during the window replaced the upgrade's database row:
+		// still purged (the project runs on a database of its own).
+		projectIDp, upgradeIDp, schemaP, _, dbIDp := liveUpgrade(t)
+		mustExec(t, admin, `UPDATE project_upgrades SET state = 'confirmed' WHERE id = $1`, upgradeIDp)
+		mustExec(t, admin, `UPDATE project_databases SET state = 'deleting', deleted_at = now() WHERE id = $1`, dbIDp)
+		restored := standby(t, projectIDp)
+		mustExec(t, admin, `UPDATE project_databases SET state = 'active' WHERE id = $1`, restored.ID)
+		if err := p.Work(ctx, purgeJob(upgradeIDp)); err != nil {
+			t.Errorf("purge after a restore: %v", err)
+		}
+		if schemaExists(t, schemaP) {
+			t.Error("after a restore: the shared copy was kept")
 		}
 
 		// Not on its own database (e.g. rolled back by hand): kept.

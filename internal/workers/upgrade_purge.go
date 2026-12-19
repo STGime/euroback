@@ -17,8 +17,8 @@ import (
 // for the rollback window (#685). Queued with the confirmation (admin
 // confirm, or the confirm sweeper 7 days after cutover).
 //
-// It drops only while the project still runs on the upgrade's own
-// database, checked under the project's row lock in the same transaction
+// It drops only while the project still runs on a database of its own
+// (the upgrade's, or one a restore put in its place), checked under the project's row lock in the same transaction
 // as the drop (public.deprovision_tenant: DROP SCHEMA … CASCADE, as on
 // project delete). The shared per-project roles stay NOLOGIN, as after a
 // project delete. Idempotent: a dropped schema or a recorded purge is a
@@ -55,8 +55,8 @@ func (w *PurgeUpgradeSourceWorker) Work(ctx context.Context, job *river.Job[jobs
 	if purged {
 		return nil
 	}
-	if row.schema == "" || row.databaseID == "" {
-		return river.JobCancel(fmt.Errorf("%w: no schema or database recorded", errPurgeRefused))
+	if row.schema == "" {
+		return river.JobCancel(fmt.Errorf("%w: no schema recorded", errPurgeRefused))
 	}
 
 	dropped := false
@@ -64,15 +64,17 @@ func (w *PurgeUpgradeSourceWorker) Work(ctx context.Context, job *river.Job[jobs
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM public.projects WHERE id = $1 FOR UPDATE`, row.projectID); err != nil {
 			return fmt.Errorf("lock project: %w", err)
 		}
+		// Any active database of the project: a restore during the window
+		// replaces the upgrade's row with a new one.
 		var live bool
 		if err := tx.QueryRow(ctx,
 			`SELECT EXISTS (SELECT 1 FROM public.project_databases
-			                 WHERE id = $1 AND project_id = $2 AND state = 'active' AND deleted_at IS NULL)`,
-			row.databaseID, row.projectID).Scan(&live); err != nil {
+			                 WHERE project_id = $1 AND state = 'active' AND deleted_at IS NULL)`,
+			row.projectID).Scan(&live); err != nil {
 			return err
 		}
 		if !live {
-			return fmt.Errorf("%w: the project isn't running on the upgrade's database", errPurgeRefused)
+			return fmt.Errorf("%w: the project isn't running on a database of its own", errPurgeRefused)
 		}
 		var hasSchema bool
 		if err := tx.QueryRow(ctx,

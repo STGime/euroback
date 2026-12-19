@@ -488,6 +488,20 @@ func (s *Service) RollbackUpgrade(ctx context.Context, id, confirmSlug string) e
 	if !inWindow {
 		return ErrRollbackWindowOver
 	}
+	// Billing doesn't follow a rollback (admin-triggered upgrades only): a
+	// running subscription would keep charging for a plan the project
+	// left. Same guard as RequestUpgrade.
+	var paying bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM public.subscriptions s
+		                  JOIN public.project_upgrades u ON u.project_id = s.project_id
+		                 WHERE u.id = $1 AND s.status IN ('incomplete', 'scheduled', 'active', 'past_due'))`,
+		id).Scan(&paying); err != nil {
+		return fmt.Errorf("check subscriptions: %w", err)
+	}
+	if paying {
+		return ErrPayingProject
+	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE public.project_upgrades SET state = 'rolling_back' WHERE id = $1 AND state = 'live'`, id); err != nil {
 		return fmt.Errorf("mark rolling back: %w", err)

@@ -21,8 +21,10 @@ import (
 //     (gateway upgrade freeze) and pauses functions and cron
 //     (runner_get_tenant_db answers 'upgrading').
 //  2. One transaction under the project's row lock: the dedicated row is
-//     marked deleted (state 'deleting', deleted_at) and the plan goes back
-//     to from_plan. Every route resolves to the shared cluster from here.
+//     marked deleted (state 'deleting', deleted_at), the plan goes back
+//     to from_plan, and tenant migrations applied since the move leave the
+//     history (they never ran on the shared copy). Refused while a restore
+//     of the project's database runs. Every route resolves to the shared cluster from here.
 //     The deprovision sweeper deletes the instance 7 days later, so its
 //     data stays reachable for ops meanwhile.
 //  3. The shared copy's logins (closed at cutover) are opened again at
@@ -31,7 +33,12 @@ import (
 //     lift the freeze, state 'rolled_back'.
 //
 // Every step is idempotent; a retry picks up where the last attempt
-// stopped. Billing is out of scope (admin-triggered upgrades only).
+// stopped. Billing is out of scope (admin-triggered upgrades only;
+// RollbackUpgrade refuses a project with a running subscription).
+// Storage: files stay in the bucket, but storage_objects is the shared
+// copy's: files uploaded since the move are untracked there (their keys
+// are refused for new uploads until removed), files deleted since leave
+// rows without an object.
 type RollbackUpgradeWorker struct {
 	river.WorkerDefaults[jobs.RollbackUpgradeArgs]
 
@@ -123,7 +130,8 @@ func (w *RollbackUpgradeWorker) rollback(ctx context.Context, logger *slog.Logge
 	if err := w.Up.setMaintenance(ctx, row.projectID, true); err != nil {
 		return fmt.Errorf("set maintenance: %w", err)
 	}
-	// 2. Routing and plan, together, under the project's row lock.
+	// 2. Routing, plan and migration history, together, under the
+	//    project's row lock.
 	err := w.Up.inMigratorTx(ctx, func(tx pgx.Tx) error {
 		var plan string
 		if err := tx.QueryRow(ctx, `SELECT plan FROM public.projects WHERE id = $1 FOR UPDATE`, row.projectID).Scan(&plan); err != nil {
@@ -161,6 +169,18 @@ func (w *RollbackUpgradeWorker) rollback(ctx context.Context, logger *slog.Logge
 		if others > 0 {
 			return fmt.Errorf("%w: the project has another live database", errRollbackRefused)
 		}
+		// A restore of the project's database in flight would fail at its
+		// cutover and leave a new instance behind.
+		var restoring bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM public.restore_operations
+			                 WHERE project_id = $1 AND state NOT IN ('complete', 'completed', 'failed'))`,
+			row.projectID).Scan(&restoring); err != nil {
+			return err
+		}
+		if restoring {
+			return fmt.Errorf("%w: a restore of the project's database is running", errRollbackRefused)
+		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE public.project_databases
 			    SET state = 'deleting', deleted_at = coalesce(deleted_at, now()), updated_at = now()
@@ -169,6 +189,21 @@ func (w *RollbackUpgradeWorker) rollback(ctx context.Context, logger *slog.Logge
 		}
 		if _, err := tx.Exec(ctx, `UPDATE public.projects SET plan = $1 WHERE id = $2`, row.fromPlan, row.projectID); err != nil {
 			return fmt.Errorf("restore the plan: %w", err)
+		}
+		// Tenant migrations applied on the project's own database since the
+		// move never ran on the shared copy: drop them from the history, or
+		// the next `migrations up` would skip them (as the restore cutover
+		// does for history after its snapshot).
+		tag, err := tx.Exec(ctx,
+			`DELETE FROM public.tenant_migrations
+			  WHERE project_id = $1
+			    AND applied_at >= (SELECT cutover_at FROM public.project_upgrades WHERE id = $2)`,
+			row.projectID, upgradeID)
+		if err != nil {
+			return fmt.Errorf("roll back the migration history: %w", err)
+		}
+		if n := tag.RowsAffected(); n > 0 {
+			logger.Warn("upgrade rollback: migration history since the move removed", "versions", n)
 		}
 		return nil
 	})

@@ -661,12 +661,12 @@ func main() {
 	river.AddWorker(riverWorkers, upgradeWorker)
 	// Rollback (admin, within 7 days) and the purge of a confirmed
 	// upgrade's shared copy (#685).
-	river.AddWorker(riverWorkers, &workers.RollbackUpgradeWorker{
-		Up: upgradeWorker,
-		ReopenShared: func(ctx context.Context, schema string) error {
-			if funcEnsurer == nil {
-				return errors.New("FUNC_PASSWORD_SECRET not set: can't reopen the shared function login")
-			}
+	// Without the function-login keeper (FUNC_PASSWORD_SECRET unset)
+	// ReopenShared stays nil and every rollback is refused before anything
+	// changes, instead of flipping the routing and failing after.
+	rollbackWorker := &workers.RollbackUpgradeWorker{Up: upgradeWorker}
+	if funcEnsurer != nil {
+		rollbackWorker.ReopenShared = func(ctx context.Context, schema string) error {
 			if err := funcEnsurer.EnsureOne(ctx, schema); err != nil {
 				return fmt.Errorf("function login: %w", err)
 			}
@@ -676,8 +676,9 @@ func main() {
 				}
 			}
 			return nil
-		},
-	})
+		}
+	}
+	river.AddWorker(riverWorkers, rollbackWorker)
 	river.AddWorker(riverWorkers, &workers.PurgeUpgradeSourceWorker{Up: upgradeWorker})
 
 	// #354 audit webhook deliverer. Vault is used to resolve the
