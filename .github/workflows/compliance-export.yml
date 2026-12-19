@@ -219,6 +219,13 @@ jobs:
           go test -count=1 -v ./internal/billing/
           go test -count=1 -v ./internal/plans/ -run 'TestDedicatedPlans_MatchPlanLimits_DB|TestHandleGetPlans_ProPlusBehindFlag_DB'
 
+      # The extension check's per-database cache: a moved project keeps its
+      # schema name (the migrated eurobase database has the fingerprint
+      # function, the postgres database doesn't).
+      - name: Extension check cache per database
+        env:
+          DATABASE_URL: postgres://postgres:export-ci-ephemeral@localhost:5432/eurobase?sslmode=disable
+        run: go test -count=1 -v ./internal/db/ -run 'TestStartExtensionCheck_CachePerDatabase'
       # Tenant-table ownership convergence (000136): reassigns to _ddl.
       - name: Converge tenant ownership (000136)
         env:

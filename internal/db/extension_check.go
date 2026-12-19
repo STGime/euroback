@@ -31,7 +31,9 @@ var ErrExtensionsChanged = errors.New(ExtensionChangeRefusal)
 // Cost: Start sends its read together with the caller's own setup SQL (one
 // round trip), Finish is one round trip. Whether the session's role may call
 // the fingerprint function is remembered per cacheKey (e.g. "func:<schema>")
-// for a while. Where it can't — a dedicated (Team) database has no such
+// and the database the transaction is connected to (host, port, database),
+// for a while: a project moved to a database of its own keeps its schema
+// name, and the shared cluster's answer must not be reused there. Where it can't — a dedicated (Team) database has no such
 // function, or a brand-new project's role isn't granted yet — the check is
 // skipped.
 type ExtensionCheck struct {
@@ -58,6 +60,7 @@ const (
 // simple-protocol round trip. prelude must never contain caller input other
 // than quoted identifiers.
 func StartExtensionCheck(ctx context.Context, tx pgx.Tx, cacheKey, prelude string) (*ExtensionCheck, error) {
+	cacheKey = fingerprintCacheKey(tx, cacheKey)
 	c := &ExtensionCheck{key: cacheKey}
 	ok, err := canReadExtensionFingerprint(ctx, tx, cacheKey)
 	if err != nil {
@@ -163,6 +166,17 @@ var (
 	fingerprintAccessTTL   = 5 * time.Minute
 	fingerprintMissTTL     = time.Minute
 )
+
+// fingerprintCacheKey adds the database tx is connected to (from the
+// connection's config, no round trip) to cacheKey.
+func fingerprintCacheKey(tx pgx.Tx, cacheKey string) string {
+	conn := tx.Conn()
+	if conn == nil {
+		return cacheKey
+	}
+	cfg := conn.Config()
+	return fmt.Sprintf("%s@%s:%d/%s", cacheKey, cfg.Host, cfg.Port, cfg.Database)
+}
 
 // canReadExtensionFingerprint reports whether the session's role can call
 // public.extension_fingerprint(). The probe can't fail the transaction:
