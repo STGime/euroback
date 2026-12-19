@@ -1,5 +1,5 @@
 		<section id="legal-tech" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">28. German legal-tech retention <span class="text-sm font-normal text-emerald-700">(Legal Team)</span></h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">28. German legal-tech retention <span class="text-sm font-normal text-emerald-700">(Legal Team)</span></h1>
 			<p class="text-sm italic text-gray-500 mb-4">
 				Per-prefix WORM policies and row/object-scoped retention holds for tenants subject to §50 BRAO, §257 HGB, or §147 AO.
 			</p>

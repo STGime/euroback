@@ -1,5 +1,5 @@
 		<section id="connect-db" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">25. Direct Postgres connection <span class="text-sm font-normal text-emerald-700">(Pro+, Team &amp; Legal Team)</span></h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">25. Direct Postgres connection <span class="text-sm font-normal text-emerald-700">(Pro+, Team &amp; Legal Team)</span></h1>
 			<p class="text-sm italic text-gray-500 mb-4">
 				When the SDK / REST / edge-functions / SQL editor / MCP aren't enough — because your stack expects a raw <code class="rounded bg-gray-100 px-1 text-[11px]">postgres://</code> URL.
 			</p>

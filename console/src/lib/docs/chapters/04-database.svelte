@@ -12,7 +12,7 @@
 </script>
 
 		<section id="database" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">4. Building the Database</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">4. Building the Database</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex needs a <code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">clients</code> table for LexVault's law firm customers.</p>
 
 			<div class="space-y-4">

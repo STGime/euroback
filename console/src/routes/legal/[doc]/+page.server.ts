@@ -1,6 +1,11 @@
 import { error } from '@sveltejs/kit';
-import { isLegalDoc, renderLegal } from '$lib/legal.js';
-import type { PageServerLoad } from './$types';
+import { LEGAL_DOCS, isLegalDoc, renderLegal } from '$lib/legal.js';
+import type { EntryGenerator, PageServerLoad } from './$types';
+
+// Static documents: rendered once at build time (still server-side, so
+// the .md sources never reach the client) and served precompressed.
+export const prerender = true;
+export const entries: EntryGenerator = () => LEGAL_DOCS.map((doc) => ({ doc }));
 
 // Server-only load. Deliberately NOT +page.ts, because a universal
 // (client-runnable) load would bundle the raw .md sources — including

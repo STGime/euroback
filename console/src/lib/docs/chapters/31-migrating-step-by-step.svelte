@@ -1,5 +1,5 @@
 <section id="migrating-step-by-step" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">31. Migrating from Supabase, step by step</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">31. Migrating from Supabase, step by step</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Move a Supabase project — schema, users, data, files, edge functions, scheduled jobs and the app's code — with the CLI, or let Claude do it with the migration skill.</p>
 
 			<div class="space-y-4">

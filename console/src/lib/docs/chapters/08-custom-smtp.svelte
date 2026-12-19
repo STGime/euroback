@@ -1,5 +1,5 @@
 		<section id="custom-smtp" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">8. Custom SMTP</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">8. Custom SMTP</h1>
 			<p class="text-sm italic text-gray-500 mb-4">LexVault grows past the platform email cap. Alex's signups start hitting the 2-emails-per-hour ceiling. He plugs in the firm's own SMTP provider and the ceiling disappears.</p>
 
 			<div class="space-y-4">
