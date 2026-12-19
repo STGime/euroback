@@ -95,6 +95,8 @@ func HandleCreateCheckout(svc *Service) http.HandlerFunc {
 				writeJSONError(w, http.StatusServiceUnavailable, "pro_plus_checkout_unavailable", "Pro+ can't be paid for yet")
 			case errors.Is(err, ErrPlanNotForProject):
 				writeJSONError(w, http.StatusConflict, "plan_not_for_project", "this project can't switch to that plan: to use it, create a new project on that plan")
+			case errors.Is(err, ErrProjectUpgrading):
+				writeJSONError(w, http.StatusConflict, "project_upgrading", "the project is being upgraded; try again once the upgrade has finished")
 			default:
 				// Echo the chi request ID on the 500 body so a
 				// user reporting "checkout failed with error X"

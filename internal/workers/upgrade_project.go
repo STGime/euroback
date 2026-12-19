@@ -275,19 +275,22 @@ type upgradeRow struct {
 	toPlan      string
 	databaseID  string
 	bucket      string
+	// checkoutID: the upgrade_checkouts row the owner paid through (#685
+	// step 4); "" for an admin-triggered upgrade.
+	checkoutID string
 }
 
 func (w *UpgradeProjectWorker) loadUpgrade(ctx context.Context, upgradeID string) (*upgradeRow, error) {
 	var r upgradeRow
-	var schema, dbID, bucket *string
+	var schema, dbID, bucket, checkoutID *string
 	err := w.Pool.QueryRow(ctx,
 		`SELECT u.project_id, p.slug, p.name, p.schema_name, u.state, u.from_plan, u.to_plan,
-		        u.project_database_id::text, p.s3_bucket
+		        u.project_database_id::text, p.s3_bucket, u.checkout_id::text
 		   FROM public.project_upgrades u
 		   JOIN public.projects p ON p.id = u.project_id
 		  WHERE u.id = $1`,
 		upgradeID,
-	).Scan(&r.projectID, &r.projectSlug, &r.projectName, &schema, &r.state, &r.fromPlan, &r.toPlan, &dbID, &bucket)
+	).Scan(&r.projectID, &r.projectSlug, &r.projectName, &schema, &r.state, &r.fromPlan, &r.toPlan, &dbID, &bucket, &checkoutID)
 	if err != nil {
 		return nil, fmt.Errorf("load upgrade row: %w", err)
 	}
@@ -299,6 +302,9 @@ func (w *UpgradeProjectWorker) loadUpgrade(ctx context.Context, upgradeID string
 	}
 	if bucket != nil {
 		r.bucket = *bucket
+	}
+	if checkoutID != nil {
+		r.checkoutID = *checkoutID
 	}
 	return &r, nil
 }
@@ -318,12 +324,17 @@ func (w *UpgradeProjectWorker) preflight(ctx context.Context, row *upgradeRow, u
 	if err != nil {
 		return err
 	}
-	// Until upgrades are paid for through checkout, a project with a
-	// running subscription can't move: billing would keep charging Pro and
-	// then end the project as a dedicated plan whose subscription ended.
+	// A project with a running subscription moves only through the upgrade
+	// checkout, and then only with the Pro subscription the checkout
+	// credited (cutover replaces it with the Pro+ one). Otherwise billing
+	// would keep charging Pro and then end the project as a dedicated plan
+	// whose subscription ended.
 	var paying bool
-	if err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.subscriptions
-		 WHERE project_id = $1 AND status IN ('incomplete', 'scheduled', 'active', 'past_due'))`, row.projectID).Scan(&paying); err != nil {
+	if err := w.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.subscriptions s
+		 WHERE s.project_id = $1 AND s.status IN ('incomplete', 'scheduled', 'active', 'past_due')
+		   AND s.id IS DISTINCT FROM (SELECT c.pro_subscription_id FROM public.upgrade_checkouts c
+		                               WHERE c.id = $2::uuid AND c.state IN ('paid', 'upgrading')))`,
+		row.projectID, nullIfEmpty(row.checkoutID)).Scan(&paying); err != nil {
 		return fmt.Errorf("read subscriptions: %w", err)
 	}
 	if paying {
@@ -785,4 +796,12 @@ func (w *UpgradeProjectWorker) execAndCount(ctx context.Context, sql string, arg
 		return nil
 	})
 	return n, err
+}
+
+// nullIfEmpty passes "" to SQL as NULL.
+func nullIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
