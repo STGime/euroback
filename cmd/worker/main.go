@@ -395,6 +395,19 @@ func main() {
 						slog.Info("dedicated: system-table columns added", "schema", schema)
 					}
 				}
+				// The read-only login reads every row and finds the project's
+				// tables unqualified, for instances bootstrapped before that
+				// was part of the bootstrap. Only what's missing; never what
+				// the customer changed.
+				if ok, err := dbprovider.ReadonlyAccessReady(ctx, pool, schema); err != nil {
+					slog.Warn("dedicated: could not check the read-only login's access", "schema", schema, "error", err)
+				} else if !ok {
+					if err := dbprovider.EnsureReadonlyAccess(ctx, pool, schema); err != nil {
+						slog.Error("dedicated: read-only login access not applied", "schema", schema, "error", err)
+					} else {
+						slog.Info("dedicated: read-only login access applied", "schema", schema)
+					}
+				}
 				ready, err := dbprovider.FuncRoleReady(ctx, pool, schema)
 				if err != nil || ready {
 					return err

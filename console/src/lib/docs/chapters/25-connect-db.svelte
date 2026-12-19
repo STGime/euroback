@@ -37,8 +37,15 @@
 					string, exposed at <strong>Project → Database → Connection</strong> in the console.
 				</p>
 				<p class="text-sm text-gray-700">
-					Two roles: <strong>read-only</strong> (default — safe for analytics, debugging, most reads) and
+					Two roles: <strong>read-only</strong> (default — for analytics, debugging, most reads) and
 					<strong>read/write</strong> (owner role — for migrations + writes). Both work with any Postgres client.
+					The read-only role can't insert, update or delete rows, but it reads <strong>every row</strong> of your project:
+					row-level security treats it like the service role, so tables with policies and the app's
+					<code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">users</code> table
+					(password hashes included) answer in full, and a session can also read the sign-in token hashes and
+					the encrypted Vault entries. Your project's tables resolve without the schema name
+					(<code class="rounded bg-gray-100 px-1.5 py-0.5 text-xs font-mono text-gray-700">SELECT * FROM notes</code>).
+					Treat its URL like the read/write one.
 					Right after the database is created, the read-only role may still be provisioning for a few minutes:
 					the console shows "Read-only role still provisioning", and the API
 					(<code class="rounded bg-gray-100 px-1 text-[11px]">GET …/connection?role=readonly</code>) answers
