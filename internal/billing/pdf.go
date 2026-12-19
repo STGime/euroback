@@ -52,13 +52,17 @@ type InvoiceData struct {
 	BuyerRegistryCode  string
 	BuyerVATNumber     string
 
-	// Line item — Eurobase invoices have exactly one line
-	// today: the subscription for the billing period.
-	Description  string // e.g. "Eurobase Pro — MyProject"
-	PeriodFrom   time.Time
-	PeriodTo     time.Time
-	AmountCents  int
-	Currency     string // "EUR"
+	// Line item — the subscription for the billing period. Used when
+	// Lines is empty (every invoice before upgrade checkouts).
+	Description string // e.g. "Eurobase Pro — MyProject"
+	PeriodFrom  time.Time
+	PeriodTo    time.Time
+	AmountCents int
+	// Lines, when set, are printed instead of the single line above
+	// (e.g. a Pro+ month and the credit for unused Pro days, #685).
+	// AmountCents stays the invoice total.
+	Lines    []InvoiceLine
+	Currency string // "EUR"
 
 	// ProjectName is repeated separately from Description so
 	// the invoice-ready mail can render "Your invoice for
@@ -225,11 +229,16 @@ func RenderInvoicePDF(d InvoiceData) ([]byte, error) {
 	pdf.Ln(-1)
 
 	pdf.SetFont("Helvetica", "", 10)
-	pdf.CellFormat(100, 8, tr(d.Description), "1", 0, "L", false, 0, "")
-	period := fmt.Sprintf("%s–%s", d.PeriodFrom.UTC().Format("2 Jan"), d.PeriodTo.UTC().Format("2 Jan 2006"))
-	pdf.CellFormat(45, 8, tr(period), "1", 0, "L", false, 0, "")
-	pdf.CellFormat(25, 8, tr(formatEUR(d.AmountCents, d.Currency)), "1", 0, "R", false, 0, "")
-	pdf.Ln(-1)
+	lines := d.Lines
+	if len(lines) == 0 {
+		lines = []InvoiceLine{{Description: d.Description, PeriodFrom: d.PeriodFrom, PeriodTo: d.PeriodTo, AmountCents: d.AmountCents}}
+	}
+	for _, l := range lines {
+		pdf.CellFormat(100, 8, tr(l.Description), "1", 0, "L", false, 0, "")
+		pdf.CellFormat(45, 8, tr(linePeriod(l)), "1", 0, "L", false, 0, "")
+		pdf.CellFormat(25, 8, tr(formatEUR(l.AmountCents, d.Currency)), "1", 0, "R", false, 0, "")
+		pdf.Ln(-1)
+	}
 
 	// Total row — label spans Description+Period columns (145mm),
 	// value cell matches the Amount column (25mm) so the right
@@ -258,6 +267,21 @@ func RenderInvoicePDF(d InvoiceData) ([]byte, error) {
 		return nil, fmt.Errorf("render pdf: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// InvoiceLine is one row of an invoice's line table.
+type InvoiceLine struct {
+	Description string
+	PeriodFrom  time.Time // zero: no period printed
+	PeriodTo    time.Time
+	AmountCents int // negative for a credit
+}
+
+func linePeriod(l InvoiceLine) string {
+	if l.PeriodFrom.IsZero() || l.PeriodTo.IsZero() {
+		return ""
+	}
+	return fmt.Sprintf("%s–%s", l.PeriodFrom.UTC().Format("2 Jan"), l.PeriodTo.UTC().Format("2 Jan 2006"))
 }
 
 // formatEUR renders integer cents as a locale-neutral money
