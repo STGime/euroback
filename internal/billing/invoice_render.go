@@ -3,6 +3,7 @@ package billing
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -284,6 +285,14 @@ func (s *Service) loadInvoiceData(ctx context.Context, invoiceID string) (Invoic
 		ProjectName:        projectName,
 	}
 
+	// Invoices with lines (e.g. a Pro+ month and a credit, #685) print
+	// them; the others keep the single subscription line.
+	lines, err := s.invoiceLines(ctx, invoiceID)
+	if err != nil {
+		return InvoiceData{}, "", fmt.Errorf("invoice %s lines: %w", invoiceID, err)
+	}
+	data.Lines = lines
+
 	// Overlay billing-profile fields when present. bpLegalName is
 	// the sentinel — every row that has a profile has all of
 	// entity_type/legal_name/street/postal/city/country populated
@@ -359,4 +368,39 @@ func strPtrOr(s *string, fallback string) string {
 // sequence, not the format string.
 func formatInvoiceNumber(year int, seq int64) string {
 	return fmt.Sprintf("EB-%04d-%06d", year, seq)
+}
+
+// invoiceLines reads an invoice's lines in order (none for invoices that
+// have only their own row). One QueryRow (json_agg): s.pii() only offers
+// QueryRow.
+func (s *Service) invoiceLines(ctx context.Context, invoiceID string) ([]InvoiceLine, error) {
+	var raw []byte
+	if err := s.pii().QueryRow(ctx,
+		`SELECT coalesce(json_agg(json_build_object(
+		            'description', description, 'from', period_start, 'to', period_end, 'amount', amount_cents)
+		          ORDER BY position), '[]')
+		   FROM public.invoice_lines WHERE invoice_id = $1`, invoiceID).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		Description string     `json:"description"`
+		From        *time.Time `json:"from"`
+		To          *time.Time `json:"to"`
+		Amount      int        `json:"amount"`
+	}
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, err
+	}
+	out := make([]InvoiceLine, 0, len(rows))
+	for _, r := range rows {
+		l := InvoiceLine{Description: r.Description, AmountCents: r.Amount}
+		if r.From != nil {
+			l.PeriodFrom = *r.From
+		}
+		if r.To != nil {
+			l.PeriodTo = *r.To
+		}
+		out = append(out, l)
+	}
+	return out, nil
 }
