@@ -107,22 +107,48 @@ func (s *Service) CancelSubscription(ctx context.Context, userID, subscriptionID
 		return nil, fmt.Errorf("load subscription %s: %w", subscriptionID, err)
 	}
 	// A paid upgrade not finished yet: cancelling Pro now would refund it
-	// on top of the credit the upgrade already gave. Checked under the
-	// subscription's row lock, which the upgrade payment's webhook holds
-	// while it checks the same subscription.
+	// on top of the credit the upgrade already gave. An upgrade checkout
+	// still waiting for its payment is given up here, so a payment that
+	// arrives after this cancel is refunded instead of starting the move.
+	// Locks in the webhook's order (checkout rows, then the subscription):
+	// whichever commits first decides, the other sees it.
 	if err := s.inTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM public.subscriptions WHERE id = $1 FOR UPDATE`, subscriptionID); err != nil {
+		rows, err := tx.Query(ctx,
+			`SELECT state FROM public.upgrade_checkouts
+			  WHERE project_id = $1 AND state IN ('open', 'paid', 'upgrading', 'swap_pending', 'rollback_pending')
+			  ORDER BY id FOR UPDATE`, projectID)
+		if err != nil {
 			return err
 		}
-		var busy bool
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM public.upgrade_checkouts
-			                 WHERE project_id = $1 AND state IN ('paid', 'upgrading', 'swap_pending', 'rollback_pending'))`,
-			projectID).Scan(&busy); err != nil {
+		busy, open := false, false
+		for rows.Next() {
+			var st string
+			if err := rows.Scan(&st); err != nil {
+				rows.Close()
+				return err
+			}
+			if st == "open" {
+				open = true
+			} else {
+				busy = true
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			return err
 		}
 		if busy {
 			return ErrProjectUpgrading
+		}
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM public.subscriptions WHERE id = $1 FOR UPDATE`, subscriptionID); err != nil {
+			return err
+		}
+		if open {
+			if _, err := tx.Exec(ctx,
+				`UPDATE public.upgrade_checkouts SET state = 'expired', error = 'the Pro subscription was cancelled'
+				  WHERE project_id = $1 AND state = 'open'`, projectID); err != nil {
+				return err
+			}
 		}
 		return nil
 	}); err != nil {
@@ -217,6 +243,7 @@ func (s *Service) CancelSubscription(ctx context.Context, userID, subscriptionID
 		  WHERE i.project_id = $1
 		    AND i.status = 'paid'
 		    AND i.paid_at IS NOT NULL
+		    AND NOT EXISTS (SELECT 1 FROM public.upgrade_checkouts uc WHERE uc.invoice_id = i.id)
 		  ORDER BY i.paid_at DESC
 		  LIMIT 1`,
 		projectID,

@@ -119,6 +119,22 @@ func (s *Service) HandOverInTx(ctx context.Context, tx pgx.Tx, projectID string)
 	type mollieSubRef struct{ subID, cus string }
 	var toCancel []mollieSubRef
 
+	// 0. A paid upgrade not finished: checked again here, in the accept
+	// transaction, which already holds the project row (the upgrade
+	// payment's webhook takes it FOR SHARE), so a payment can't land
+	// between CheckTransferable and this point. An open upgrade checkout
+	// is refunded at payment (the owner changed).
+	var busy bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM public.upgrade_checkouts
+		                 WHERE project_id = $1 AND state IN ('paid', 'upgrading', 'swap_pending', 'rollback_pending'))`,
+		projectID).Scan(&busy); err != nil {
+		return res, noop, fmt.Errorf("billing: read upgrade checkouts: %w", err)
+	}
+	if busy {
+		return res, noop, ErrProjectUpgrading
+	}
+
 	// 1. An open checkout of the previous owner, and a follow-on
 	// subscription they had scheduled. If an open checkout's payment still
 	// completes, activateFromFirstPayment refunds it.

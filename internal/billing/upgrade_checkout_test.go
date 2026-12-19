@@ -477,3 +477,170 @@ func TestUpgradeCheckout_RefundOnceAndAmount(t *testing.T) {
 		t.Errorf("lost refund record: state=%s invoice=%s new mollie refunds=%d; want recorded, none created", state, inv, len(fake.refunded)-before)
 	}
 }
+
+// Cases from the second review: cancel racing the payment, a payment after
+// the credited period, a rolled-back upgrade, a chargeback while a refund
+// is pending, and a transfer accepted while the move is paid for.
+func TestUpgradeCheckout_RacesAndEndings(t *testing.T) {
+	pool := handoverTestDB(t)
+	ctx := context.Background()
+	// open starts a Pro checkout and returns it with its payment id; pay
+	// sets that payment paid for the checkout's amount.
+	open := func(t *testing.T, svc *Service, fx *upgradeFixture) (string, string) {
+		t.Helper()
+		res, err := svc.StartUpgradeCheckout(ctx, fx.owner, fx.projectID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payID string
+		if err := pool.QueryRow(ctx, `SELECT mollie_payment_id FROM public.upgrade_checkouts WHERE id = $1`, res.CheckoutID).Scan(&payID); err != nil {
+			t.Fatal(err)
+		}
+		return res.CheckoutID, payID
+	}
+	pay := func(fake *fakeMollie, fx *upgradeFixture, id, payID string, extra map[string]any) {
+		var cents int
+		_ = pool.QueryRow(ctx, `SELECT amount_cents FROM public.upgrade_checkouts WHERE id = $1`, id).Scan(&cents)
+		p := map[string]any{
+			"status": "paid", "sequenceType": "first", "customerId": fx.customerID, "mandateId": "mdt_r",
+			"amount":   map[string]any{"value": fmt.Sprintf("%d.%02d", cents/100, cents%100), "currency": "EUR"},
+			"metadata": map[string]any{"purpose": purposeUpgrade, "upgrade_checkout_id": id},
+		}
+		for k, v := range extra {
+			p[k] = v
+		}
+		fake.setPayment(payID, p)
+	}
+
+	t.Run("Pro cancelled while the payment page is open: the payment is refunded, no upgrade", func(t *testing.T) {
+		stub := &stubUpgrades{}
+		svc, fake := upgradeService(t, pool, stub)
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := open(t, svc, fx)
+		if _, err := svc.CancelSubscription(ctx, fx.owner, fx.proSubID, CancelModeImmediate); err != nil {
+			t.Fatalf("cancel: %v", err)
+		}
+		if state, _, _ := fx.checkout(t, id); state != "expired" {
+			t.Fatalf("checkout after the cancel = %s, want expired", state)
+		}
+		for _, r := range fake.refunded {
+			if r == payID {
+				t.Fatalf("the cancel refunded the upgrade payment: %v", fake.refunded)
+			}
+		}
+		pay(fake, fx, id, payID, nil)
+		if err := svc.processPaymentWebhook(ctx, payID); err != nil {
+			t.Fatal(err)
+		}
+		if state, refunded, _ := fx.checkout(t, id); state != "refunded" || !refunded || stub.requests != 0 {
+			t.Errorf("payment after the cancel: state=%s refunded=%v requests=%d; want refunded, no upgrade", state, refunded, stub.requests)
+		}
+	})
+	t.Run("Pro renews before the payment arrives: refunded", func(t *testing.T) {
+		stub := &stubUpgrades{}
+		svc, fake := upgradeService(t, pool, stub)
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := open(t, svc, fx)
+		if _, err := pool.Exec(ctx, `UPDATE public.subscriptions SET next_charge_at = now() + interval '30 minutes' WHERE id = $1`, fx.proSubID); err != nil {
+			t.Fatal(err)
+		}
+		pay(fake, fx, id, payID, nil)
+		if err := svc.processPaymentWebhook(ctx, payID); err != nil {
+			t.Fatal(err)
+		}
+		if state, refunded, _ := fx.checkout(t, id); state != "refunded" || !refunded || stub.requests != 0 {
+			t.Errorf("state=%s refunded=%v requests=%d; want refunded, no upgrade", state, refunded, stub.requests)
+		}
+	})
+	t.Run("the upgrade was rolled back: refunded in full", func(t *testing.T) {
+		stub := &stubUpgrades{}
+		svc, fake := upgradeService(t, pool, stub)
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := open(t, svc, fx)
+		pay(fake, fx, id, payID, nil)
+		if err := svc.processPaymentWebhook(ctx, payID); err != nil {
+			t.Fatal(err)
+		}
+		stub.state = "live"
+		svc.RunUpgradeBillingSweep(ctx)
+		if state, _, _ := fx.checkout(t, id); state != "upgrading" {
+			t.Fatalf("live: state = %s, want upgrading", state)
+		}
+		stub.state = "rolled_back"
+		svc.RunUpgradeBillingSweep(ctx)
+		if state, refunded, inv := fx.checkout(t, id); state != "refunded" || !refunded || inv != "refunded" {
+			t.Fatalf("rolled back: state=%s refunded=%v invoice=%s; want refunded", state, refunded, inv)
+		}
+		if err := svc.CheckTransferable(ctx, fx.projectID); err != nil {
+			t.Errorf("after the refund the project still counts as upgrading: %v", err)
+		}
+	})
+	t.Run("charged back while the refund is pending: reversed, no refund", func(t *testing.T) {
+		stub := &stubUpgrades{}
+		svc, fake := upgradeService(t, pool, stub)
+		fx := seedUpgrade(t, pool, "free", 0)
+		id, payID := open(t, svc, fx)
+		if _, err := pool.Exec(ctx, `UPDATE public.upgrade_checkouts SET state = 'refund_pending' WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		pay(fake, fx, id, payID, map[string]any{"amountChargedBack": map[string]any{"value": "59.00", "currency": "EUR"}})
+		before := len(fake.refunded)
+		if err := svc.processPaymentWebhook(ctx, payID); err != nil {
+			t.Fatal(err)
+		}
+		svc.RunUpgradeBillingSweep(ctx)
+		if state, _, inv := fx.checkout(t, id); state != "reversed" || inv != "charged_back" || len(fake.refunded) != before {
+			t.Errorf("state=%s invoice=%s new refunds=%d; want reversed, charged_back, none", state, inv, len(fake.refunded)-before)
+		}
+	})
+	t.Run("as the gateway role: cancel gives up an open checkout, the refund and the transfer check work", func(t *testing.T) {
+		gw, dev := rolePool(t, "eurobase_gateway"), rolePool(t, "eurobase_developer")
+		stub := &stubUpgrades{}
+		svc, fake := upgradeService(t, gw, stub)
+		svc = svc.WithDeveloperPool(dev)
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := open(t, svc, fx)
+		if _, err := svc.CancelSubscription(ctx, fx.owner, fx.proSubID, CancelModeImmediate); err != nil {
+			t.Fatalf("cancel: %v", err)
+		}
+		pay(fake, fx, id, payID, nil)
+		if err := svc.processPaymentWebhook(ctx, payID); err != nil {
+			t.Fatal(err)
+		}
+		if state, refunded, _ := fx.checkout(t, id); state != "refunded" || !refunded {
+			t.Fatalf("state=%s refunded=%v; want refunded", state, refunded)
+		}
+		fx2 := seedUpgrade(t, pool, "free", 0)
+		id2, pay2 := open(t, svc, fx2)
+		pay(fake, fx2, id2, pay2, nil)
+		if err := svc.processPaymentWebhook(ctx, pay2); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := gw.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, _, err := svc.HandOverInTx(ctx, tx, fx2.projectID); !errors.Is(err, ErrProjectUpgrading) {
+			t.Errorf("handover: err = %v, want ErrProjectUpgrading", err)
+		}
+	})
+	t.Run("a transfer accepted while the move is paid for is refused", func(t *testing.T) {
+		stub := &stubUpgrades{}
+		svc, fake := upgradeService(t, pool, stub)
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := open(t, svc, fx)
+		pay(fake, fx, id, payID, nil)
+		if err := svc.processPaymentWebhook(ctx, payID); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, _, err := svc.HandOverInTx(ctx, tx, fx.projectID); !errors.Is(err, ErrProjectUpgrading) {
+			t.Errorf("handover: err = %v, want ErrProjectUpgrading", err)
+		}
+	})
+}

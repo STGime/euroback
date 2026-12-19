@@ -537,6 +537,13 @@ func HandleAcceptTransfer(pool *pgxpool.Pool, handover BillingHandover, checkTra
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "this offer is no longer valid — it was accepted, withdrawn or changed. Ask the owner to send a new one"})
 			return
 		}
+		if errors.Is(txErr, ErrTransferUpgrading) {
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"error": "this project is being upgraded; it can be transferred once the upgrade has finished",
+				"code":  "project_upgrading",
+			})
+			return
+		}
 		if txErr != nil {
 			slog.Error("transfer: complete", "project_id", projectID, "error", txErr)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not complete transfer"})

@@ -19,6 +19,9 @@ func transferBillingHooks(svc *billing.Service) (tenant.BillingHandover, tenant.
 	}
 	handover := func(ctx context.Context, tx pgx.Tx, projectID string) (bool, *time.Time, func(context.Context), error) {
 		res, finish, err := svc.HandOverInTx(ctx, tx, projectID)
+		if errors.Is(err, billing.ErrProjectUpgrading) {
+			return false, nil, nil, tenant.ErrTransferUpgrading
+		}
 		if err != nil {
 			return false, nil, nil, err
 		}
