@@ -303,6 +303,34 @@ func (UpgradeProjectArgs) InsertOpts() river.InsertOpts {
 	}
 }
 
+// RollbackUpgradeArgs moves a live upgrade's project back to the shared
+// copy kept from the freeze (internal/workers/upgrade_rollback.go).
+// Enqueued by upgrade.Service.RollbackUpgrade with the row in
+// 'rolling_back'.
+type RollbackUpgradeArgs struct {
+	UpgradeID string `json:"upgrade_id"`
+}
+
+func (RollbackUpgradeArgs) Kind() string { return "rollback_upgrade" }
+
+// Retried: each step is idempotent, and a rollback stopped halfway (the
+// routing flipped, the freeze still on) must finish, not be abandoned.
+func (RollbackUpgradeArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{MaxAttempts: 10, UniqueOpts: river.UniqueOpts{ByArgs: true}}
+}
+
+// PurgeUpgradeSourceArgs drops a confirmed upgrade's shared copy
+// (internal/workers/upgrade_purge.go). Enqueued with the confirmation.
+type PurgeUpgradeSourceArgs struct {
+	UpgradeID string `json:"upgrade_id"`
+}
+
+func (PurgeUpgradeSourceArgs) Kind() string { return "purge_upgrade_source" }
+
+func (PurgeUpgradeSourceArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{MaxAttempts: 5, UniqueOpts: river.UniqueOpts{ByArgs: true}}
+}
+
 type RestoreTeamDatabaseArgs struct {
 	RestoreOperationID string `json:"restore_operation_id"`
 }

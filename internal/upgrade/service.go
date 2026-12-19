@@ -32,7 +32,19 @@ const (
 	StateLive         State = "live"
 	StateConfirmed    State = "confirmed"
 	StateFailed       State = "failed"
+	// An admin rolled a live upgrade back (RollbackUpgrade): rolling_back
+	// while the rollback job runs, rolled_back (terminal) after.
+	StateRollingBack State = "rolling_back"
+	StateRolledBack  State = "rolled_back"
 )
+
+// terminalStatesSQL: states after which the project may be upgraded again
+// (ux_project_upgrades_active, 000190).
+const terminalStatesSQL = `('confirmed', 'failed', 'rolled_back')`
+
+// rollbackWindow: how long after cutover a live upgrade can be rolled
+// back; the confirm sweeper confirms it (and drops the shared copy) then.
+const rollbackWindow = confirmationAgeThreshold
 
 // Errors surfaced by RequestUpgrade. Callers can distinguish
 // user-facing failures (return 4xx) from platform errors
@@ -55,6 +67,17 @@ var (
 	// Returned by Abort/Confirm when the upgrade is already in a
 	// terminal state — the operation is a no-op.
 	ErrUpgradeTerminal = errors.New("upgrade is already in a terminal state")
+	// ErrUpgradeNotAbortable: abort only stops an upgrade before cutover;
+	// after it the project runs on its own database (use rollback).
+	ErrUpgradeNotAbortable = errors.New("the upgrade is past cutover; roll it back instead of aborting")
+	// ErrUpgradeNotLive: rollback needs a live upgrade (after cutover,
+	// before confirmation).
+	ErrUpgradeNotLive = errors.New("only a live upgrade can be rolled back")
+	// ErrRollbackConfirmation: the request must name the project's slug,
+	// because writes made since the move are lost.
+	ErrRollbackConfirmation = errors.New("confirm the rollback with the project's slug: writes made since the move are lost")
+	// ErrRollbackWindowOver: past the rollback window.
+	ErrRollbackWindowOver = errors.New("the rollback window is over")
 )
 
 // Service owns the guard logic + River enqueue for an upgrade
@@ -167,7 +190,7 @@ func (s *Service) RequestUpgrade(ctx context.Context, projectID, adminID, toPlan
 		`SELECT EXISTS (
 		     SELECT 1 FROM public.project_upgrades
 		      WHERE project_id = $1
-		        AND state NOT IN ('confirmed', 'failed')
+		        AND state NOT IN `+terminalStatesSQL+`
 		 )`,
 		projectID,
 	).Scan(&inFlight); err != nil {
@@ -249,6 +272,8 @@ type UpgradeRecord struct {
 	CopiedAt          *string `json:"copied_at,omitempty"`
 	CutoverAt         *string `json:"cutover_at,omitempty"`
 	ConfirmedAt       *string `json:"confirmed_at,omitempty"`
+	RolledBackAt      *string `json:"rolled_back_at,omitempty"`
+	PurgedAt          *string `json:"purged_at,omitempty"`
 	FailedAt          *string `json:"failed_at,omitempty"`
 	Error             *string `json:"error,omitempty"`
 	TriggeredBy       *string `json:"triggered_by,omitempty"`
@@ -263,14 +288,14 @@ func (s *Service) GetUpgrade(ctx context.Context, id string) (*UpgradeRecord, er
 		`SELECT id::text, project_id::text, from_plan, to_plan, state,
 		        project_database_id::text, bytes_copied, tables_copied,
 		        started_at::text, provisioned_at::text, copied_at::text,
-		        cutover_at::text, confirmed_at::text, failed_at::text,
+		        cutover_at::text, confirmed_at::text, rolled_back_at::text, purged_at::text, failed_at::text,
 		        error, triggered_by::text, updated_at::text
 		   FROM public.project_upgrades WHERE id = $1`,
 		id,
 	).Scan(&r.ID, &r.ProjectID, &r.FromPlan, &r.ToPlan, &r.State,
 		&r.ProjectDatabaseID, &r.BytesCopied, &r.TablesCopied,
 		&startedAt, &r.ProvisionedAt, &r.CopiedAt,
-		&r.CutoverAt, &r.ConfirmedAt, &r.FailedAt,
+		&r.CutoverAt, &r.ConfirmedAt, &r.RolledBackAt, &r.PurgedAt, &r.FailedAt,
 		&r.Error, &r.TriggeredBy, &updatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -296,7 +321,7 @@ func (s *Service) ListUpgrades(ctx context.Context, limit int) ([]UpgradeRecord,
 		`SELECT id::text, project_id::text, from_plan, to_plan, state,
 		        project_database_id::text, bytes_copied, tables_copied,
 		        started_at::text, provisioned_at::text, copied_at::text,
-		        cutover_at::text, confirmed_at::text, failed_at::text,
+		        cutover_at::text, confirmed_at::text, rolled_back_at::text, purged_at::text, failed_at::text,
 		        error, triggered_by::text, updated_at::text
 		   FROM public.project_upgrades
 		  ORDER BY started_at DESC
@@ -314,7 +339,7 @@ func (s *Service) ListUpgrades(ctx context.Context, limit int) ([]UpgradeRecord,
 		if err := rows.Scan(&r.ID, &r.ProjectID, &r.FromPlan, &r.ToPlan, &r.State,
 			&r.ProjectDatabaseID, &r.BytesCopied, &r.TablesCopied,
 			&startedAt, &r.ProvisionedAt, &r.CopiedAt,
-			&r.CutoverAt, &r.ConfirmedAt, &r.FailedAt,
+			&r.CutoverAt, &r.ConfirmedAt, &r.RolledBackAt, &r.PurgedAt, &r.FailedAt,
 			&r.Error, &r.TriggeredBy, &updatedAt); err != nil {
 			return nil, fmt.Errorf("scan upgrade row: %w", err)
 		}
@@ -357,15 +382,21 @@ func (s *Service) AbortUpgrade(ctx context.Context, id string) error {
 		}
 		return fmt.Errorf("lookup upgrade: %w", err)
 	}
-	if state == string(StateConfirmed) || state == string(StateFailed) {
+	switch State(state) {
+	case StateConfirmed, StateFailed, StateRolledBack:
 		return ErrUpgradeTerminal
+	case StateCuttingOver, StateLive, StateRollingBack:
+		// Past cutover the project runs on its own database (or is being
+		// moved back): marking it failed would leave it there with
+		// nothing tracking it.
+		return ErrUpgradeNotAbortable
 	}
 
 	if _, err := tx.Exec(ctx,
 		`UPDATE public.project_upgrades
 		    SET state = 'failed', failed_at = now(),
 		        error = 'aborted by admin'
-		  WHERE id = $1 AND state NOT IN ('confirmed', 'failed')`,
+		  WHERE id = $1 AND state IN ('requested', 'provisioning', 'copying')`,
 		id,
 	); err != nil {
 		return fmt.Errorf("mark failed: %w", err)
@@ -382,17 +413,21 @@ func (s *Service) AbortUpgrade(ctx context.Context, id string) error {
 	return tx.Commit(ctx)
 }
 
-// ConfirmUpgrade transitions a live upgrade to confirmed (skips the
-// 7-day cool-down before the sweeper does the same). Fails with
-// ErrUpgradeTerminal if already confirmed/failed.
-//
-// Note: this PR marks the row confirmed but does NOT yet purge the
-// source data from the shared cluster. The confirmation sweeper (this
-// PR) also just marks state=confirmed since the copying step in the
-// upgrade worker is currently stubbed — nothing was copied, so nothing
-// to purge. The real cleanup lands with the copy work in a follow-up.
+// ConfirmUpgrade transitions a live upgrade to confirmed (before the
+// 7-day window ends, or from the confirm sweeper when it has) and queues
+// the purge of its shared copy (PurgeUpgradeSourceArgs), in one
+// transaction. After this the upgrade can't be rolled back. Fails with
+// ErrUpgradeTerminal if the upgrade isn't live.
 func (s *Service) ConfirmUpgrade(ctx context.Context, id string) error {
-	tag, err := s.execAndCount(ctx,
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL ROLE eurobase_migrator`); err != nil {
+		return fmt.Errorf("set migrator role: %w", err)
+	}
+	tag, err := tx.Exec(ctx,
 		`UPDATE public.project_upgrades
 		    SET state = 'confirmed', confirmed_at = now()
 		  WHERE id = $1 AND state = 'live'`,
@@ -400,14 +435,9 @@ func (s *Service) ConfirmUpgrade(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("confirm upgrade: %w", err)
 	}
-	if tag == 0 {
-		// Row exists but not in 'live' — or doesn't exist. Distinguish
-		// so callers see the right error.
+	if tag.RowsAffected() == 0 {
 		var state string
-		if err := s.pool.QueryRow(ctx,
-			`SELECT state FROM public.project_upgrades WHERE id = $1`,
-			id,
-		).Scan(&state); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT state FROM public.project_upgrades WHERE id = $1`, id).Scan(&state); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrUpgradeNotFound
 			}
@@ -415,7 +445,57 @@ func (s *Service) ConfirmUpgrade(ctx context.Context, id string) error {
 		}
 		return ErrUpgradeTerminal
 	}
-	return nil
+	if _, err := s.riverClient.InsertTx(ctx, tx, jobs.PurgeUpgradeSourceArgs{UpgradeID: id}, nil); err != nil {
+		return fmt.Errorf("enqueue purge: %w", err)
+	}
+	return tx.Commit(ctx)
+}
+
+// RollbackUpgrade starts moving a live upgrade's project back to the
+// shared copy kept from the freeze (RollbackUpgradeArgs, the worker in
+// internal/workers/upgrade_rollback.go). Writes made since the move are
+// lost, so the caller must pass the project's slug (confirmSlug); an admin
+// action, with the owner's consent. Only within the rollback window.
+func (s *Service) RollbackUpgrade(ctx context.Context, id, confirmSlug string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL ROLE eurobase_migrator`); err != nil {
+		return fmt.Errorf("set migrator role: %w", err)
+	}
+	var state, slug string
+	var inWindow bool
+	if err := tx.QueryRow(ctx,
+		`SELECT u.state, p.slug, coalesce(u.cutover_at > now() - $2::interval, false)
+		   FROM public.project_upgrades u JOIN public.projects p ON p.id = u.project_id
+		  WHERE u.id = $1
+		  FOR UPDATE OF u`,
+		id, fmt.Sprintf("%d seconds", int(rollbackWindow.Seconds())),
+	).Scan(&state, &slug, &inWindow); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUpgradeNotFound
+		}
+		return fmt.Errorf("lookup upgrade: %w", err)
+	}
+	if state != string(StateLive) {
+		return ErrUpgradeNotLive
+	}
+	if confirmSlug == "" || confirmSlug != slug {
+		return ErrRollbackConfirmation
+	}
+	if !inWindow {
+		return ErrRollbackWindowOver
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE public.project_upgrades SET state = 'rolling_back' WHERE id = $1 AND state = 'live'`, id); err != nil {
+		return fmt.Errorf("mark rolling back: %w", err)
+	}
+	if _, err := s.riverClient.InsertTx(ctx, tx, jobs.RollbackUpgradeArgs{UpgradeID: id}, nil); err != nil {
+		return fmt.Errorf("enqueue rollback: %w", err)
+	}
+	return tx.Commit(ctx)
 }
 
 // execAndCount runs an UPDATE inside a tx with SET LOCAL ROLE

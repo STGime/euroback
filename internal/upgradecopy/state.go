@@ -130,7 +130,7 @@ func checkProject(ctx context.Context, tx pgx.Tx, projectID, upgradeID string, n
 	var others int
 	if err := tx.QueryRow(ctx,
 		`SELECT count(*) FROM public.project_upgrades
-		  WHERE project_id = $1 AND state IN ('requested', 'provisioning', 'copying', 'cutting_over')
+		  WHERE project_id = $1 AND state IN ('requested', 'provisioning', 'copying', 'cutting_over', 'rolling_back')
 		    AND ($2 = '' OR id::text <> $2)`, projectID, upgradeID).Scan(&others); err != nil {
 		return nil, fmt.Errorf("check project: project_upgrades: %w", err)
 	}

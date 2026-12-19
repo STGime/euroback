@@ -35,6 +35,7 @@ func (h *Handlers) Mount(r chi.Router) {
 	r.Get("/upgrades/{id}", h.handleGet)
 	r.Post("/upgrades/{id}/abort", h.handleAbort)
 	r.Post("/upgrades/{id}/confirm", h.handleConfirm)
+	r.Post("/upgrades/{id}/rollback", h.handleRollback)
 }
 
 type requestBody struct {
@@ -99,6 +100,24 @@ func (h *Handlers) handleConfirm(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"id": id, "state": string(StateConfirmed)})
 }
 
+// handleRollback: POST /upgrades/{id}/rollback {"confirm": "<project slug>"}.
+// Writes made since the move are lost; the slug makes that explicit.
+func (h *Handlers) handleRollback(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var body struct {
+		Confirm string `json:"confirm"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "body must be {\"confirm\": \"<project slug>\"}")
+		return
+	}
+	if err := h.svc.RollbackUpgrade(r.Context(), id, body.Confirm); err != nil {
+		writeErrByType(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"id": id, "state": string(StateRollingBack)})
+}
+
 // currentAdminID pulls the admin user ID from the auth claims. Empty
 // string when no claims (dev mode); the FK on project_upgrades
 // triggered_by is nullable so "" becomes NULL.
@@ -128,8 +147,13 @@ func writeErrByType(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrTeamBetaAccessMissing),
 		errors.Is(err, ErrLegalTeamBetaAccessMissing):
 		writeJSONError(w, http.StatusForbidden, err.Error())
-	case errors.Is(err, ErrUpgradeTerminal):
+	case errors.Is(err, ErrUpgradeTerminal),
+		errors.Is(err, ErrUpgradeNotAbortable),
+		errors.Is(err, ErrUpgradeNotLive),
+		errors.Is(err, ErrRollbackWindowOver):
 		writeJSONError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrRollbackConfirmation):
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 	default:
 		slog.Error("upgrade admin handler internal error", "error", err)
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
