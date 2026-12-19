@@ -66,13 +66,13 @@ func TestInvoiceLines_DB(t *testing.T) {
 	unique := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 	var userID, projectID, invoiceID, plainID string
 	if err := pool.QueryRow(ctx, `INSERT INTO platform_users (email) VALUES ($1) RETURNING id`, "lines-"+unique+"@eurobase.app").Scan(&userID); err != nil {
-		t.Skipf("seed user: %v", err)
+		t.Fatalf("seed user: %v", err)
 	}
 	if err := pool.QueryRow(ctx,
 		`INSERT INTO projects (owner_id, name, slug, schema_name, s3_bucket, region, plan, status)
 		 VALUES ($1, 'Lines', $2, $3, $4, 'fr-par', 'pro', 'active') RETURNING id`,
 		userID, "test-lines-"+unique, "tenant_test_lines_"+unique, "eurobase-test-lines-"+unique).Scan(&projectID); err != nil {
-		t.Skipf("seed project: %v", err)
+		t.Fatalf("seed project: %v", err)
 	}
 	t.Cleanup(func() {
 		c := context.Background()
@@ -108,6 +108,38 @@ func TestInvoiceLines_DB(t *testing.T) {
 	if err != nil || len(none) != 0 {
 		t.Errorf("invoice without lines: %v, %v", none, err)
 	}
+	// A valid Pro → Pro+ checkout is accepted (the CHECKs don't refuse
+	// everything), and a second unfinished one for the project isn't.
+	var checkoutID string
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO public.upgrade_checkouts (project_id, owner_id, from_plan, to_plan, credit_cents, credit_days, period_days, price_cents, amount_cents)
+		 VALUES ($1, $2, 'pro', 'pro_plus', 1600, 20, 31, 5900, 4300) RETURNING id`, projectID, userID).Scan(&checkoutID); err != nil {
+		t.Fatalf("a valid checkout was refused: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO public.upgrade_checkouts (project_id, owner_id, from_plan, to_plan, price_cents, amount_cents)
+		 VALUES ($1, $2, 'free', 'pro_plus', 5900, 5900)`, projectID, userID); err == nil {
+		t.Error("a second unfinished checkout for the project was accepted")
+	}
+	// A late payment for an expired checkout can be refunded while a new
+	// checkout is open.
+	if _, err := pool.Exec(ctx, `UPDATE public.upgrade_checkouts SET state = 'expired' WHERE id = $1`, checkoutID); err != nil {
+		t.Fatal(err)
+	}
+	var second string
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO public.upgrade_checkouts (project_id, owner_id, from_plan, to_plan, price_cents, amount_cents)
+		 VALUES ($1, $2, 'free', 'pro_plus', 5900, 5900) RETURNING id`, projectID, userID).Scan(&second); err != nil {
+		t.Fatalf("new checkout after an expired one: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE public.upgrade_checkouts SET state = 'refund_pending' WHERE id = $1`, checkoutID); err != nil {
+		t.Errorf("the late-paid expired checkout can't be marked for refund: %v", err)
+	}
+	// Deleting the project keeps the checkouts as payment records.
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM public.upgrade_checkouts WHERE id = ANY($1)`, []string{checkoutID, second})
+	})
+
 	// A credit that isn't whole euros, or an amount that doesn't add up,
 	// is refused by the checkout table.
 	if _, err := pool.Exec(ctx,
@@ -125,8 +157,21 @@ func TestInvoiceLines_DB(t *testing.T) {
 		 VALUES ($1, $2, 'free', 'pro_plus', 1600, 5900, 4300)`, projectID, userID); err == nil {
 		t.Error("a credit on an upgrade from Free was accepted")
 	}
-	var canDelete bool
-	if err := pool.QueryRow(ctx, `SELECT has_table_privilege('eurobase_gateway', 'public.upgrade_checkouts', 'DELETE')`).Scan(&canDelete); err == nil && canDelete {
-		t.Error("the gateway can delete checkout records")
+	var canDelete, canChangeLines bool
+	if err := pool.QueryRow(ctx, `SELECT has_table_privilege('eurobase_gateway', 'public.upgrade_checkouts', 'DELETE'),
+	        has_table_privilege('eurobase_gateway', 'public.invoice_lines', 'UPDATE')
+	     OR has_table_privilege('eurobase_gateway', 'public.invoice_lines', 'DELETE')`).Scan(&canDelete, &canChangeLines); err != nil {
+		t.Fatal(err)
+	}
+	if canDelete || canChangeLines {
+		t.Errorf("gateway: delete checkouts %v, change invoice lines %v; want neither", canDelete, canChangeLines)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM public.projects WHERE id = $1`, projectID); err != nil {
+		t.Fatalf("delete the project: %v", err)
+	}
+	var kept int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM public.upgrade_checkouts WHERE id = ANY($1) AND project_id IS NULL`,
+		[]string{checkoutID, second}).Scan(&kept); err != nil || kept != 2 {
+		t.Errorf("after the project delete %d of 2 checkouts kept (err %v)", kept, err)
 	}
 }

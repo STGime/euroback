@@ -11,6 +11,7 @@
 --   done → rollback_pending → rolled_back           (admin rollback)
 --   open → expired | failed_payment                 (payment didn't go through)
 --   paid | upgrading → refund_pending → refunded    (upgrade failed)
+--   expired | failed_payment → refund_pending       (a payment that arrived late)
 --   any before done → reversed                      (refund or chargeback seen on the payment)
 -- credit_cents: unused whole days of the current Pro period, pro rata of
 -- what was paid for it, rounded down to whole euros.
@@ -24,7 +25,10 @@
 
 CREATE TABLE public.upgrade_checkouts (
     id                           uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
-    project_id                   uuid        NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
+    -- SET NULL: a checkout is a payment record (one may still be owed a
+    -- refund); deleting the project must not erase it. The checkout path
+    -- also refuses a project delete while a checkout is unfinished.
+    project_id                   uuid        REFERENCES public.projects(id) ON DELETE SET NULL,
     -- The payer at checkout. Kept as a record if that account is deleted
     -- later (e.g. after a handover), like invoices.billed_to_user_id.
     owner_id                     uuid        REFERENCES public.platform_users(id) ON DELETE SET NULL,
@@ -44,6 +48,11 @@ CREATE TABLE public.upgrade_checkouts (
     mollie_mandate_id            text,
     invoice_id                   uuid        REFERENCES public.invoices(id) ON DELETE SET NULL,
     paid_at                      timestamptz,
+    -- The refund of this payment (upgrade failed, rollback, late payment):
+    -- recorded so a retried sweep never refunds twice.
+    refund_mollie_id             text        UNIQUE,
+    refunded_cents               integer     CHECK (refunded_cents > 0),
+    refunded_at                  timestamptz,
     -- Set when the upgrade starts / when cutover swaps the subscriptions /
     -- when a rollback restores the Pro subscription.
     pro_plus_subscription_id     uuid        REFERENCES public.subscriptions(id) ON DELETE SET NULL,
@@ -75,10 +84,12 @@ CREATE TRIGGER trg_upgrade_checkouts_touch_updated_at
     FOR EACH ROW EXECUTE FUNCTION public.upgrade_checkouts_touch_updated_at();
 
 -- One unfinished checkout per project (concurrent clicks, a second
--- checkout while one is being paid or moved).
+-- checkout while one is being paid or moved). A refund still owed
+-- (refund_pending) doesn't block a new checkout: a late payment for an
+-- expired checkout must be refundable while the customer starts another.
 CREATE UNIQUE INDEX ux_upgrade_checkouts_project_open
     ON public.upgrade_checkouts (project_id)
-    WHERE state IN ('open', 'paid', 'upgrading', 'swap_pending', 'rollback_pending', 'refund_pending');
+    WHERE state IN ('open', 'paid', 'upgrading', 'swap_pending', 'rollback_pending');
 
 -- The billing sweep's work list.
 CREATE INDEX ix_upgrade_checkouts_pending
@@ -105,5 +116,6 @@ CREATE TABLE public.invoice_lines (
 -- DELETE): checkouts are a payment record, never deleted by the gateway.
 REVOKE ALL ON public.upgrade_checkouts FROM eurobase_gateway;
 GRANT SELECT, INSERT, UPDATE ON public.upgrade_checkouts TO eurobase_gateway;
+-- Lines of an issued invoice are written once.
 REVOKE ALL ON public.invoice_lines FROM eurobase_gateway;
-GRANT SELECT, INSERT, UPDATE, DELETE ON public.invoice_lines TO eurobase_gateway;
+GRANT SELECT, INSERT ON public.invoice_lines TO eurobase_gateway;
