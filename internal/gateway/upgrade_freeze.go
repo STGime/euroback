@@ -14,10 +14,10 @@ import (
 const upgradeFrozenJSON = `{"error":"project_upgrading","message":"The project is moving to its own database. Changes are paused for a few minutes; reads still work. Retry shortly."}`
 
 // upgradeFreezeStates are the upgrade states in which the project's
-// shared copy is being read for the move: anything written to it then
-// would be lost at cutover.
+// shared copy is being read for the move, or the project is being moved
+// back to it (rolling_back): anything written then would be lost.
 const upgradeFreezeSQL = `SELECT EXISTS (SELECT 1 FROM public.project_upgrades
-	 WHERE project_id = $1 AND state IN ('copying', 'cutting_over'))`
+	 WHERE project_id = $1 AND state IN ('copying', 'cutting_over', 'rolling_back'))`
 
 // readOnlyMethod reports whether a request can't change anything.
 func readOnlyMethod(method string) bool {

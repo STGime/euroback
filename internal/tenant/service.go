@@ -1697,7 +1697,7 @@ func (s *TenantService) upgradeRunning(ctx context.Context, projectID string) (b
 	var upgrading bool
 	err := s.upgradesPool().QueryRow(ctx,
 		`SELECT EXISTS (SELECT 1 FROM public.project_upgrades
-		  WHERE project_id = $1 AND state IN ('requested', 'provisioning', 'copying', 'cutting_over'))`,
+		  WHERE project_id = $1 AND state IN ('requested', 'provisioning', 'copying', 'cutting_over', 'rolling_back'))`,
 		projectID).Scan(&upgrading)
 	return upgrading, err
 }

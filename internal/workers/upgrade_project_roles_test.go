@@ -12,6 +12,7 @@ import (
 	"github.com/eurobase/euroback/internal/dbprovider"
 	"github.com/eurobase/euroback/internal/jobs"
 	"github.com/eurobase/euroback/internal/storage"
+	"github.com/eurobase/euroback/internal/upgrade"
 	"github.com/eurobase/euroback/internal/upgradecopy"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -370,7 +371,7 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		var enqueued, alerts []string
 		alerted := map[string]bool{}
 		for i := 0; i < 2; i++ {
-			runUpgradeSweep(ctx, developer, func(_ context.Context, id string) error { enqueued = append(enqueued, id); return nil },
+			runUpgradeSweep(ctx, developer, func(_ context.Context, id, _ string) error { enqueued = append(enqueued, id); return nil },
 				func(title, _ string) { alerts = append(alerts, title) }, alerted)
 		}
 		n := 0
@@ -427,6 +428,261 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		state, _, plan, maintenance := read(t, projectID, upgradeID)
 		if state != "live" || plan != "pro_plus" || maintenance {
 			t.Errorf("state=%q plan=%q maintenance=%v; want live, pro_plus, off", state, plan, maintenance)
+		}
+	})
+
+	// Rollback and purge (#685, PR 3b). River's tables, and an insert-only
+	// client on the developer pool as the gateway's upgrade service has.
+	riverReady := func(t *testing.T) *river.Client[pgx.Tx] {
+		t.Helper()
+		migrator := poolAsRole(t, adminURL, "eurobase_migrator")
+		rm, err := rivermigrate.New(riverpgxv5.New(migrator), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rm.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+			t.Fatal(err)
+		}
+		rc, err := river.NewClient(riverpgxv5.New(developer), &river.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rc
+	}
+	// liveUpgrade: a project moved to its own database, its shared copy
+	// (with a row) kept and closed, as cutover leaves it.
+	liveUpgrade := func(t *testing.T) (projectID, upgradeID, schema, slug, dbID string) {
+		t.Helper()
+		projectID, upgradeID, schema = newUpgrade(t, "live", "pro_plus")
+		rec := standby(t, projectID)
+		mustExec(t, admin, `UPDATE project_databases SET state = 'active' WHERE id = $1`, rec.ID)
+		mustExec(t, admin, `UPDATE projects SET plan = 'pro_plus' WHERE id = $1`, projectID)
+		mustExec(t, admin, `UPDATE project_upgrades SET project_database_id = $1, cutover_at = now() - interval '1 day' WHERE id = $2`, rec.ID, upgradeID)
+		// As in production: the schema is the migrator's (provision_tenant),
+		// the app table the project's _ddl role's (converged).
+		mustExec(t, admin, `SET ROLE eurobase_migrator; CREATE SCHEMA `+schema+`; CREATE TABLE `+schema+`.notes (n int); INSERT INTO `+schema+`.notes VALUES (1); RESET ROLE`)
+		mustExec(t, admin, `ALTER TABLE `+schema+`.notes OWNER TO `+schema+`_ddl`)
+		mustExec(t, admin, `ALTER ROLE `+schema+`_func NOLOGIN; ALTER ROLE `+schema+`_ddl NOLOGIN`)
+		t.Cleanup(func() { _, _ = admin.Exec(context.Background(), `DROP SCHEMA IF EXISTS `+schema+` CASCADE`) })
+		if err := admin.QueryRow(ctx, `SELECT slug FROM projects WHERE id = $1`, projectID).Scan(&slug); err != nil {
+			t.Fatal(err)
+		}
+		return projectID, upgradeID, schema, slug, rec.ID
+	}
+	jobQueued := func(t *testing.T, kind, upgradeID string) bool {
+		t.Helper()
+		var ok bool
+		if err := admin.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM river_job WHERE kind = $1 AND args->>'upgrade_id' = $2)`,
+			kind, upgradeID).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	schemaExists := func(t *testing.T, schema string) bool {
+		t.Helper()
+		var ok bool
+		if err := admin.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)`, schema).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	rollbackJob := func(upgradeID string, attempt int) *river.Job[jobs.RollbackUpgradeArgs] {
+		return &river.Job[jobs.RollbackUpgradeArgs]{JobRow: &rivertype.JobRow{Attempt: attempt, MaxAttempts: 10}, Args: jobs.RollbackUpgradeArgs{UpgradeID: upgradeID}}
+	}
+	purgeJob := func(upgradeID string) *river.Job[jobs.PurgeUpgradeSourceArgs] {
+		return &river.Job[jobs.PurgeUpgradeSourceArgs]{JobRow: &rivertype.JobRow{Attempt: 1, MaxAttempts: 5}, Args: jobs.PurgeUpgradeSourceArgs{UpgradeID: upgradeID}}
+	}
+
+	t.Run("rollback: back on the shared copy, plan restored, logins reopened, database kept", func(t *testing.T) {
+		svc := upgrade.NewService(developer, riverReady(t))
+		projectID, upgradeID, schema, slug, dbID := liveUpgrade(t)
+		if err := svc.RollbackUpgrade(ctx, upgradeID, "not-"+slug); !errors.Is(err, upgrade.ErrRollbackConfirmation) {
+			t.Fatalf("wrong slug: err = %v, want ErrRollbackConfirmation", err)
+		}
+		if err := svc.AbortUpgrade(ctx, upgradeID); !errors.Is(err, upgrade.ErrUpgradeNotAbortable) {
+			t.Fatalf("abort of a live upgrade: err = %v, want ErrUpgradeNotAbortable", err)
+		}
+		// Migration history: v1 from before the move stays, v2 applied on the
+		// project's own database since the move goes (it never ran on the
+		// shared copy).
+		mustExec(t, admin, `INSERT INTO tenant_migrations (project_id, version, sql, checksum, applied_at)
+			VALUES ($1, 1, 'select 1', 'c1', now() - interval '3 days'), ($1, 2, 'select 2', 'c2', now())`, projectID)
+		if err := svc.RollbackUpgrade(ctx, upgradeID, slug); err != nil {
+			t.Fatalf("RollbackUpgrade: %v", err)
+		}
+		if state, _, _, _ := read(t, projectID, upgradeID); state != "rolling_back" || !jobQueued(t, "rollback_upgrade", upgradeID) {
+			t.Fatalf("state = %q, job queued = %v; want rolling_back with a job", state, jobQueued(t, "rollback_upgrade", upgradeID))
+		}
+		if st := runnerState(t, projectID); st != "upgrading" {
+			t.Errorf("runner_get_tenant_db while rolling back = %q, want upgrading (functions and cron pause)", st)
+		}
+		var reopened []string
+		w := &RollbackUpgradeWorker{
+			Up: worker(developer, seams{}),
+			ReopenShared: func(_ context.Context, sch string) error {
+				reopened = append(reopened, sch)
+				mustExec(t, admin, `ALTER ROLE `+sch+`_func LOGIN; ALTER ROLE `+sch+`_ddl LOGIN`)
+				return nil
+			},
+			RouteWait: 10 * time.Millisecond,
+		}
+		if err := w.Work(ctx, rollbackJob(upgradeID, 1)); err != nil {
+			t.Fatalf("Work: %v", err)
+		}
+		state, _, plan, maintenance := read(t, projectID, upgradeID)
+		if state != "rolled_back" || plan != "pro" || maintenance {
+			t.Errorf("state=%q plan=%q maintenance=%v; want rolled_back, pro, off", state, plan, maintenance)
+		}
+		if st, deleted := dbState(t, dbID); st != "deleting" || !deleted {
+			t.Errorf("own database %s deleted=%v, want deleting (kept for the 7-day sweeper)", st, deleted)
+		}
+		if len(reopened) != 1 || reopened[0] != schema || !canLogin(t, schema+"_func") {
+			t.Errorf("reopened %v, _func login %v; want the shared logins open again", reopened, canLogin(t, schema+"_func"))
+		}
+		if st := runnerState(t, projectID); st != "" {
+			t.Errorf("runner_get_tenant_db after the rollback = %q, want no row (shared cluster)", st)
+		}
+		if !schemaExists(t, schema) {
+			t.Error("the shared copy is gone")
+		}
+		var versions []int64
+		rows, err := admin.Query(ctx, `SELECT version FROM tenant_migrations WHERE project_id = $1 ORDER BY version`, projectID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if versions, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+			t.Fatal(err)
+		}
+		if len(versions) != 1 || versions[0] != 1 {
+			t.Errorf("migration history after the rollback = %v, want [1] (v2 ran only on the project's own database)", versions)
+		}
+		// Idempotent, and the project can be upgraded again.
+		if err := w.Work(ctx, rollbackJob(upgradeID, 2)); err != nil {
+			t.Errorf("second Work: %v", err)
+		}
+		mustExec(t, admin, `INSERT INTO project_upgrades (project_id, from_plan, to_plan, state) VALUES ($1, 'pro', 'pro_plus', 'requested')`, projectID)
+	})
+
+	t.Run("rollback: only live, within the window; refused when the project changed", func(t *testing.T) {
+		svc := upgrade.NewService(developer, riverReady(t))
+		_, upgradeID, _, slug, _ := liveUpgrade(t)
+		mustExec(t, admin, `UPDATE project_upgrades SET cutover_at = now() - interval '8 days' WHERE id = $1`, upgradeID)
+		if err := svc.RollbackUpgrade(ctx, upgradeID, slug); !errors.Is(err, upgrade.ErrRollbackWindowOver) {
+			t.Errorf("after 8 days: err = %v, want ErrRollbackWindowOver", err)
+		}
+		projectID2, upgradeID2, _ := newUpgrade(t, "copying", "pro_plus")
+		var slug2 string
+		if err := admin.QueryRow(ctx, `SELECT slug FROM projects WHERE id = $1`, projectID2).Scan(&slug2); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RollbackUpgrade(ctx, upgradeID2, slug2); !errors.Is(err, upgrade.ErrUpgradeNotLive) {
+			t.Errorf("copying: err = %v, want ErrUpgradeNotLive", err)
+		}
+		// A running subscription: billing doesn't follow a rollback.
+		projectIDs, upgradeIDs, _, slugS, _ := liveUpgrade(t)
+		mustExec(t, admin, `INSERT INTO subscriptions (project_id, plan, status) VALUES ($1, 'team', 'active')`, projectIDs)
+		t.Cleanup(func() {
+			_, _ = admin.Exec(context.Background(), `DELETE FROM subscriptions WHERE project_id = $1`, projectIDs)
+		})
+		if err := svc.RollbackUpgrade(ctx, upgradeIDs, slugS); !errors.Is(err, upgrade.ErrPayingProject) {
+			t.Errorf("with a subscription: err = %v, want ErrPayingProject", err)
+		}
+		// A restore of the project's database in flight: refused by the worker.
+		projectIDr, upgradeIDr, _, _, dbIDr := liveUpgrade(t)
+		mustExec(t, admin, `UPDATE project_upgrades SET state = 'rolling_back' WHERE id = $1`, upgradeIDr)
+		mustExec(t, admin, `INSERT INTO restore_operations (project_id, kind, source_ref, state, old_instance_id)
+			VALUES ($1, 'snapshot', 'snap', 'provisioning', $2)`, projectIDr, dbIDr)
+		t.Cleanup(func() {
+			_, _ = admin.Exec(context.Background(), `DELETE FROM restore_operations WHERE project_id = $1`, projectIDr)
+		})
+		wr := &RollbackUpgradeWorker{Up: worker(developer, seams{}), ReopenShared: func(context.Context, string) error { return nil }, RouteWait: time.Millisecond}
+		if err := wr.Work(ctx, rollbackJob(upgradeIDr, 1)); err == nil {
+			t.Error("rollback ran during a restore")
+		}
+		if state, errText, _, _ := read(t, projectIDr, upgradeIDr); state != "live" || !strings.Contains(errText, "restore") {
+			t.Errorf("during a restore: state=%q error=%q, want live with the reason", state, errText)
+		}
+		// Without a way to reopen the shared logins: refused before anything changes.
+		projectIDn, upgradeIDn, _, _, dbIDn := liveUpgrade(t)
+		mustExec(t, admin, `UPDATE project_upgrades SET state = 'rolling_back' WHERE id = $1`, upgradeIDn)
+		if err := (&RollbackUpgradeWorker{Up: worker(developer, seams{})}).Work(ctx, rollbackJob(upgradeIDn, 1)); err == nil {
+			t.Error("rollback ran without ReopenShared")
+		}
+		if st, deleted := dbState(t, dbIDn); st != "active" || deleted {
+			t.Errorf("without ReopenShared: own database %s deleted=%v, want untouched", st, deleted)
+		}
+		if _, _, plan, maintenance := read(t, projectIDn, upgradeIDn); plan != "pro_plus" || maintenance {
+			t.Errorf("without ReopenShared: plan=%q maintenance=%v, want pro_plus, off", plan, maintenance)
+		}
+
+		// The worker refuses (and puts the upgrade back to live) when the
+		// project's plan changed meanwhile; nothing else changes.
+		projectID3, upgradeID3, schema3, _, dbID3 := liveUpgrade(t)
+		mustExec(t, admin, `UPDATE project_upgrades SET state = 'rolling_back' WHERE id = $1`, upgradeID3)
+		mustExec(t, admin, `UPDATE projects SET plan = 'team' WHERE id = $1`, projectID3)
+		w := &RollbackUpgradeWorker{Up: worker(developer, seams{}), ReopenShared: func(context.Context, string) error { return nil }, RouteWait: time.Millisecond}
+		if err := w.Work(ctx, rollbackJob(upgradeID3, 1)); err == nil {
+			t.Fatal("Work succeeded")
+		}
+		state, errText, plan, maintenance := read(t, projectID3, upgradeID3)
+		if state != "live" || !strings.Contains(errText, "rollback refused") || plan != "team" || maintenance {
+			t.Errorf("state=%q error=%q plan=%q maintenance=%v; want live, refused, team, off", state, errText, plan, maintenance)
+		}
+		if st, deleted := dbState(t, dbID3); st != "active" || deleted {
+			t.Errorf("own database %s deleted=%v, want untouched", st, deleted)
+		}
+		if canLogin(t, schema3+"_func") {
+			t.Error("the shared logins were reopened")
+		}
+	})
+
+	t.Run("confirm queues the purge; the purge drops the shared copy only while the project runs on its own database", func(t *testing.T) {
+		svc := upgrade.NewService(developer, riverReady(t))
+		projectID, upgradeID, schema, _, _ := liveUpgrade(t)
+		if err := svc.ConfirmUpgrade(ctx, upgradeID); err != nil {
+			t.Fatalf("ConfirmUpgrade: %v", err)
+		}
+		if state, _, _, _ := read(t, projectID, upgradeID); state != "confirmed" || !jobQueued(t, "purge_upgrade_source", upgradeID) {
+			t.Fatalf("state = %q; want confirmed with a purge job", state)
+		}
+		p := &PurgeUpgradeSourceWorker{Up: worker(developer, seams{})}
+		if err := p.Work(ctx, purgeJob(upgradeID)); err != nil {
+			t.Fatalf("purge: %v", err)
+		}
+		var purged bool
+		if err := admin.QueryRow(ctx, `SELECT purged_at IS NOT NULL FROM project_upgrades WHERE id = $1`, upgradeID).Scan(&purged); err != nil {
+			t.Fatal(err)
+		}
+		if schemaExists(t, schema) || !purged {
+			t.Errorf("schema exists %v, purged %v; want dropped and recorded", schemaExists(t, schema), purged)
+		}
+		if err := p.Work(ctx, purgeJob(upgradeID)); err != nil {
+			t.Errorf("second purge: %v", err)
+		}
+
+		// A restore during the window replaced the upgrade's database row:
+		// still purged (the project runs on a database of its own).
+		projectIDp, upgradeIDp, schemaP, _, dbIDp := liveUpgrade(t)
+		mustExec(t, admin, `UPDATE project_upgrades SET state = 'confirmed' WHERE id = $1`, upgradeIDp)
+		mustExec(t, admin, `UPDATE project_databases SET state = 'deleting', deleted_at = now() WHERE id = $1`, dbIDp)
+		restored := standby(t, projectIDp)
+		mustExec(t, admin, `UPDATE project_databases SET state = 'active' WHERE id = $1`, restored.ID)
+		if err := p.Work(ctx, purgeJob(upgradeIDp)); err != nil {
+			t.Errorf("purge after a restore: %v", err)
+		}
+		if schemaExists(t, schemaP) {
+			t.Error("after a restore: the shared copy was kept")
+		}
+
+		// Not on its own database (e.g. rolled back by hand): kept.
+		_, upgradeID2, schema2, _, dbID2 := liveUpgrade(t)
+		mustExec(t, admin, `UPDATE project_upgrades SET state = 'confirmed' WHERE id = $1`, upgradeID2)
+		mustExec(t, admin, `UPDATE project_databases SET state = 'deleting', deleted_at = now() WHERE id = $1`, dbID2)
+		if err := p.Work(ctx, purgeJob(upgradeID2)); err == nil {
+			t.Error("purge succeeded for a project not on its own database")
+		}
+		if !schemaExists(t, schema2) {
+			t.Error("the shared copy was dropped although the project doesn't run on its own database")
 		}
 	})
 }

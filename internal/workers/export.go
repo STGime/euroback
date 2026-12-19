@@ -399,7 +399,7 @@ func refuseDuringUpgrade(ctx context.Context, pool *pgxpool.Pool, projectID stri
 	var inFlight bool
 	if err := pool.QueryRow(ctx,
 		`SELECT EXISTS (SELECT 1 FROM public.project_upgrades
-		  WHERE project_id = $1 AND state IN ('requested', 'provisioning', 'copying', 'cutting_over'))`,
+		  WHERE project_id = $1 AND state IN ('requested', 'provisioning', 'copying', 'cutting_over', 'rolling_back'))`,
 		projectID,
 	).Scan(&inFlight); err != nil {
 		return fmt.Errorf("check for an upgrade in progress: %w", err)

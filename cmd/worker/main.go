@@ -342,6 +342,9 @@ func main() {
 	// instead of switching roles on a shared connection. Off (no-op) until
 	// FUNC_PASSWORD_SECRET is set; too-short secret fails startup, same
 	// rule as RUNTIME_PASSWORD_SECRET / DDL_PASSWORD_SECRET.
+	// funcEnsurer: also used by the upgrade rollback to reopen a project's
+	// shared logins at once.
+	var funcEnsurer *tenantlogin.Ensurer
 	if fnCfg, err := pgx.ParseConfig(databaseURL); err != nil {
 		slog.Error("parse DATABASE_URL for tenant function logins", "error", err)
 	} else if ensurer, err := tenantlogin.NewEnsurer(developerPool, fnCfg.Database, []byte(os.Getenv("FUNC_PASSWORD_SECRET"))); err != nil {
@@ -350,6 +353,7 @@ func main() {
 	} else if ensurer == nil {
 		slog.Warn("FUNC_PASSWORD_SECRET not set — functions runner keeps the shared-connection role switch")
 	} else {
+		funcEnsurer = ensurer
 		go func() {
 			// Team projects (#676): the function role on each dedicated
 			// instance, through a short-lived owner pool (never PoolCache).
@@ -655,6 +659,27 @@ func main() {
 		slog.Error("Team-tier upgrades will fail: the upgrade worker's pool lacks the privileges it needs", "error", err)
 	}
 	river.AddWorker(riverWorkers, upgradeWorker)
+	// Rollback (admin, within 7 days) and the purge of a confirmed
+	// upgrade's shared copy (#685).
+	// Without the function-login keeper (FUNC_PASSWORD_SECRET unset)
+	// ReopenShared stays nil and every rollback is refused before anything
+	// changes, instead of flipping the routing and failing after.
+	rollbackWorker := &workers.RollbackUpgradeWorker{Up: upgradeWorker}
+	if funcEnsurer != nil {
+		rollbackWorker.ReopenShared = func(ctx context.Context, schema string) error {
+			if err := funcEnsurer.EnsureOne(ctx, schema); err != nil {
+				return fmt.Errorf("function login: %w", err)
+			}
+			if ddlEnsurer != nil {
+				if err := ddlEnsurer.EnsureOne(ctx, schema); err != nil {
+					return fmt.Errorf("DDL login: %w", err)
+				}
+			}
+			return nil
+		}
+	}
+	river.AddWorker(riverWorkers, rollbackWorker)
+	river.AddWorker(riverWorkers, &workers.PurgeUpgradeSourceWorker{Up: upgradeWorker})
 
 	// #354 audit webhook deliverer. Vault is used to resolve the
 	// tenant's HMAC signing secret (secret_ref → vault key name).

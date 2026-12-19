@@ -16,7 +16,8 @@ import (
 // is half done: a worker killed during a deploy (River rescues the running
 // job only after an hour, and discards it when that was its last
 // attempt), or a job discarded for another reason. Then the project would
-// stay frozen with nobody to finish or undo it. Every
+// stay frozen with nobody to finish or undo it (also a rollback, state
+// rolling_back). Every
 // upgradeSweepInterval the sweeper re-enqueues every live upgrade without
 // a pending or running job (the worker resumes from its state) and tells
 // ops; it also tells ops once about an upgrade frozen for longer than
@@ -32,9 +33,9 @@ const orphanedUpgradesSQL = `
 	SELECT u.id::text, p.slug, u.state
 	  FROM public.project_upgrades u
 	  JOIN public.projects p ON p.id = u.project_id
-	 WHERE u.state IN ('requested', 'provisioning', 'copying', 'cutting_over')
+	 WHERE u.state IN ('requested', 'provisioning', 'copying', 'cutting_over', 'rolling_back')
 	   AND NOT EXISTS (SELECT 1 FROM public.river_job j
-	                    WHERE j.kind = 'upgrade_project'
+	                    WHERE j.kind = CASE WHEN u.state = 'rolling_back' THEN 'rollback_upgrade' ELSE 'upgrade_project' END
 	                      AND j.args->>'upgrade_id' = u.id::text
 	                      AND j.state IN ('available', 'pending', 'running', 'retryable', 'scheduled'))`
 
@@ -43,8 +44,8 @@ const frozenUpgradesSQL = `
 	SELECT u.id::text, p.slug, u.state
 	  FROM public.project_upgrades u
 	  JOIN public.projects p ON p.id = u.project_id
-	 WHERE u.state IN ('copying', 'cutting_over')
-	   AND u.provisioned_at < now() - make_interval(secs => $1)`
+	 WHERE (u.state IN ('copying', 'cutting_over') AND u.provisioned_at < now() - make_interval(secs => $1))
+	    OR (u.state = 'rolling_back' AND u.updated_at < now() - make_interval(secs => $1))`
 
 type sweptUpgrade struct{ id, slug, state string }
 
@@ -53,8 +54,12 @@ func StartUpgradeSweeper(ctx context.Context, pool *pgxpool.Pool, riverClient *r
 	if pool == nil || riverClient == nil {
 		return
 	}
-	enqueue := func(ctx context.Context, id string) error {
-		_, err := riverClient.Insert(ctx, jobs.UpgradeProjectArgs{UpgradeID: id}, nil)
+	enqueue := func(ctx context.Context, id, state string) error {
+		var args river.JobArgs = jobs.UpgradeProjectArgs{UpgradeID: id}
+		if state == "rolling_back" {
+			args = jobs.RollbackUpgradeArgs{UpgradeID: id}
+		}
+		_, err := riverClient.Insert(ctx, args, nil)
 		return err
 	}
 	alerted := map[string]bool{}
@@ -73,14 +78,14 @@ func StartUpgradeSweeper(ctx context.Context, pool *pgxpool.Pool, riverClient *r
 	slog.Info("upgrade sweeper started", "interval", upgradeSweepInterval)
 }
 
-func runUpgradeSweep(ctx context.Context, pool *pgxpool.Pool, enqueue func(context.Context, string) error,
+func runUpgradeSweep(ctx context.Context, pool *pgxpool.Pool, enqueue func(ctx context.Context, id, state string) error,
 	alert func(title, description string), alerted map[string]bool) {
 	orphans, err := listUpgrades(ctx, pool, orphanedUpgradesSQL)
 	if err != nil {
 		slog.Error("upgrade sweeper: list orphaned upgrades", "error", err)
 	}
 	for _, u := range orphans {
-		if err := enqueue(ctx, u.id); err != nil {
+		if err := enqueue(ctx, u.id, u.state); err != nil {
 			slog.Error("upgrade sweeper: re-enqueue failed", "upgrade_id", u.id, "error", err)
 			continue
 		}

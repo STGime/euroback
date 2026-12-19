@@ -20,11 +20,9 @@ const confirmSweepInterval = 1 * time.Hour
 const confirmationAgeThreshold = 7 * 24 * time.Hour
 
 // ConfirmSweeper transitions live upgrades past their 7-day
-// rollback window to `confirmed`. Runs every hour. Data-purge from
-// the shared cluster (DROP SCHEMA + DELETE per-project public rows)
-// is deferred to a follow-up PR alongside the copy work — this
-// sweeper marks the row `confirmed` even though nothing is deleted
-// yet, matching the current upgrade worker's "copy stubbed" posture.
+// rollback window to `confirmed` (ConfirmUpgrade, which also queues the
+// purge of the shared copy: workers.PurgeUpgradeSourceWorker). Runs
+// every hour.
 //
 // Reads through the Service to reuse ConfirmUpgrade's transaction +
 // migrator-role guarantee.
