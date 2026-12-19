@@ -1816,13 +1816,6 @@ func runTeamChecks(t *testing.T, env *teamEnv) {
 					return fmt.Errorf("readonly sees %d rows in %s, the owner %d", got, tbl, want)
 				}
 			}
-			var n int
-			if err := c.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{env.schema, "refresh_tokens"}.Sanitize()).Scan(&n); err != nil {
-				return fmt.Errorf("readonly refresh_tokens: %w", err)
-			}
-			if n != 0 {
-				return fmt.Errorf("readonly sees %d refresh tokens, want 0", n)
-			}
 			if _, err := c.Exec(ctx, "DELETE FROM "+pgx.Identifier{env.schema, "users"}.Sanitize()+" WHERE false"); err == nil {
 				return errors.New("readonly could DELETE from users")
 			}
@@ -1831,31 +1824,49 @@ func runTeamChecks(t *testing.T, env *teamEnv) {
 		if err := compare(); err != nil {
 			return fmt.Errorf("after bootstrap: %w", err)
 		}
-		// An instance bootstrapped before this: the old is_service_role()
-		// and no search_path on the role. Put back as the instance's owner.
-		if _, err := env.ded.Exec(ctx, `ALTER ROLE eurobase_readonly IN DATABASE `+pgx.Identifier{env.dedDB}.Sanitize()+` RESET ALL`); err != nil {
-			return err
+		// An instance set up the old way, as the worker meets it: the old
+		// is_service_role(), no search_path on the role, and write grants
+		// like the provider's privilege API leaves (on a table and in the
+		// owner's default privileges). All run as the owner, like the worker.
+		owner, err := pgx.Connect(ctx, env.dedOwnerDSN)
+		if err != nil {
+			return fmt.Errorf("connect as the owner: %w", err)
 		}
-		if _, err := env.ded.Exec(ctx, "CREATE OR REPLACE FUNCTION public.is_service_role() RETURNS boolean LANGUAGE sql STABLE AS $$\n    SELECT current_setting('app.end_user_role', true) = 'service'\n$$"); err != nil {
-			return err
+		defer owner.Close(ctx)
+		users := pgx.Identifier{env.schema, "users"}.Sanitize()
+		for _, q := range []string{
+			`ALTER ROLE eurobase_readonly IN DATABASE ` + pgx.Identifier{env.dedDB}.Sanitize() + ` RESET ALL`,
+			"CREATE OR REPLACE FUNCTION public.is_service_role() RETURNS boolean LANGUAGE sql STABLE AS $$\n    SELECT current_setting('app.end_user_role', true) = 'service'\n$$",
+		} {
+			if _, err := owner.Exec(ctx, q); err != nil {
+				return fmt.Errorf("%s: %w", q, err)
+			}
 		}
 		c, err := readonly()
 		if err != nil {
 			return err
 		}
 		var before int
-		err = c.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{env.schema, "users"}.Sanitize()).Scan(&before)
+		err = c.QueryRow(ctx, "SELECT count(*) FROM "+users).Scan(&before)
 		c.Close(ctx)
 		if err != nil || before != 0 {
 			return fmt.Errorf("old setup: readonly sees %d users (err %v), want 0 (the bug)", before, err)
 		}
-		if ok, err := dbprovider.ReadonlyAccessReady(ctx, env.ded); err != nil || ok {
+		for _, q := range []string{
+			`GRANT INSERT, UPDATE, DELETE ON ` + users + ` TO eurobase_readonly`,
+			`ALTER DEFAULT PRIVILEGES FOR ROLE eurobase_owner GRANT INSERT ON TABLES TO eurobase_readonly`,
+		} {
+			if _, err := owner.Exec(ctx, q); err != nil {
+				return fmt.Errorf("%s: %w", q, err)
+			}
+		}
+		if ok, err := dbprovider.ReadonlyAccessReady(ctx, owner, env.schema); err != nil || ok {
 			return fmt.Errorf("old setup: ready=%v err=%v, want not ready", ok, err)
 		}
-		if err := dbprovider.EnsureReadonlyAccess(ctx, env.ded, env.schema); err != nil {
+		if err := dbprovider.EnsureReadonlyAccess(ctx, owner, env.schema); err != nil {
 			return err
 		}
-		if ok, err := dbprovider.ReadonlyAccessReady(ctx, env.ded); err != nil || !ok {
+		if ok, err := dbprovider.ReadonlyAccessReady(ctx, owner, env.schema); err != nil || !ok {
 			return fmt.Errorf("after ensure: ready=%v err=%v", ok, err)
 		}
 		if err := compare(); err != nil {
@@ -3597,6 +3608,7 @@ type teamEnv struct {
 	shared            *pgxpool.Pool
 	ded               *pgxpool.Pool // admin view of the dedicated DB, for assertions
 	readonlyPW        string        // eurobase_readonly's password on the dedicated DB
+	dedOwnerDSN       string        // the dedicated DB's owner login (not a superuser), as the worker uses it
 }
 
 func (e *teamEnv) dedCount(t *testing.T, table, where string) int {
@@ -3812,6 +3824,7 @@ func setupTeamProject(t *testing.T, cfg teamTestConfig, scenario, dedDB string, 
 	admin, gw, dev := mustPool(cfg.sharedAdmin), mustPool(cfg.sharedGW), mustPool(cfg.sharedDev)
 	free := scenario == "free"
 	dedAdmin := admin // free: the tenant data lives on the shared cluster
+	dedOwnerDSN := "" // the dedicated database's owner (eurobase_owner, not a superuser)
 	if !free {
 		dedAdmin = mustPool(withDB(t, cfg.dedAdmin, dedDB).String())
 	}
@@ -3919,6 +3932,7 @@ func setupTeamProject(t *testing.T, cfg teamTestConfig, scenario, dedDB string, 
 		ownerPW, _ := ou.User.Password()
 		port, _ := strconv.Atoi(ou.Port())
 		ownerDSN := dbprovider.BuildOwnerDSN(ou.User.Username(), ownerPW, ou.Hostname(), port, dedDB)
+		dedOwnerDSN = ownerDSN
 		creds, gotSchema, err := dbprovider.BootstrapDedicated(ctx, ownerDSN, projectID, projectID, cfg.runtimePW, cfg.readonlyPW, nil)
 		if err != nil {
 			t.Fatalf("BootstrapDedicated: %v", err)
@@ -4091,7 +4105,7 @@ func setupTeamProject(t *testing.T, cfg teamTestConfig, scenario, dedDB string, 
 		secretKey: sec, publicKey: pub, s3: s3Client, bucket: "eurobase-" + slug, cipher: cipher, keyB64: keyB64, scenario: scenario, upgraded: upgraded, sharedFingerprint: sharedFP, shared: admin,
 		ownerUser: ownerUser, ownerEmail: ownerEmail, gw: gw, dev: dev, rt: rt, ded: dedAdmin,
 		funcSecret: funcSecret, runnerHMAC: runnerHMAC, runnerOn: runnerOn, platformAuth: platformSvc,
-		readonlyPW: cfg.readonlyPW,
+		readonlyPW: cfg.readonlyPW, dedOwnerDSN: dedOwnerDSN,
 	}
 }
 

@@ -399,7 +399,7 @@ func main() {
 				// tables unqualified, for instances bootstrapped before that
 				// was part of the bootstrap. Only what's missing; never what
 				// the customer changed.
-				if ok, err := dbprovider.ReadonlyAccessReady(ctx, pool); err != nil {
+				if ok, err := dbprovider.ReadonlyAccessReady(ctx, pool, schema); err != nil {
 					slog.Warn("dedicated: could not check the read-only login's access", "schema", schema, "error", err)
 				} else if !ok {
 					if err := dbprovider.EnsureReadonlyAccess(ctx, pool, schema); err != nil {
