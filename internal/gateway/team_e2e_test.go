@@ -1786,6 +1786,84 @@ func runTeamChecks(t *testing.T, env *teamEnv) {
 		return nil
 	})
 
+	// The read-only login (console Connection page, the default role) reads
+	// every row: is_service_role() admits it, so tables with policies don't
+	// come back empty, and the project's tables resolve unqualified. The
+	// worker's pass brings instances from before this up to date.
+	check(t, env, "readonly_login_reads_all_rows", func() error {
+		if env.scenario == "free" {
+			return nil
+		}
+		ctx := context.Background()
+		readonly := func() (*pgx.Conn, error) {
+			cfg := env.rt.Config().ConnConfig.Copy()
+			cfg.User, cfg.Password = "eurobase_readonly", env.readonlyPW
+			return pgx.ConnectConfig(ctx, cfg)
+		}
+		compare := func() error {
+			c, err := readonly()
+			if err != nil {
+				return fmt.Errorf("connect as eurobase_readonly: %w", err)
+			}
+			defer c.Close(ctx)
+			for _, tbl := range []string{"users", "storage_objects"} {
+				var got int
+				if err := c.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{tbl}.Sanitize()).Scan(&got); err != nil {
+					return fmt.Errorf("readonly %s (unqualified): %w", tbl, err)
+				}
+				want := env.dedCount(t, tbl, "true")
+				if (tbl == "users" && want < 1) || got != want {
+					return fmt.Errorf("readonly sees %d rows in %s, the owner %d", got, tbl, want)
+				}
+			}
+			var n int
+			if err := c.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{env.schema, "refresh_tokens"}.Sanitize()).Scan(&n); err != nil {
+				return fmt.Errorf("readonly refresh_tokens: %w", err)
+			}
+			if n != 0 {
+				return fmt.Errorf("readonly sees %d refresh tokens, want 0", n)
+			}
+			if _, err := c.Exec(ctx, "DELETE FROM "+pgx.Identifier{env.schema, "users"}.Sanitize()+" WHERE false"); err == nil {
+				return errors.New("readonly could DELETE from users")
+			}
+			return nil
+		}
+		if err := compare(); err != nil {
+			return fmt.Errorf("after bootstrap: %w", err)
+		}
+		// An instance bootstrapped before this: the old is_service_role()
+		// and no search_path on the role. Put back as the instance's owner.
+		if _, err := env.ded.Exec(ctx, `ALTER ROLE eurobase_readonly IN DATABASE `+pgx.Identifier{env.dedDB}.Sanitize()+` RESET ALL`); err != nil {
+			return err
+		}
+		if _, err := env.ded.Exec(ctx, "CREATE OR REPLACE FUNCTION public.is_service_role() RETURNS boolean LANGUAGE sql STABLE AS $$\n    SELECT current_setting('app.end_user_role', true) = 'service'\n$$"); err != nil {
+			return err
+		}
+		c, err := readonly()
+		if err != nil {
+			return err
+		}
+		var before int
+		err = c.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{env.schema, "users"}.Sanitize()).Scan(&before)
+		c.Close(ctx)
+		if err != nil || before != 0 {
+			return fmt.Errorf("old setup: readonly sees %d users (err %v), want 0 (the bug)", before, err)
+		}
+		if ok, err := dbprovider.ReadonlyAccessReady(ctx, env.ded); err != nil || ok {
+			return fmt.Errorf("old setup: ready=%v err=%v, want not ready", ok, err)
+		}
+		if err := dbprovider.EnsureReadonlyAccess(ctx, env.ded, env.schema); err != nil {
+			return err
+		}
+		if ok, err := dbprovider.ReadonlyAccessReady(ctx, env.ded); err != nil || !ok {
+			return fmt.Errorf("after ensure: ready=%v err=%v", ok, err)
+		}
+		if err := compare(); err != nil {
+			return fmt.Errorf("after the worker's ensure: %w", err)
+		}
+		return nil
+	})
+
 	// Background token cleanup (#681): expired tokens on the dedicated DB
 	// are deleted, fresh ones kept; the shared cluster's stale copy of an
 	// upgraded project is left alone.
@@ -3518,6 +3596,7 @@ type teamEnv struct {
 	rt                *pgxpool.Pool // the tenant DB's runtime role (RLS applies)
 	shared            *pgxpool.Pool
 	ded               *pgxpool.Pool // admin view of the dedicated DB, for assertions
+	readonlyPW        string        // eurobase_readonly's password on the dedicated DB
 }
 
 func (e *teamEnv) dedCount(t *testing.T, table, where string) int {
@@ -4012,6 +4091,7 @@ func setupTeamProject(t *testing.T, cfg teamTestConfig, scenario, dedDB string, 
 		secretKey: sec, publicKey: pub, s3: s3Client, bucket: "eurobase-" + slug, cipher: cipher, keyB64: keyB64, scenario: scenario, upgraded: upgraded, sharedFingerprint: sharedFP, shared: admin,
 		ownerUser: ownerUser, ownerEmail: ownerEmail, gw: gw, dev: dev, rt: rt, ded: dedAdmin,
 		funcSecret: funcSecret, runnerHMAC: runnerHMAC, runnerOn: runnerOn, platformAuth: platformSvc,
+		readonlyPW: cfg.readonlyPW,
 	}
 }
 

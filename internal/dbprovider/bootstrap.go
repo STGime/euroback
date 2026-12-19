@@ -232,6 +232,12 @@ func BootstrapDedicated(
 		return nil, "", fmt.Errorf("bootstrap: %w", err)
 	}
 
+	// Step 5: the read-only login finds the project's tables unqualified
+	// (is_service_role() above already lets it read every row).
+	if err := EnsureReadonlyAccess(ctx, conn, schemaName); err != nil {
+		return nil, "", fmt.Errorf("bootstrap: %w", err)
+	}
+
 	return &BootstrapCredentials{
 		Runtime: RuntimeCredential{
 			Username: "eurobase_gateway",

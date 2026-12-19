@@ -67,9 +67,13 @@ CREATE OR REPLACE FUNCTION public.current_end_user_id() RETURNS uuid
     SELECT NULLIF(current_setting('app.end_user_id', true), '')::uuid
 $$;
 
+-- The read-only login (eurobase_readonly: SELECT only, member of nothing)
+-- counts as the service role, so it reads every row of tables with RLS.
+-- Keep the body identical to dbprovider.isServiceRoleBody (pinned by a test).
 CREATE OR REPLACE FUNCTION public.is_service_role() RETURNS boolean
     LANGUAGE sql STABLE AS $$
     SELECT current_setting('app.end_user_role', true) = 'service'
+        OR current_user = 'eurobase_readonly'
 $$;
 
 CREATE OR REPLACE FUNCTION public.is_internal_auth_path() RETURNS boolean
