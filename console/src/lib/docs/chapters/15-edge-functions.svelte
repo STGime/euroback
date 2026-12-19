@@ -1,5 +1,5 @@
 		<section id="edge-functions" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">15. Edge Functions</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">15. Edge Functions</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex needs to process a payment webhook and update an order — this requires custom server-side logic beyond SQL.</p>
 
 			<div class="space-y-4">

@@ -37,7 +37,7 @@ claims := token.Claims.(jwt.MapClaims) // claims["sub"] = user id`;
 </script>
 
 		<section id="auth" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">6. Authentication Setup</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">6. Authentication Setup</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex needs to let law firm employees sign into LexVault securely.</p>
 
 			<div class="space-y-4">

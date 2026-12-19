@@ -74,6 +74,9 @@ const DOC_META: Record<LegalDoc, { source: string; title: string }> = {
 	'aup-2.1': { source: aup21Source, title: 'Acceptable Use Policy (previous version)' },
 };
 
+// Every published document (prerendered at build time).
+export const LEGAL_DOCS = Object.keys(DOC_META) as LegalDoc[];
+
 export function isLegalDoc(slug: string): slug is LegalDoc {
 	return Object.hasOwn(DOC_META, slug);
 }

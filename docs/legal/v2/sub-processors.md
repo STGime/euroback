@@ -62,8 +62,8 @@ These only process data when you enable the corresponding feature on your Projec
 - **Activated when:** you enable phone sign-in on a Project.
 - **Data shared:** end-user phone number (E.164) and a one-time verification code (delivered, not stored long-term).
 - **Certifications:** ISO 27001.
-- **DPA:** https://gatewayapi.com/legal/dpa/
-- **Privacy:** https://gatewayapi.com/legal/privacy/
+- **DPA:** https://onlinecity.io/legal-documents/gatewayapi/dpa
+- **Privacy:** https://onlinecity.io/legal-documents/gatewayapi/privacy-policy
 
 ### Mollie B.V. — Netherlands 🇳🇱
 

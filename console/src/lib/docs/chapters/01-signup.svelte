@@ -1,5 +1,5 @@
 		<section id="signup" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">1. Signing Up</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">1. Signing Up</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex has heard about Eurobase and navigates to the login page.</p>
 
 			<div class="space-y-4">

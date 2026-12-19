@@ -12,7 +12,7 @@
 </script>
 
 		<section id="webhooks" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">11. Webhooks</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">11. Webhooks</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex wants LexVault to be notified whenever a new client record is created.</p>
 
 			<div class="space-y-4">

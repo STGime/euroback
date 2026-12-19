@@ -12,7 +12,7 @@
 </script>
 
 		<section id="api" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">10. Exploring the API</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">10. Exploring the API</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex wants to see every API endpoint available for the LexVault tables.</p>
 
 			<div class="space-y-4">

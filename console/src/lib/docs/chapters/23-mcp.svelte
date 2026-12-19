@@ -12,7 +12,7 @@
 </script>
 
 		<section id="mcp" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">23. MCP Server</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">23. MCP Server</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex wants their AI assistant to actually <em>do things</em> in LexVault &mdash; list users, run a SELECT, rotate a Vault secret &mdash; not just read schema docs.</p>
 
 			<div class="space-y-4">

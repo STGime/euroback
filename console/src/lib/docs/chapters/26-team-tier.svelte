@@ -1,5 +1,5 @@
 		<section id="team-tier" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">26. Team tier &amp; backups <span class="text-sm font-normal text-emerald-700">(Pro+, Team &amp; Legal Team)</span></h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">26. Team tier &amp; backups <span class="text-sm font-normal text-emerald-700">(Pro+, Team &amp; Legal Team)</span></h1>
 			<p class="text-sm italic text-gray-500 mb-4">
 				Alex's first pilot law firm signs on. LexVault needs production isolation, daily backups, and a way to safely try schema changes without holding their breath.
 			</p>

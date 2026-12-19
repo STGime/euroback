@@ -1,5 +1,5 @@
 		<section id="settings" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">18. Project Settings</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">18. Project Settings</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex needs to rotate an API key after an intern accidentally committed it.</p>
 
 			<div class="space-y-4">

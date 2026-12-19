@@ -1,5 +1,5 @@
 		<section id="cron" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">14. Scheduled Jobs</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">14. Scheduled Jobs</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex needs to clean up expired sessions and send weekly reports automatically.</p>
 
 			<div class="space-y-4">

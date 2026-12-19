@@ -4,7 +4,7 @@
 </script>
 
 		<section id="cli" class="scroll-mt-20">
-			<h2 class="text-2xl font-bold text-gray-900 mb-1">20. CLI Tool</h2>
+			<h1 class="text-2xl font-bold text-gray-900 mb-1">20. CLI Tool</h1>
 			<p class="text-sm italic text-gray-500 mb-4">Alex wants to manage projects, run queries, and test RLS policies from the terminal.</p>
 
 			<div class="space-y-4">
