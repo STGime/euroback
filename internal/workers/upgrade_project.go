@@ -381,6 +381,7 @@ func (w *UpgradeProjectWorker) provisionStandby(ctx context.Context, row *upgrad
 		Provider:  "scaleway",
 		Region:    "fr-par",
 		Size:      string(dbprovider.SizeForPlan(row.toPlan)),
+		Plan:      row.toPlan,
 	}, attempt, fmt.Sprintf("upgrade-%s", upgradeID))
 }
 

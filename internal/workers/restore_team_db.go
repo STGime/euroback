@@ -312,7 +312,7 @@ func (w *RestoreTeamDatabaseWorker) Work(ctx context.Context, job *river.Job[job
 	if err := w.Setup.bootstrapRuntime(ctx, provider, newRec, active, logger); err != nil {
 		return abort(fmt.Errorf("set up the restored instance: %w", err))
 	}
-	w.Setup.applyBackupSchedule(ctx, provider, newRec, logger)
+	w.Setup.applyBackupSchedule(ctx, provider, newRec, "", logger)
 
 	// 7. Atomic swap in a single tx: the OLD row exits the live set
 	//    (state='deleting', deleted_at=now(), superseded_by=new) and

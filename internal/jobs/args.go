@@ -86,6 +86,12 @@ type ProvisionTeamDatabaseArgs struct {
 	Provider  string `json:"provider"` // "scaleway" today; EU-only allow-list
 	Region    string `json:"region"`   // "fr-par" today
 	Size      string `json:"size"`     // "small" | "medium" | "large"
+	// Plan is the plan the database is for, set only by an upgrade's direct
+	// call (UpgradeProjectWorker → EnsureStandby): during the move the
+	// project is still on its old plan, which has no backups. Not part of
+	// the job's JSON, so it never changes River's ByArgs uniqueness. Empty:
+	// the project's current plan.
+	Plan string `json:"-"`
 }
 
 func (ProvisionTeamDatabaseArgs) Kind() string { return "provision_team_database" }

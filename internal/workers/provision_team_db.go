@@ -433,7 +433,7 @@ func (w *ProvisionTeamDatabaseWorker) ensure(ctx context.Context, args jobs.Prov
 	// After bootstrap and the provider privilege grants: the schedule is
 	// an UpdateInstance, which may briefly put the instance into a
 	// non-ready state that SetPrivilege would be refused in.
-	w.applyBackupSchedule(ctx, provider, rec, logger)
+	w.applyBackupSchedule(ctx, provider, rec, args.Plan, logger)
 
 	// Re-fetch the record so the returned value reflects EVERY field
 	// bootstrapRuntime + applyBackupSchedule wrote (runtime creds,
@@ -771,6 +771,7 @@ func (w *ProvisionTeamDatabaseWorker) applyBackupSchedule(
 	ctx context.Context,
 	provider dbprovider.Provider,
 	rec *dbprovider.Record,
+	plan string,
 	logger *slog.Logger,
 ) {
 	if w.Limits == nil {
@@ -779,7 +780,15 @@ func (w *ProvisionTeamDatabaseWorker) applyBackupSchedule(
 		logger.Warn("backup schedule: skipped (plans service not configured; reconcile sweeper will handle)")
 		return
 	}
-	limits, err := w.Limits.GetProjectLimits(ctx, rec.ProjectID)
+	// An upgrade provisions for the plan it moves to (plan); the project is
+	// still on its old plan, which keeps no backups.
+	var limits *plans.PlanLimits
+	var err error
+	if plan != "" {
+		limits, err = w.Limits.GetLimits(ctx, plan)
+	} else {
+		limits, err = w.Limits.GetProjectLimits(ctx, rec.ProjectID)
+	}
 	if err != nil {
 		logger.Warn("backup schedule: plan lookup failed at provision time — leaving to reconcile sweeper",
 			"error", err)
