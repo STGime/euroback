@@ -25,11 +25,13 @@
 CREATE TABLE public.upgrade_checkouts (
     id                           uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
     project_id                   uuid        NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
-    owner_id                     uuid        NOT NULL REFERENCES public.platform_users(id) ON DELETE CASCADE,
+    -- The payer at checkout. Kept as a record if that account is deleted
+    -- later (e.g. after a handover), like invoices.billed_to_user_id.
+    owner_id                     uuid        REFERENCES public.platform_users(id) ON DELETE SET NULL,
     from_plan                    text        NOT NULL CHECK (from_plan IN ('free', 'pro')),
     to_plan                      text        NOT NULL CHECK (to_plan IN ('pro_plus')),
     -- The Pro subscription the credit is for (NULL from Free).
-    pro_subscription_id          uuid        REFERENCES public.subscriptions(id),
+    pro_subscription_id          uuid        REFERENCES public.subscriptions(id) ON DELETE SET NULL,
     pro_period_start             timestamptz,
     pro_period_end               timestamptz,
     pro_paid_cents               integer     CHECK (pro_paid_cents >= 0),
@@ -44,8 +46,8 @@ CREATE TABLE public.upgrade_checkouts (
     paid_at                      timestamptz,
     -- Set when the upgrade starts / when cutover swaps the subscriptions /
     -- when a rollback restores the Pro subscription.
-    pro_plus_subscription_id     uuid        REFERENCES public.subscriptions(id),
-    restored_pro_subscription_id uuid        REFERENCES public.subscriptions(id),
+    pro_plus_subscription_id     uuid        REFERENCES public.subscriptions(id) ON DELETE SET NULL,
+    restored_pro_subscription_id uuid        REFERENCES public.subscriptions(id) ON DELETE SET NULL,
     state                        text        NOT NULL DEFAULT 'open'
                                              CHECK (state IN ('open', 'paid', 'upgrading', 'swap_pending', 'done',
                                                               'rollback_pending', 'rolled_back',
@@ -54,8 +56,23 @@ CREATE TABLE public.upgrade_checkouts (
     error                        text,
     created_at                   timestamptz NOT NULL DEFAULT now(),
     updated_at                   timestamptz NOT NULL DEFAULT now(),
-    expires_at                   timestamptz NOT NULL DEFAULT now() + interval '24 hours'
+    expires_at                   timestamptz NOT NULL DEFAULT now() + interval '24 hours',
+    CHECK (period_days IS NULL OR credit_days <= period_days),
+    -- From Free there is nothing to credit.
+    CHECK (from_plan <> 'free' OR (credit_cents = 0 AND credit_days = 0 AND pro_subscription_id IS NULL))
 );
+
+CREATE OR REPLACE FUNCTION public.upgrade_checkouts_touch_updated_at()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.updated_at := now();
+    RETURN NEW;
+END $$;
+REVOKE EXECUTE ON FUNCTION public.upgrade_checkouts_touch_updated_at() FROM PUBLIC;
+
+CREATE TRIGGER trg_upgrade_checkouts_touch_updated_at
+    BEFORE UPDATE ON public.upgrade_checkouts
+    FOR EACH ROW EXECUTE FUNCTION public.upgrade_checkouts_touch_updated_at();
 
 -- One unfinished checkout per project (concurrent clicks, a second
 -- checkout while one is being paid or moved).
@@ -84,5 +101,9 @@ CREATE TABLE public.invoice_lines (
 -- Explicit, not only the migrator's default privileges: the billing
 -- webhook (gateway pool) writes both tables; the upgrade worker and the
 -- invoice renderer use the developer pool (member of the migrator).
+-- Exactly these (REVOKE ALL first: the default privileges would add
+-- DELETE): checkouts are a payment record, never deleted by the gateway.
+REVOKE ALL ON public.upgrade_checkouts FROM eurobase_gateway;
 GRANT SELECT, INSERT, UPDATE ON public.upgrade_checkouts TO eurobase_gateway;
+REVOKE ALL ON public.invoice_lines FROM eurobase_gateway;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.invoice_lines TO eurobase_gateway;

@@ -120,4 +120,13 @@ func TestInvoiceLines_DB(t *testing.T) {
 		 VALUES ($1, $2, 'pro', 'pro_plus', 1600, 5900, 4000)`, projectID, userID); err == nil {
 		t.Error("an amount that isn't price minus credit was accepted")
 	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO public.upgrade_checkouts (project_id, owner_id, from_plan, to_plan, credit_cents, price_cents, amount_cents)
+		 VALUES ($1, $2, 'free', 'pro_plus', 1600, 5900, 4300)`, projectID, userID); err == nil {
+		t.Error("a credit on an upgrade from Free was accepted")
+	}
+	var canDelete bool
+	if err := pool.QueryRow(ctx, `SELECT has_table_privilege('eurobase_gateway', 'public.upgrade_checkouts', 'DELETE')`).Scan(&canDelete); err == nil && canDelete {
+		t.Error("the gateway can delete checkout records")
+	}
 }

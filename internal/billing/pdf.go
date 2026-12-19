@@ -269,12 +269,6 @@ func RenderInvoicePDF(d InvoiceData) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// formatEUR renders integer cents as a locale-neutral money
-// string (currency prefix + comma-less decimal). "EUR" prefixes
-// with the € symbol; anything else falls back to the ISO code.
-// Locale-neutral because invoices go to EU-wide customers and
-// the German "1.900,00" vs UK "1,900.00" swap has caused real
-// support tickets on other platforms.
 // InvoiceLine is one row of an invoice's line table.
 type InvoiceLine struct {
 	Description string
@@ -290,6 +284,12 @@ func linePeriod(l InvoiceLine) string {
 	return fmt.Sprintf("%s–%s", l.PeriodFrom.UTC().Format("2 Jan"), l.PeriodTo.UTC().Format("2 Jan 2006"))
 }
 
+// formatEUR renders integer cents as a locale-neutral money
+// string (currency prefix + comma-less decimal). "EUR" prefixes
+// with the € symbol; anything else falls back to the ISO code.
+// Locale-neutral because invoices go to EU-wide customers and
+// the German "1.900,00" vs UK "1,900.00" swap has caused real
+// support tickets on other platforms.
 func formatEUR(cents int, currency string) string {
 	prefix := currency + " "
 	if currency == "EUR" {

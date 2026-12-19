@@ -291,7 +291,20 @@ func (s *Service) loadInvoiceData(ctx context.Context, invoiceID string) (Invoic
 	if err != nil {
 		return InvoiceData{}, "", fmt.Errorf("invoice %s lines: %w", invoiceID, err)
 	}
-	data.Lines = lines
+	if len(lines) > 0 {
+		sum := 0
+		for _, l := range lines {
+			sum += l.AmountCents
+		}
+		if sum == amountCents {
+			data.Lines = lines
+		} else {
+			// Never print a table that doesn't add up to the total: fall
+			// back to the single line and tell ops.
+			slog.Error("invoice lines don't add up to the invoice total; printing the single line",
+				"invoice_id", invoiceID, "lines_cents", sum, "total_cents", amountCents)
+		}
+	}
 
 	// Overlay billing-profile fields when present. bpLegalName is
 	// the sentinel — every row that has a profile has all of

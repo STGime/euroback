@@ -25,7 +25,8 @@ type UpgradeCredit struct {
 //
 // Rounding down on both the days and the euros favours the merchant by
 // at most a day and under a euro, and keeps the invoice line readable
-// ("Credit: 12 unused Pro days, −€9"). Zero when the period hasn't a
+// ("Credit: 12 unused Pro days, -9.00 EUR"; invoice text must stay in
+// the PDF font's cp1252, so ASCII "-"). Zero when the period hasn't a
 // whole day left, the amount is not positive, or the period is empty.
 func UpgradeCreditFor(paidCents int, periodStart, periodEnd, at time.Time) UpgradeCredit {
 	periodDays := int(math.Round(periodEnd.Sub(periodStart).Hours() / 24))
