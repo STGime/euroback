@@ -75,6 +75,9 @@ type CheckTransferable func(ctx context.Context, projectID string) error
 // ErrTransferPaymentOverdue: see CheckTransferable.
 var ErrTransferPaymentOverdue = errors.New("transfer: the project's last payment failed")
 
+// ErrTransferUpgrading: the project's paid upgrade isn't finished.
+var ErrTransferUpgrading = errors.New("transfer: the project is being upgraded")
+
 // transferResendInterval throttles re-sending (or redirecting) an offer: each
 // send emails an address the owner picks.
 const transferResendInterval = time.Minute
@@ -586,6 +589,13 @@ func transferBillingOK(w http.ResponseWriter, r *http.Request, check CheckTransf
 		writeJSON(w, http.StatusConflict, map[string]string{
 			"error": "this project's last payment failed — it can be transferred once the payment has come through or the project has moved to the Free plan",
 			"code":  "payment_overdue",
+		})
+		return false
+	}
+	if errors.Is(err, ErrTransferUpgrading) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "this project is being upgraded; it can be transferred once the upgrade has finished",
+			"code":  "project_upgrading",
 		})
 		return false
 	}

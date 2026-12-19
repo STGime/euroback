@@ -948,6 +948,10 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				r.With(auth.RequirePersonalSession).Get("/projects/{project_id}/payment-method", billing.HandleGetPaymentMethod(billingSvc))
 				r.With(auth.RequirePersonalSession).Post("/projects/{project_id}/payment-method", billing.HandleStartPaymentMethodUpdate(billingSvc))
 				r.With(auth.RequirePersonalSession).Post("/projects/{project_id}/pay-now", billing.HandleStartPayNow(billingSvc))
+				// Paying to move a Free / Pro project onto its own database
+				// (Pro+, #685); 503 until PRO_PLUS_UPGRADE_ENABLED.
+				r.With(auth.RequirePersonalSession).Get("/projects/{project_id}/upgrade-quote", billing.HandleUpgradeQuote(billingSvc))
+				r.With(auth.RequirePersonalSession).Post("/projects/{project_id}/upgrade-checkout", billing.HandleStartUpgradeCheckout(billingSvc))
 			})
 
 			// UNAUTHENTICATED: Mollie's webhook endpoint. Mollie

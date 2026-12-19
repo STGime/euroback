@@ -106,6 +106,11 @@ func (s *Service) CancelSubscription(ctx context.Context, userID, subscriptionID
 	if err != nil {
 		return nil, fmt.Errorf("load subscription %s: %w", subscriptionID, err)
 	}
+	// A paid upgrade not finished yet: cancelling Pro now would refund it
+	// on top of the credit the upgrade already gave.
+	if err := s.refuseWhileUpgrading(ctx, projectID); err != nil {
+		return nil, err
+	}
 
 	// Terminal states can't be re-canceled.
 	switch status {
@@ -438,6 +443,8 @@ func HandleCancelSubscription(svc *Service) http.HandlerFunc {
 				writeJSONError(w, http.StatusNotFound, "subscription_not_found", "subscription not found")
 			case errors.Is(err, ErrSubscriptionAlreadyClosed):
 				writeJSONError(w, http.StatusConflict, "already_closed", "subscription is already canceled or expired")
+			case errors.Is(err, ErrProjectUpgrading):
+				writeJSONError(w, http.StatusConflict, "project_upgrading", "the project is being upgraded; try again once the upgrade has finished")
 			case errors.Is(err, ErrInvalidPlan):
 				writeJSONError(w, http.StatusBadRequest, "invalid_mode", err.Error())
 			default:

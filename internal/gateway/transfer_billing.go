@@ -29,6 +29,9 @@ func transferBillingHooks(svc *billing.Service) (tenant.BillingHandover, tenant.
 		if errors.Is(err, billing.ErrPaymentOverdue) {
 			return tenant.ErrTransferPaymentOverdue
 		}
+		if errors.Is(err, billing.ErrProjectUpgrading) {
+			return tenant.ErrTransferUpgrading
+		}
 		return err
 	}
 	return handover, check

@@ -63,6 +63,10 @@ type HandoverResult struct {
 // CheckTransferable refuses a transfer while the project's subscription is
 // past due.
 func (s *Service) CheckTransferable(ctx context.Context, projectID string) error {
+	// A paid upgrade not finished yet: its subscriptions are being swapped.
+	if err := s.refuseWhileUpgrading(ctx, projectID); err != nil {
+		return err
+	}
 	var n int
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM public.subscriptions
