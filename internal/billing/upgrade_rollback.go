@@ -300,10 +300,14 @@ func (s *Service) finishRollback(ctx context.Context, checkoutID string) error {
 			}
 		}
 	}
-	if _, err := s.pool.Exec(ctx,
+	tag, err := s.pool.Exec(ctx,
 		`UPDATE public.upgrade_checkouts SET state = 'rolled_back', error = coalesce(nullif($2, ''), error)
-		  WHERE id = $1 AND state = 'rollback_pending' AND refunded_at IS NOT NULL`, checkoutID, note); err != nil {
+		  WHERE id = $1 AND state = 'rollback_pending' AND refunded_at IS NOT NULL`, checkoutID, note)
+	if err != nil {
 		return fmt.Errorf("mark checkout rolled back: %w", err)
+	}
+	if tag.RowsAffected() > 0 {
+		s.sendUpgradeMail(ctx, checkoutID, upgradeMailRolledBack)
 	}
 	return nil
 }

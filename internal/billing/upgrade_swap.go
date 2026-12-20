@@ -208,6 +208,7 @@ func (s *Service) finishUpgradeSwap(ctx context.Context, checkoutID string) erro
 		return fmt.Errorf("read the upgrade payment: %w", err)
 	}
 	note := ""
+	chargedBackNow := false // no "done" mail: the chargeback mail follows
 	fullyRefunded := alreadyRefunded(payment) || (payment.AmountRemaining != nil && payment.AmountRemaining.Cents() == 0)
 	if mandateID == nil && payment.MandateID != "" {
 		mandateID = &payment.MandateID
@@ -220,6 +221,7 @@ func (s *Service) finishUpgradeSwap(ctx context.Context, checkoutID string) erro
 		if _, err := s.processChargeback(ctx, payment); err != nil {
 			return err
 		}
+		chargedBackNow = true
 		note = "the upgrade payment was charged back; no Pro+ subscription was started at Mollie"
 	case fullyRefunded:
 		note = "the upgrade payment was refunded outside the checkout; no Pro+ subscription was started at Mollie"
@@ -289,6 +291,7 @@ func (s *Service) finishUpgradeSwap(ctx context.Context, checkoutID string) erro
 				if _, err := s.processChargeback(ctx, again); err != nil {
 					return err
 				}
+				chargedBackNow = true
 				note = "the upgrade payment was charged back while the Pro+ subscription was being started; it was cancelled at Mollie"
 			}
 		}
@@ -301,6 +304,11 @@ func (s *Service) finishUpgradeSwap(ctx context.Context, checkoutID string) erro
 	}
 	if tag.RowsAffected() > 0 {
 		slog.Info("billing.upgrade.swap_done", "checkout_id", checkoutID, "project_id", *projectID, "note", note)
+		// Not after a chargeback or a refund made outside the checkout:
+		// the mail's next charge and refund offer wouldn't hold.
+		if !chargedBackNow && !fullyRefunded {
+			s.sendUpgradeMail(ctx, checkoutID, upgradeMailDone)
+		}
 	}
 	return nil
 }
