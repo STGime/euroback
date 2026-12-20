@@ -136,88 +136,121 @@ func (s *DowngradeService) repairOne(ctx context.Context, m missingSubscription)
 		return "", false, fmt.Errorf("%w: invoice for %s isn't paid", errFirstPaymentNotHeld, m.paymentID)
 	}
 
-	if sub, err := findUnheldMollieSubscription(ctx, s.pool, s.client, m.customerID, m.projectID, m.plan, m.priceCents, m.id); err != nil {
-		return "", false, err
-	} else if sub != nil {
-		linked, err := linkMollieSubscription(ctx, s.pool, m.id, sub)
-		if err != nil || !linked {
-			return "", true, err
-		}
-		return sub.ID, true, nil
-	}
-
-	if payment.MandateID == "" {
-		return "", false, fmt.Errorf("first payment %s has no mandate", m.paymentID)
-	}
 	// The first payment was created with our webhook URL; the
-	// subscription's charges go to the same endpoint.
-	if payment.WebhookURL == "" {
-		return "", false, fmt.Errorf("first payment %s has no webhook URL", m.paymentID)
-	}
-	// The first payment covered a month from when it was paid; Mollie
+	// subscription's charges go to the same endpoint. The first payment covered a month from when it was paid; Mollie
 	// refuses a start date in the past, so a late repair charges today.
 	paidAt := m.startedAt
 	if payment.PaidAt != nil {
 		paidAt = *payment.PaidAt
 	}
-	start := mollie.DefaultRecurringStartDate(paidAt)
+	return ensureRecurringSubscription(ctx, s.pool, s.client, s.alertOps, recurringSpec{
+		rowID:          m.id,
+		projectID:      m.projectID,
+		customerID:     m.customerID,
+		plan:           m.plan,
+		priceCents:     m.priceCents,
+		mandateID:      payment.MandateID,
+		webhookURL:     payment.WebhookURL,
+		description:    payment.Description,
+		paidAt:         paidAt,
+		idempotencyKey: "repair-subscription:" + m.id,
+	})
+}
+
+// recurringSpec describes the Mollie subscription a subscription row
+// needs: who pays, how much, on which mandate, from a month after paidAt.
+type recurringSpec struct {
+	rowID, projectID, customerID, plan string
+	priceCents                         int
+	mandateID, webhookURL, description string
+	paidAt                             time.Time
+	idempotencyKey                     string
+}
+
+// ensureRecurringSubscription gives a live subscription row without a
+// Mollie subscription one: it links a running Mollie subscription made
+// for the project, plan and price that no row holds (a response lost
+// earlier), else creates one on the mandate, first charge a month after
+// paidAt (today if that has passed). It returns the subscription now
+// linked ("" when the row no longer needs one) and whether it already
+// existed at Mollie. Shared by the repair sweep and the upgrade swap.
+func ensureRecurringSubscription(ctx context.Context, pool *pgxpool.Pool, client *mollie.Client,
+	alert func(title, description string), spec recurringSpec) (string, bool, error) {
+	if sub, err := findUnheldMollieSubscription(ctx, pool, client, spec.customerID, spec.projectID, spec.plan, spec.priceCents, spec.rowID); err != nil {
+		return "", false, err
+	} else if sub != nil {
+		linked, err := linkMollieSubscription(ctx, pool, spec.rowID, sub)
+		if err != nil || !linked {
+			return "", true, err
+		}
+		return sub.ID, true, nil
+	}
+	if spec.mandateID == "" {
+		return "", false, fmt.Errorf("no mandate for subscription %s", spec.rowID)
+	}
+	if spec.webhookURL == "" {
+		return "", false, fmt.Errorf("no webhook URL for subscription %s", spec.rowID)
+	}
+	start := mollie.DefaultRecurringStartDate(spec.paidAt)
 	if today := mollie.TodayInAmsterdam(time.Now()); start < today {
 		start = today
 	}
-	sub, err := s.client.CreateSubscription(ctx, m.customerID, mollie.SubscriptionCreateRequest{
-		Amount:      mollie.AmountFromCents(m.priceCents, "EUR"),
+	sub, err := client.CreateSubscription(ctx, spec.customerID, mollie.SubscriptionCreateRequest{
+		Amount:      mollie.AmountFromCents(spec.priceCents, "EUR"),
 		Interval:    "1 month",
 		StartDate:   start,
-		Description: payment.Description,
-		MandateID:   payment.MandateID,
-		WebhookURL:  payment.WebhookURL,
+		Description: spec.description,
+		MandateID:   spec.mandateID,
+		WebhookURL:  spec.webhookURL,
 		Metadata: map[string]string{
-			"subscription_id": m.id,
-			"project_id":      m.projectID,
-			"plan_code":       m.plan,
+			"subscription_id": spec.rowID,
+			"project_id":      spec.projectID,
+			"plan_code":       spec.plan,
 		},
-	}, mollie.WithIdempotencyKey("repair-subscription:"+m.id))
+	}, mollie.WithIdempotencyKey(spec.idempotencyKey))
 	if err != nil {
 		return "", false, fmt.Errorf("create mollie subscription: %w", err)
 	}
-	linked, err := linkMollieSubscription(ctx, s.pool, m.id, sub)
+	linked, err := linkMollieSubscription(ctx, pool, spec.rowID, sub)
 	if err != nil {
 		return "", false, err
 	}
 	if !linked {
-		s.dropUnlinkedSubscription(ctx, m, sub)
+		dropUnlinkedSubscription(ctx, pool, client, alert, spec, sub)
 		return "", false, nil
 	}
 	return sub.ID, false, nil
 }
 
-// dropUnlinkedSubscription handles a Mollie subscription the sweep created
-// but couldn't link because the row changed meanwhile. If the row now holds
-// exactly this subscription, a concurrent sweep (same idempotency key, same
-// subscription) linked it: keep it. Otherwise (row ended or gone, or linked
-// to another subscription) it would charge with nothing tracking it: cancel.
-func (s *DowngradeService) dropUnlinkedSubscription(ctx context.Context, m missingSubscription, sub *mollie.Subscription) {
+// dropUnlinkedSubscription handles a Mollie subscription that was created
+// but couldn't be linked because the row changed meanwhile. If the row now
+// holds exactly this subscription, a concurrent caller (same idempotency
+// key, same subscription) linked it: keep it. Otherwise (row ended or
+// gone, or linked to another subscription) it would charge with nothing
+// tracking it: cancel.
+func dropUnlinkedSubscription(ctx context.Context, pool *pgxpool.Pool, client *mollie.Client,
+	alert func(title, description string), spec recurringSpec, sub *mollie.Subscription) {
 	var held *string
-	err := s.pool.QueryRow(ctx,
-		`SELECT mollie_subscription_id FROM public.subscriptions WHERE id = $1`, m.id,
+	err := pool.QueryRow(ctx,
+		`SELECT mollie_subscription_id FROM public.subscriptions WHERE id = $1`, spec.rowID,
 	).Scan(&held)
 	if err == nil && held != nil && *held == sub.ID {
 		return
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		// Can't tell: leave it to ops rather than cancel a linked one.
-		slog.Error("billing: repair could not re-read its row", "subscription_id", m.id, "error", err)
-		s.alertOps("Check a Mollie subscription",
+		slog.Error("billing: could not re-read a subscription row", "subscription_id", spec.rowID, "error", err)
+		alert("Check a Mollie subscription",
 			fmt.Sprintf("Subscription `%s` (customer `%s`) was created for project `%s` but couldn't be linked, and the row couldn't be re-read: check whether a row holds it, else cancel it in Mollie.",
-				sub.ID, m.customerID, m.projectID))
+				sub.ID, spec.customerID, spec.projectID))
 		return
 	}
-	if _, cerr := s.client.CancelSubscription(ctx, m.customerID, sub.ID); cerr != nil && !errors.Is(cerr, mollie.ErrNotFound) {
-		slog.Error("billing: could not cancel an unneeded repair subscription",
-			"mollie_subscription_id", sub.ID, "project_id", m.projectID, "error", cerr)
-		s.alertOps("Unneeded Mollie subscription",
+	if _, cerr := client.CancelSubscription(ctx, spec.customerID, sub.ID); cerr != nil && !errors.Is(cerr, mollie.ErrNotFound) {
+		slog.Error("billing: could not cancel an unneeded Mollie subscription",
+			"mollie_subscription_id", sub.ID, "project_id", spec.projectID, "error", cerr)
+		alert("Unneeded Mollie subscription",
 			fmt.Sprintf("Subscription `%s` (customer `%s`) was created for project `%s`, whose subscription changed meanwhile, and could not be cancelled: cancel it in Mollie.",
-				sub.ID, m.customerID, m.projectID))
+				sub.ID, spec.customerID, spec.projectID))
 	}
 }
 
