@@ -499,7 +499,14 @@ func (s *Service) RollbackUpgrade(ctx context.Context, id, confirmSlug string) e
 		id).Scan(&paying); err != nil {
 		return fmt.Errorf("check subscriptions: %w", err)
 	}
-	if paying {
+	// A paid upgrade: its billing (Pro restored, the payment refunded)
+	// doesn't follow a rollback yet, also once its Pro+ subscription ended.
+	var paid bool
+	if err := tx.QueryRow(ctx,
+		`SELECT checkout_id IS NOT NULL FROM public.project_upgrades WHERE id = $1`, id).Scan(&paid); err != nil {
+		return fmt.Errorf("check checkout: %w", err)
+	}
+	if paying || paid {
 		return ErrPayingProject
 	}
 	if _, err := tx.Exec(ctx,

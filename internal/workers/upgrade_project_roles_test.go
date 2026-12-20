@@ -686,6 +686,106 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		}
 	})
 
+	t.Run("paid upgrade: cutover swaps the subscriptions with the routing", func(t *testing.T) {
+		// paidCutover: a paid upgrade whose earlier attempt flipped the
+		// routing, its checkout in checkoutState.
+		paidCutover := func(t *testing.T, checkoutState string) (projectID, upgradeID, proSub, checkoutID string) {
+			t.Helper()
+			projectID, upgradeID, _ = newUpgrade(t, "cutting_over", "pro_plus")
+			rec := standby(t, projectID)
+			mustExec(t, admin, `UPDATE project_databases SET state = 'active' WHERE id = $1`, rec.ID)
+			mustExec(t, admin, `UPDATE projects SET maintenance_mode = true WHERE id = $1`, projectID)
+			mustExec(t, admin, `UPDATE platform_users SET mollie_customer_id = $2 WHERE id = $1`, projectID, "cst_"+projectID[:8])
+			if err := admin.QueryRow(ctx, `INSERT INTO subscriptions (project_id, plan, status, price_cents, mollie_customer_id, mollie_subscription_id)
+				VALUES ($1, 'pro', 'active', 2500, $2, $3) RETURNING id`, projectID, "cst_"+projectID[:8], "sub_"+projectID).Scan(&proSub); err != nil {
+				t.Fatal(err)
+			}
+			if err := admin.QueryRow(ctx, `INSERT INTO upgrade_checkouts (project_id, owner_id, from_plan, to_plan, pro_subscription_id, price_cents, amount_cents, state, paid_at)
+				VALUES ($1, $1, 'pro', 'pro_plus', $2, 5900, 5900, $3, now()) RETURNING id`, projectID, proSub, checkoutState).Scan(&checkoutID); err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, admin, `UPDATE project_upgrades SET project_database_id = $1, checkout_id = $2 WHERE id = $3`, rec.ID, checkoutID, upgradeID)
+			t.Cleanup(func() {
+				c := context.Background()
+				_, _ = admin.Exec(c, `UPDATE project_upgrades SET checkout_id = NULL WHERE id = $1`, upgradeID)
+				_, _ = admin.Exec(c, `DELETE FROM upgrade_checkouts WHERE id = $1`, checkoutID)
+				_, _ = admin.Exec(c, `DELETE FROM subscriptions WHERE project_id = $1`, projectID)
+			})
+			return
+		}
+		projectID, upgradeID, proSub, checkoutID := paidCutover(t, "upgrading")
+		if err := run(worker(developer, seams{}), upgradeID); err != nil {
+			t.Fatalf("Work: %v", err)
+		}
+		state, _, plan, maintenance := read(t, projectID, upgradeID)
+		if state != "live" || plan != "pro_plus" || maintenance {
+			t.Errorf("state=%q plan=%q maintenance=%v; want live, pro_plus, off", state, plan, maintenance)
+		}
+		var proStatus, cState string
+		var plusPlan *string
+		if err := admin.QueryRow(ctx, `SELECT s.status, c.state, pp.plan FROM upgrade_checkouts c
+			JOIN subscriptions s ON s.id = $2 LEFT JOIN subscriptions pp ON pp.id = c.pro_plus_subscription_id
+			WHERE c.id = $1`, checkoutID, proSub).Scan(&proStatus, &cState, &plusPlan); err != nil {
+			t.Fatal(err)
+		}
+		if proStatus != "canceled" || cState != "swap_pending" || plusPlan == nil || *plusPlan != "pro_plus" {
+			t.Errorf("Pro %s, checkout %s, Pro+ row %v; want canceled, swap_pending, a pro_plus row", proStatus, cState, plusPlan)
+		}
+		// A paid upgrade can't be rolled back yet, also once its Pro+
+		// subscription has ended (rollback billing is still to come).
+		mustExec(t, admin, `UPDATE subscriptions SET status = 'canceled' WHERE project_id = $1`, projectID)
+		var slug string
+		if err := admin.QueryRow(ctx, `SELECT slug FROM projects WHERE id = $1`, projectID).Scan(&slug); err != nil {
+			t.Fatal(err)
+		}
+		if err := upgrade.NewService(developer, riverReady(t)).RollbackUpgrade(ctx, upgradeID, slug); !errors.Is(err, upgrade.ErrPayingProject) {
+			t.Errorf("rollback of a paid upgrade: err = %v, want ErrPayingProject", err)
+		}
+
+		// After the routing flipped (an attempt by older code), a refused
+		// swap is retried, never failed: the project runs on its new
+		// database.
+		projectID3, upgradeID3, _, _ := paidCutover(t, "refund_pending")
+		mustExec(t, admin, `UPDATE projects SET plan = 'pro_plus' WHERE id = $1`, projectID3)
+		if err := run(worker(developer, seams{}), upgradeID3); err == nil {
+			t.Fatal("Work succeeded with a checkout that can't be swapped")
+		}
+		state3, _, _, _ := read(t, projectID3, upgradeID3)
+		var dbID3 string
+		_ = admin.QueryRow(ctx, `SELECT project_database_id FROM project_upgrades WHERE id = $1`, upgradeID3).Scan(&dbID3)
+		if st, deleted := dbState(t, dbID3); state3 != "cutting_over" || deleted || st != "active" {
+			t.Errorf("after the flip: upgrade %s, database %s deleted=%v; want cutting_over, active, kept", state3, st, deleted)
+		}
+
+		// A checkout that can't be swapped (here: its payment is being
+		// refunded): nothing in the transaction happens and the upgrade
+		// fails cleanly, the project back on the shared cluster and
+		// unfrozen.
+		projectID2, upgradeID2, proSub2, checkoutID2 := paidCutover(t, "refund_pending")
+		var dbID2 string
+		if err := admin.QueryRow(ctx, `SELECT project_database_id FROM project_upgrades WHERE id = $1`, upgradeID2).Scan(&dbID2); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, admin, `UPDATE project_databases SET state = 'standby' WHERE id = $1`, dbID2)
+		mustExec(t, admin, `UPDATE project_upgrades SET copy_result = '{"schema": "copied"}' WHERE id = $1`, upgradeID2)
+		mustExec(t, admin, `UPDATE projects SET plan = 'pro' WHERE id = $1`, projectID2)
+		_ = run(worker(developer, seams{}), upgradeID2)
+		state, errText, plan, maintenance := read(t, projectID2, upgradeID2)
+		if state != "failed" || !strings.Contains(errText, "swap the subscriptions") || plan != "pro" || maintenance {
+			t.Errorf("state=%q error=%q plan=%q maintenance=%v; want failed by the swap, pro, unfrozen", state, errText, plan, maintenance)
+		}
+		if st, deleted := dbState(t, dbID2); !deleted || st != "deleting" {
+			t.Errorf("new database %s deleted=%v, want deleting", st, deleted)
+		}
+		if err := admin.QueryRow(ctx, `SELECT s.status, c.state FROM upgrade_checkouts c JOIN subscriptions s ON s.id = $2 WHERE c.id = $1`,
+			checkoutID2, proSub2).Scan(&proStatus, &cState); err != nil {
+			t.Fatal(err)
+		}
+		if proStatus != "active" || cState != "refund_pending" {
+			t.Errorf("Pro %s, checkout %s; want both unchanged", proStatus, cState)
+		}
+	})
+
 	t.Run("paid upgrade: one per checkout, the credited Pro subscription is accepted, another one refuses", func(t *testing.T) {
 		svc := upgrade.NewService(developer, riverReady(t))
 		projectID, oldUpgrade, _ := newUpgrade(t, "failed", "pro_plus")

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/eurobase/euroback/internal/audit"
+	"github.com/eurobase/euroback/internal/billing"
 	"github.com/eurobase/euroback/internal/dbprovider"
 	"github.com/eurobase/euroback/internal/jobs"
 	"github.com/eurobase/euroback/internal/upgradecopy"
@@ -38,7 +39,9 @@ import (
 //	    tenant schema, then upgradecopy.Copy (snapshot, restore, rows,
 //	    verify).
 //	  - cutting_over: one transaction under the project's row lock flips
-//	    the standby row to active and the plan; then the shared copy's
+//	    the standby row to active and the plan (and, for an upgrade the
+//	    owner paid for, closes the Pro subscription and opens the Pro+
+//	    one); then the shared copy's
 //	    logins are closed (the keepers skip moved projects), maintenance is
 //	    cleared, state live.
 //
@@ -547,12 +550,35 @@ func (w *UpgradeProjectWorker) cutover(ctx context.Context, logger *slog.Logger,
 			return err
 		}
 	}
-	// 1. Routing and plan, together, under the project's row lock (the
-	//    lock checkout takes).
+	// 1. Routing, plan and (for a paid upgrade) billing, together, under
+	//    the project's row lock (the lock checkout takes). A paid upgrade's
+	//    checkout is locked first, as the billing webhook and the cancel
+	//    lock it: the credited Pro subscription is closed and the Pro+ one
+	//    opened in this transaction (billing.SwapSubscriptionsAtCutover);
+	//    the billing sweep then does the Mollie half.
+	swapErr := func(err error) error {
+		if errors.Is(err, billing.ErrSwapRefused) && dbStateNow == string(dbprovider.StateStandby) {
+			// Nothing in this transaction happened: the project is still
+			// on the shared cluster, so the upgrade can end cleanly (the
+			// billing sweep refunds or has already handled the payment).
+			return fmt.Errorf("%w: swap the subscriptions: %v", errBeforeRouting, err)
+		}
+		return fmt.Errorf("swap the subscriptions: %w", err)
+	}
 	err := w.inMigratorTx(ctx, func(tx pgx.Tx) error {
+		if row.checkoutID != "" {
+			if err := billing.LockUpgradeCheckout(ctx, tx, row.checkoutID); err != nil {
+				return swapErr(err)
+			}
+		}
 		var plan string
 		if err := tx.QueryRow(ctx, `SELECT plan FROM public.projects WHERE id = $1 FOR UPDATE`, row.projectID).Scan(&plan); err != nil {
 			return fmt.Errorf("lock project: %w", err)
+		}
+		if row.checkoutID != "" {
+			if err := billing.SwapSubscriptionsAtCutover(ctx, tx, row.checkoutID, row.projectID); err != nil {
+				return swapErr(err)
+			}
 		}
 		var state string
 		if err := tx.QueryRow(ctx,

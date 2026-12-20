@@ -87,11 +87,20 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 				// it (the alert names the checkout).
 				next = "alert_reversed"
 				return s.reverseCheckout(ctx, tx, checkoutID, c.invoiceID, payment)
-			case "upgrading", "swap_pending", "done":
+			case "upgrading":
 				if chargedBack(payment) {
-					// The move is under way or done: ops decide (the
-					// standard dedicated end, or a rollback within 7 days).
+					// The move is under way: if it completes, the swap
+					// finds the chargeback and the standard path follows
+					// (finishUpgradeSwap); if it fails, nothing is refunded
+					// (the bank returned the money).
 					next = "alert_chargeback"
+				}
+			case "swap_pending", "done":
+				if chargedBack(payment) {
+					// After the move: the invoice is linked to the Pro+
+					// subscription, so the standard chargeback path applies
+					// (past due, then the end of a dedicated plan).
+					next = "chargeback_after_move"
 				}
 			}
 			return nil
@@ -107,6 +116,11 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 			return setState("refund_pending", "paid after the checkout expired")
 		case "refund_pending":
 			next = "refund"
+			return nil
+		case "swap_pending", "done":
+			// A chargeback that was reversed (the merchant won): the
+			// invoice goes back to paid, like any other payment's.
+			next = "reversal_check"
 			return nil
 		default:
 			return nil // already handled
@@ -150,7 +164,17 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 			fmt.Sprintf("Upgrade checkout %s, payment %s was refunded or charged back before the move was under way. Check that no upgrade runs for it.", checkoutID, payment.ID))
 	case "alert_chargeback":
 		s.alertOps("Chargeback on a Pro+ upgrade payment",
-			fmt.Sprintf("Upgrade checkout %s, payment %s was charged back while the project moves or after it moved. Decide: the standard end of a dedicated plan, or a rollback within 7 days.", checkoutID, payment.ID))
+			fmt.Sprintf("Upgrade checkout %s, payment %s was charged back while the project moves. If the move completes, its Pro+ subscription goes past due and ends like any dedicated plan unless the owner pays; if it fails, nothing is refunded.", checkoutID, payment.ID))
+	case "chargeback_after_move":
+		// Errors make Mollie call again (nothing is written before the
+		// Mollie cancel in processChargeback).
+		if _, err := s.processChargeback(ctx, payment); err != nil {
+			return err
+		}
+	case "reversal_check":
+		if _, err := s.processChargebackReversal(ctx, payment); err != nil {
+			return err
+		}
 	case "start":
 		s.startPaidUpgrade(ctx, checkoutID)
 	case "refund":
@@ -388,6 +412,11 @@ func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, re
 //   - paid: start the upgrade again;
 //   - paid for over 30 minutes without an upgrade: alert ops (once);
 //   - upgrading: the upgrade failed or was rolled back → refund in full;
+//   - swap_pending: the Mollie half of the subscription swap
+//     (finishUpgradeSwap); not done after an hour: alert ops (once);
+//   - done (for 3 days): Pro renewals recorded after the swap finished
+//     (a renewal webhook that read the Pro row just before the cutover)
+//     are refunded;
 //   - refund_pending: refund.
 func (s *Service) RunUpgradeBillingSweep(ctx context.Context) {
 	if !s.enabled {
@@ -395,9 +424,11 @@ func (s *Service) RunUpgradeBillingSweep(ctx context.Context) {
 	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, state, mollie_payment_id, created_at < now() - interval '15 minutes', expires_at < now(),
-		        state = 'paid' AND paid_at <= now() - interval '30 minutes' AND paid_at > now() - interval '34 minutes'
+		        (state = 'paid' AND paid_at <= now() - interval '30 minutes' AND paid_at > now() - interval '34 minutes')
+		        OR (state = 'swap_pending' AND updated_at <= now() - interval '60 minutes' AND updated_at > now() - interval '64 minutes')
 		   FROM public.upgrade_checkouts
-		  WHERE state IN ('open', 'paid', 'upgrading', 'refund_pending')
+		  WHERE state IN ('open', 'paid', 'upgrading', 'swap_pending', 'refund_pending')
+		     OR (state = 'done' AND pro_subscription_id IS NOT NULL AND updated_at > now() - interval '3 days')
 		  ORDER BY created_at`)
 	if err != nil {
 		slog.Error("billing.upgrade_sweep.list_failed", "error", err)
@@ -469,6 +500,11 @@ func (s *Service) RunUpgradeBillingSweep(ctx context.Context) {
 				why = "the upgrade was rolled back"
 			case "":
 				slog.Error("billing.upgrade_sweep.no_upgrade", "checkout_id", it.id)
+			case "live", "confirmed":
+				// The cutover swaps the subscriptions in its own
+				// transaction: a moved project with its checkout still
+				// upgrading means that didn't happen.
+				slog.Error("billing.upgrade_sweep.moved_without_swap", "checkout_id", it.id, "upgrade_state", st)
 			}
 			if why != "" {
 				if _, err := s.pool.Exec(ctx,
@@ -480,6 +516,18 @@ func (s *Service) RunUpgradeBillingSweep(ctx context.Context) {
 				if err := s.refundUpgradeCheckout(ctx, it.id); err != nil {
 					slog.Error("billing.upgrade_sweep.refund_failed", "checkout_id", it.id, "error", err)
 				}
+			}
+		case "swap_pending":
+			if it.stuck {
+				s.alertOps("Pro+ subscription swap not finished",
+					fmt.Sprintf("Upgrade checkout %s moved its project an hour ago, but the Pro subscription hasn't been stopped or the Pro+ one started at Mollie (see billing.upgrade_sweep.swap_failed).", it.id))
+			}
+			if err := s.finishUpgradeSwap(ctx, it.id); err != nil {
+				slog.Error("billing.upgrade_sweep.swap_failed", "checkout_id", it.id, "error", err)
+			}
+		case "done":
+			if err := s.refundLateProRenewals(ctx, it.id); err != nil {
+				slog.Error("billing.upgrade_sweep.late_renewal_check_failed", "checkout_id", it.id, "error", err)
 			}
 		case "refund_pending":
 			if err := s.refundUpgradeCheckout(ctx, it.id); err != nil {

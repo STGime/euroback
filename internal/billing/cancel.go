@@ -106,6 +106,22 @@ func (s *Service) CancelSubscription(ctx context.Context, userID, subscriptionID
 	if err != nil {
 		return nil, fmt.Errorf("load subscription %s: %w", subscriptionID, err)
 	}
+	// The immediate refund is computed from the project's latest
+	// subscription invoice, which for a Pro+ subscription opened by a paid
+	// upgrade is the Pro invoice already credited into the upgrade. Refused
+	// until that refund is computed from the upgrade invoice (the HTTP
+	// handler refuses immediate cancels anyway).
+	if mode == CancelModeImmediate {
+		var fromUpgrade bool
+		if err := s.pool.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM public.upgrade_checkouts WHERE pro_plus_subscription_id = $1)`,
+			subscriptionID).Scan(&fromUpgrade); err != nil {
+			return nil, fmt.Errorf("check upgrade checkout: %w", err)
+		}
+		if fromUpgrade {
+			return nil, fmt.Errorf("%w: a subscription opened by a paid upgrade can't be cancelled immediately", ErrInvalidPlan)
+		}
+	}
 	// A paid upgrade not finished yet: cancelling Pro now would refund it
 	// on top of the credit the upgrade already gave. An upgrade checkout
 	// still waiting for its payment is given up here, so a payment that
