@@ -110,12 +110,16 @@ func SwapSubscriptionsAtCutover(ctx context.Context, tx pgx.Tx, checkoutID, proj
 		}
 	}
 	if proSubID != nil {
-		if _, err := tx.Exec(ctx,
+		tag, err := tx.Exec(ctx,
 			`UPDATE public.subscriptions
 			    SET status = 'canceled', canceled_at = COALESCE(canceled_at, now())
 			  WHERE id = $1 AND project_id = $2 AND status IN ('active', 'past_due')`,
-			*proSubID, projectID); err != nil {
+			*proSubID, projectID)
+		if err != nil {
 			return fmt.Errorf("close the Pro subscription: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			slog.Warn("billing.upgrade.swap_pro_already_closed", "checkout_id", checkoutID, "pro_subscription_id", *proSubID)
 		}
 	}
 	// Nothing else may still bill the project (RequestPaidUpgrade refused
@@ -208,8 +212,9 @@ func (s *Service) finishUpgradeSwap(ctx context.Context, checkoutID string) erro
 	if mandateID == nil && payment.MandateID != "" {
 		mandateID = &payment.MandateID
 	}
+	fullChargeback := chargedBackCents(payment) >= payment.Amount.Cents()
 	switch {
-	case chargedBack(payment):
+	case chargedBack(payment) && fullChargeback:
 		// The standard path: the invoice (linked to the Pro+ row) is marked
 		// charged back and the Pro+ subscription goes past due.
 		if _, err := s.processChargeback(ctx, payment); err != nil {
@@ -225,6 +230,12 @@ func (s *Service) finishUpgradeSwap(ctx context.Context, checkoutID string) erro
 		s.alertOps("Pro+ subscription not started",
 			fmt.Sprintf("Upgrade checkout %s (project %s): the upgrade payment left no mandate, so the Pro+ subscription can't be started at Mollie. The project is paid until a month after the payment: ask the owner to set up a payment method.", checkoutID, *projectID))
 	default:
+		if chargedBack(payment) {
+			// A partial chargeback: left to ops like any other
+			// (processChargeback alerts); Pro+ starts as usual.
+			s.alertOps("Pro+ upgrade payment partly charged back",
+				fmt.Sprintf("Upgrade checkout %s (project %s): part of the upgrade payment was charged back; the Pro+ subscription starts as usual.", checkoutID, *projectID))
+		}
 		if refundStarted(payment) {
 			// A partial refund (e.g. a goodwill gesture): Pro+ is still
 			// charged from next month.
@@ -271,7 +282,7 @@ func (s *Service) finishUpgradeSwap(ctx context.Context, checkoutID string) erro
 			slog.Info("billing.upgrade.pro_plus_subscription_started", "checkout_id", checkoutID, "mollie_subscription_id", subID, "adopted", adopted)
 			// A chargeback that came in while it was being created found no
 			// Mollie subscription to stop: stop it here.
-			if again, gerr := s.client.GetPayment(ctx, *paymentID); gerr == nil && chargedBack(again) {
+			if again, gerr := s.client.GetPayment(ctx, *paymentID); gerr == nil && chargedBack(again) && chargedBackCents(again) >= again.Amount.Cents() {
 				if _, cerr := s.client.CancelSubscription(ctx, *customerID, subID); cerr != nil && !errors.Is(cerr, mollie.ErrNotFound) {
 					return fmt.Errorf("cancel Pro+ subscription %s after a chargeback: %w", subID, cerr)
 				}
@@ -372,4 +383,25 @@ func (s *Service) refundProRenewalsDuringMove(ctx context.Context, checkoutID, p
 			fmt.Sprintf("Upgrade checkout %s (project %s): Pro renewal %s was charged while the project moved and has been refunded.", checkoutID, projectID, r.paymentID))
 	}
 	return nil
+}
+
+// refundLateProRenewals runs the renewal refund again for a swapped
+// checkout: a Pro renewal webhook that read the Pro row before the cutover
+// committed can record its invoice after finishUpgradeSwap looked.
+func (s *Service) refundLateProRenewals(ctx context.Context, checkoutID string) error {
+	var projectID, proSubID *string
+	var paidAt, proPeriodEnd *time.Time
+	if err := s.pool.QueryRow(ctx,
+		`SELECT project_id::text, pro_subscription_id::text, paid_at, pro_period_end
+		   FROM public.upgrade_checkouts WHERE id = $1 AND state = 'done'`, checkoutID).
+		Scan(&projectID, &proSubID, &paidAt, &proPeriodEnd); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if projectID == nil || proSubID == nil || paidAt == nil {
+		return nil
+	}
+	return s.refundProRenewalsDuringMove(ctx, checkoutID, *projectID, *proSubID, proPeriodEnd, *paidAt)
 }

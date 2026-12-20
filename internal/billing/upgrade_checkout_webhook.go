@@ -414,6 +414,9 @@ func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, re
 //   - upgrading: the upgrade failed or was rolled back → refund in full;
 //   - swap_pending: the Mollie half of the subscription swap
 //     (finishUpgradeSwap); not done after an hour: alert ops (once);
+//   - done (for 3 days): Pro renewals recorded after the swap finished
+//     (a renewal webhook that read the Pro row just before the cutover)
+//     are refunded;
 //   - refund_pending: refund.
 func (s *Service) RunUpgradeBillingSweep(ctx context.Context) {
 	if !s.enabled {
@@ -425,6 +428,7 @@ func (s *Service) RunUpgradeBillingSweep(ctx context.Context) {
 		        OR (state = 'swap_pending' AND updated_at <= now() - interval '60 minutes' AND updated_at > now() - interval '64 minutes')
 		   FROM public.upgrade_checkouts
 		  WHERE state IN ('open', 'paid', 'upgrading', 'swap_pending', 'refund_pending')
+		     OR (state = 'done' AND pro_subscription_id IS NOT NULL AND updated_at > now() - interval '3 days')
 		  ORDER BY created_at`)
 	if err != nil {
 		slog.Error("billing.upgrade_sweep.list_failed", "error", err)
@@ -520,6 +524,10 @@ func (s *Service) RunUpgradeBillingSweep(ctx context.Context) {
 			}
 			if err := s.finishUpgradeSwap(ctx, it.id); err != nil {
 				slog.Error("billing.upgrade_sweep.swap_failed", "checkout_id", it.id, "error", err)
+			}
+		case "done":
+			if err := s.refundLateProRenewals(ctx, it.id); err != nil {
+				slog.Error("billing.upgrade_sweep.late_renewal_check_failed", "checkout_id", it.id, "error", err)
 			}
 		case "refund_pending":
 			if err := s.refundUpgradeCheckout(ctx, it.id); err != nil {

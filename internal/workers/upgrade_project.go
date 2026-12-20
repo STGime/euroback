@@ -557,7 +557,7 @@ func (w *UpgradeProjectWorker) cutover(ctx context.Context, logger *slog.Logger,
 	//    opened in this transaction (billing.SwapSubscriptionsAtCutover);
 	//    the billing sweep then does the Mollie half.
 	swapErr := func(err error) error {
-		if errors.Is(err, billing.ErrSwapRefused) {
+		if errors.Is(err, billing.ErrSwapRefused) && dbStateNow == string(dbprovider.StateStandby) {
 			// Nothing in this transaction happened: the project is still
 			// on the shared cluster, so the upgrade can end cleanly (the
 			// billing sweep refunds or has already handled the payment).

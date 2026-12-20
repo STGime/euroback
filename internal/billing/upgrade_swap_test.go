@@ -399,6 +399,52 @@ func TestUpgradeSwap_CutoverAndSweep(t *testing.T) {
 		}
 	})
 
+	t.Run("partly charged back: Pro+ is still started", func(t *testing.T) {
+		svc, fake := upgradeService(t, pool, &stubUpgrades{})
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := paidUpgrade(t, svc, fake, fx, nil)
+		cutover(t, pool, id, fx.projectID, false)
+		var cents int
+		_ = pool.QueryRow(ctx, `SELECT amount_cents FROM public.upgrade_checkouts WHERE id = $1`, id).Scan(&cents)
+		setUpgradePayment(fake, fx, id, payID, cents, map[string]any{"amountChargedBack": map[string]any{"value": "5.00", "currency": "EUR"}})
+		svc.RunUpgradeBillingSweep(ctx)
+		if v := readSwap(t, pool, id); v.checkoutState != "done" || v.proPlusMollie != "sub_new" || v.proPlusStatus != "active" {
+			t.Errorf("after a partial chargeback: %+v; want done, Pro+ started and active", v)
+		}
+	})
+
+	t.Run("a Pro renewal recorded after the swap finished is refunded by a later sweep", func(t *testing.T) {
+		svc, fake := upgradeService(t, pool, &stubUpgrades{})
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, _ := paidUpgrade(t, svc, fake, fx, nil)
+		cutover(t, pool, id, fx.projectID, false)
+		svc.RunUpgradeBillingSweep(ctx)
+		if v := readSwap(t, pool, id); v.checkoutState != "done" {
+			t.Fatalf("checkout %s, want done", v.checkoutState)
+		}
+		renewal := "tr_renew3_" + fx.projectID
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO public.invoices (project_id, subscription_id, mollie_payment_id, amount_cents, status, paid_at,
+			     period_start, period_end, billed_to_user_id)
+			 SELECT $1, $2, $3, 2500, 'paid', now(), c.pro_period_end, c.pro_period_end + interval '1 month', $4
+			   FROM public.upgrade_checkouts c WHERE c.id = $5`, fx.projectID, fx.proSubID, renewal, fx.owner, id); err != nil {
+			t.Fatal(err)
+		}
+		fake.setPayment(renewal, map[string]any{"status": "paid", "sequenceType": "recurring",
+			"amount": map[string]any{"value": "25.00", "currency": "EUR"}})
+		svc.RunUpgradeBillingSweep(ctx)
+		if len(fake.refunded) != 1 || fake.refunded[0] != renewal {
+			t.Errorf("refunds = %v; want the late renewal", fake.refunded)
+		}
+		// The Pro+ subscription can't be cancelled immediately (its refund
+		// would be computed from the credited Pro invoice).
+		var proPlus string
+		_ = pool.QueryRow(ctx, `SELECT pro_plus_subscription_id FROM public.upgrade_checkouts WHERE id = $1`, id).Scan(&proPlus)
+		if _, err := svc.CancelSubscription(ctx, fx.owner, proPlus, CancelModeImmediate); err == nil {
+			t.Error("immediate cancel of the upgrade's Pro+ subscription: no error")
+		}
+	})
+
 	t.Run("from Free: only the Pro+ row", func(t *testing.T) {
 		svc, fake := upgradeService(t, pool, &stubUpgrades{})
 		fx := seedUpgrade(t, pool, "free", 0)
