@@ -164,7 +164,10 @@ type recurringSpec struct {
 	priceCents                         int
 	mandateID, webhookURL, description string
 	paidAt                             time.Time
-	idempotencyKey                     string
+	// startDate (yyyy-mm-dd), when set, is the first charge instead of a
+	// month after paidAt (today if it has passed).
+	startDate      string
+	idempotencyKey string
 }
 
 // ensureRecurringSubscription gives a live subscription row without a
@@ -192,6 +195,9 @@ func ensureRecurringSubscription(ctx context.Context, pool *pgxpool.Pool, client
 		return "", false, fmt.Errorf("no webhook URL for subscription %s", spec.rowID)
 	}
 	start := mollie.DefaultRecurringStartDate(spec.paidAt)
+	if spec.startDate != "" {
+		start = spec.startDate
+	}
 	if today := mollie.TodayInAmsterdam(time.Now()); start < today {
 		start = today
 	}

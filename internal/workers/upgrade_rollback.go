@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/eurobase/euroback/internal/billing"
 	"github.com/eurobase/euroback/internal/jobs"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
@@ -33,8 +34,12 @@ import (
 //     lift the freeze, state 'rolled_back'.
 //
 // Every step is idempotent; a retry picks up where the last attempt
-// stopped. Billing is out of scope (admin-triggered upgrades only;
-// RollbackUpgrade refuses a project with a running subscription).
+// stopped. Billing: an upgrade the owner paid for gets its billing undone
+// in step 2's transaction (billing.SwapBackAtRollback: Pro+ closed, Pro
+// restored); the billing sweep then cancels Pro+ at Mollie, restarts Pro
+// and refunds the payment in full. An admin-triggered upgrade has no
+// billing (RollbackUpgrade refuses a project with another running
+// subscription).
 // Storage: files stay in the bucket, but storage_objects is the shared
 // copy's: files uploaded since the move are untracked there (their keys
 // are refused for new uploads until removed), files deleted since leave
@@ -132,7 +137,20 @@ func (w *RollbackUpgradeWorker) rollback(ctx context.Context, logger *slog.Logge
 	}
 	// 2. Routing, plan and migration history, together, under the
 	//    project's row lock.
+	refusedBilling := func(err error) error {
+		if errors.Is(err, billing.ErrSwapRefused) {
+			return fmt.Errorf("%w: %v", errRollbackRefused, err)
+		}
+		return fmt.Errorf("swap the subscriptions back: %w", err)
+	}
 	err := w.Up.inMigratorTx(ctx, func(tx pgx.Tx) error {
+		// A paid upgrade's checkout first, as the billing webhook and
+		// the cutover lock it.
+		if row.checkoutID != "" {
+			if err := billing.LockUpgradeCheckout(ctx, tx, row.checkoutID); err != nil {
+				return refusedBilling(err)
+			}
+		}
 		var plan string
 		if err := tx.QueryRow(ctx, `SELECT plan FROM public.projects WHERE id = $1 FOR UPDATE`, row.projectID).Scan(&plan); err != nil {
 			return fmt.Errorf("lock project: %w", err)
@@ -180,6 +198,13 @@ func (w *RollbackUpgradeWorker) rollback(ctx context.Context, logger *slog.Logge
 		}
 		if restoring {
 			return fmt.Errorf("%w: a restore of the project's database is running", errRollbackRefused)
+		}
+		// Billing goes back with the plan: Pro+ closed, Pro restored; the
+		// billing sweep then does Mollie and the full refund.
+		if row.checkoutID != "" {
+			if err := billing.SwapBackAtRollback(ctx, tx, row.checkoutID, row.projectID); err != nil {
+				return refusedBilling(err)
+			}
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE public.project_databases

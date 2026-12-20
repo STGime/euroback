@@ -297,7 +297,8 @@ func (s *Service) startPaidUpgrade(ctx context.Context, checkoutID string) {
 	slog.Info("billing.upgrade.started", "checkout_id", checkoutID, "upgrade_id", upgradeID)
 }
 
-// refundUpgradeCheckout refunds a checkout in refund_pending in full, once:
+// refundUpgradeCheckout refunds a checkout in refund_pending (or, once its
+// rollback's Mollie steps are done, rollback_pending) in full, once:
 // the refund is created with an idempotency key per checkout and recorded
 // on the row; a recorded refund isn't repeated.
 func (s *Service) refundUpgradeCheckout(ctx context.Context, checkoutID string) error {
@@ -311,7 +312,7 @@ func (s *Service) refundUpgradeCheckout(ctx context.Context, checkoutID string) 
 	if err != nil {
 		return err
 	}
-	if state != "refund_pending" {
+	if state != "refund_pending" && state != "rollback_pending" {
 		return nil
 	}
 	if paymentID == nil {
@@ -364,7 +365,8 @@ func (s *Service) refundUpgradeCheckout(ctx context.Context, checkoutID string) 
 	return s.recordUpgradeRefund(ctx, checkoutID, refundID, refunded, invoiceID, projectID, reason, "")
 }
 
-// recordUpgradeRefund marks a checkout refunded (refundID nil: a refund we
+// recordUpgradeRefund marks a checkout refunded, or rolled_back after a
+// rollback (refundID nil: a refund we
 // didn't create, or whose id was lost) and alerts ops.
 func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, refundID *string, cents int,
 	invoiceID, projectID, reason *string, note string) error {
@@ -372,8 +374,9 @@ func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, re
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`UPDATE public.upgrade_checkouts
-			    SET state = 'refunded', refund_mollie_id = $2, refunded_cents = $3, refunded_at = now()
-			  WHERE id = $1 AND state = 'refund_pending'`, checkoutID, refundID, cents)
+			    SET state = CASE WHEN state = 'rollback_pending' THEN 'rolled_back' ELSE 'refunded' END,
+			        refund_mollie_id = $2, refunded_cents = $3, refunded_at = now()
+			  WHERE id = $1 AND state IN ('refund_pending', 'rollback_pending')`, checkoutID, refundID, cents)
 		if err != nil {
 			return err
 		}
@@ -414,6 +417,8 @@ func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, re
 //   - upgrading: the upgrade failed or was rolled back → refund in full;
 //   - swap_pending: the Mollie half of the subscription swap
 //     (finishUpgradeSwap); not done after an hour: alert ops (once);
+//   - rollback_pending: the Mollie half of a rollback (finishRollback):
+//     Pro+ stopped, Pro restored, the payment refunded; alert after an hour;
 //   - done (for 3 days): Pro renewals recorded after the swap finished
 //     (a renewal webhook that read the Pro row just before the cutover)
 //     are refunded;
@@ -425,9 +430,9 @@ func (s *Service) RunUpgradeBillingSweep(ctx context.Context) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, state, mollie_payment_id, created_at < now() - interval '15 minutes', expires_at < now(),
 		        (state = 'paid' AND paid_at <= now() - interval '30 minutes' AND paid_at > now() - interval '34 minutes')
-		        OR (state = 'swap_pending' AND updated_at <= now() - interval '60 minutes' AND updated_at > now() - interval '64 minutes')
+		        OR (state IN ('swap_pending', 'rollback_pending') AND updated_at <= now() - interval '60 minutes' AND updated_at > now() - interval '64 minutes')
 		   FROM public.upgrade_checkouts
-		  WHERE state IN ('open', 'paid', 'upgrading', 'swap_pending', 'refund_pending')
+		  WHERE state IN ('open', 'paid', 'upgrading', 'swap_pending', 'rollback_pending', 'refund_pending')
 		     OR (state = 'done' AND pro_subscription_id IS NOT NULL AND updated_at > now() - interval '3 days')
 		  ORDER BY created_at`)
 	if err != nil {
@@ -524,6 +529,14 @@ func (s *Service) RunUpgradeBillingSweep(ctx context.Context) {
 			}
 			if err := s.finishUpgradeSwap(ctx, it.id); err != nil {
 				slog.Error("billing.upgrade_sweep.swap_failed", "checkout_id", it.id, "error", err)
+			}
+		case "rollback_pending":
+			if it.stuck {
+				s.alertOps("Pro+ upgrade rollback billing not finished",
+					fmt.Sprintf("Upgrade checkout %s was rolled back an hour ago, but Pro+ hasn't been stopped, Pro restored or the payment refunded at Mollie (see billing.upgrade_sweep.rollback_failed).", it.id))
+			}
+			if err := s.finishRollback(ctx, it.id); err != nil {
+				slog.Error("billing.upgrade_sweep.rollback_failed", "checkout_id", it.id, "error", err)
 			}
 		case "done":
 			if err := s.refundLateProRenewals(ctx, it.id); err != nil {

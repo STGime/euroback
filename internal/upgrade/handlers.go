@@ -150,7 +150,8 @@ func writeErrByType(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrUpgradeTerminal),
 		errors.Is(err, ErrUpgradeNotAbortable),
 		errors.Is(err, ErrUpgradeNotLive),
-		errors.Is(err, ErrRollbackWindowOver):
+		errors.Is(err, ErrRollbackWindowOver),
+		errors.Is(err, ErrRollbackBillingPending):
 		writeJSONError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, ErrRollbackConfirmation):
 		writeJSONError(w, http.StatusBadRequest, err.Error())

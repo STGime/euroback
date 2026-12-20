@@ -90,7 +90,11 @@ func (f *fakeMollie) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.createdSubs = append(f.createdSubs, body)
 		start, _ := body["startDate"].(string)
-		reply(map[string]any{"id": "sub_new", "status": "active", "startDate": start, "nextPaymentDate": start})
+		id := "sub_new" // the first; later ones unique (the column is)
+		if len(f.createdSubs) > 1 {
+			id = fmt.Sprintf("sub_new_%d", len(f.createdSubs))
+		}
+		reply(map[string]any{"id": id, "status": "active", "startDate": start, "nextPaymentDate": start})
 	case r.Method == http.MethodDelete && len(parts) == 4 && f.failCancel:
 		w.WriteHeader(http.StatusInternalServerError)
 		reply(map[string]any{"status": 500})

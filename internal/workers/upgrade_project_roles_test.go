@@ -731,15 +731,38 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 		if proStatus != "canceled" || cState != "swap_pending" || plusPlan == nil || *plusPlan != "pro_plus" {
 			t.Errorf("Pro %s, checkout %s, Pro+ row %v; want canceled, swap_pending, a pro_plus row", proStatus, cState, plusPlan)
 		}
-		// A paid upgrade can't be rolled back yet, also once its Pro+
-		// subscription has ended (rollback billing is still to come).
-		mustExec(t, admin, `UPDATE subscriptions SET status = 'canceled' WHERE project_id = $1`, projectID)
-		var slug string
-		if err := admin.QueryRow(ctx, `SELECT slug FROM projects WHERE id = $1`, projectID).Scan(&slug); err != nil {
+		// Rollback of a paid upgrade: refused while its swap is still
+		// running (swap_pending), then the billing goes back with the
+		// plan in the worker's transaction.
+		var slug, schema string
+		if err := admin.QueryRow(ctx, `SELECT slug, schema_name FROM projects WHERE id = $1`, projectID).Scan(&slug, &schema); err != nil {
 			t.Fatal(err)
 		}
-		if err := upgrade.NewService(developer, riverReady(t)).RollbackUpgrade(ctx, upgradeID, slug); !errors.Is(err, upgrade.ErrPayingProject) {
-			t.Errorf("rollback of a paid upgrade: err = %v, want ErrPayingProject", err)
+		usvc := upgrade.NewService(developer, riverReady(t))
+		if err := usvc.RollbackUpgrade(ctx, upgradeID, slug); !errors.Is(err, upgrade.ErrRollbackBillingPending) {
+			t.Errorf("rollback while the swap runs: err = %v, want ErrRollbackBillingPending", err)
+		}
+		mustExec(t, admin, `UPDATE upgrade_checkouts SET state = 'done' WHERE id = $1`, checkoutID)
+		mustExec(t, admin, `UPDATE project_upgrades SET cutover_at = now() WHERE id = $1`, upgradeID)
+		if err := usvc.RollbackUpgrade(ctx, upgradeID, slug); err != nil {
+			t.Fatalf("rollback of a paid upgrade: %v", err)
+		}
+		mustExec(t, admin, `SET ROLE eurobase_migrator; CREATE SCHEMA `+schema+`; RESET ROLE`)
+		t.Cleanup(func() { _, _ = admin.Exec(context.Background(), `DROP SCHEMA IF EXISTS `+schema+` CASCADE`) })
+		rw := &RollbackUpgradeWorker{Up: worker(developer, seams{}), ReopenShared: func(context.Context, string) error { return nil }, RouteWait: time.Millisecond}
+		if err := rw.Work(ctx, rollbackJob(upgradeID, 1)); err != nil {
+			t.Fatalf("rollback worker: %v", err)
+		}
+		state, _, plan, _ = read(t, projectID, upgradeID)
+		var restored *string
+		var ppStatus string
+		if err := admin.QueryRow(ctx, `SELECT c.state, c.restored_pro_subscription_id::text, pp.status FROM upgrade_checkouts c
+			JOIN subscriptions pp ON pp.id = c.pro_plus_subscription_id WHERE c.id = $1`, checkoutID).Scan(&cState, &restored, &ppStatus); err != nil {
+			t.Fatal(err)
+		}
+		if state != "rolled_back" || plan != "pro" || cState != "rollback_pending" || restored == nil || ppStatus != "canceled" {
+			t.Errorf("after the rollback: upgrade %s, plan %s, checkout %s, restored %v, Pro+ %s; want rolled_back, pro, rollback_pending, a Pro row, canceled",
+				state, plan, cState, restored, ppStatus)
 		}
 
 		// After the routing flipped (an attempt by older code), a refused

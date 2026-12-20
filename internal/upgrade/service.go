@@ -78,6 +78,9 @@ var (
 	ErrRollbackConfirmation = errors.New("confirm the rollback with the project's slug: writes made since the move are lost")
 	// ErrRollbackWindowOver: past the rollback window.
 	ErrRollbackWindowOver = errors.New("the rollback window is over")
+	// ErrRollbackBillingPending: a paid upgrade whose subscription swap
+	// hasn't finished (or that is being refunded) can't be rolled back yet.
+	ErrRollbackBillingPending = errors.New("the upgrade's billing isn't settled yet (subscription swap still running); try again in a few minutes")
 )
 
 // Service owns the guard logic + River enqueue for an upgrade
@@ -488,25 +491,35 @@ func (s *Service) RollbackUpgrade(ctx context.Context, id, confirmSlug string) e
 	if !inWindow {
 		return ErrRollbackWindowOver
 	}
-	// Billing doesn't follow a rollback (admin-triggered upgrades only): a
-	// running subscription would keep charging for a plan the project
-	// left. Same guard as RequestUpgrade.
+	// Billing: an admin-triggered upgrade has none, so a running
+	// subscription would keep charging for a plan the project left (same
+	// guard as RequestUpgrade). A paid upgrade's billing follows the
+	// rollback (billing.SwapBackAtRollback in the worker's transaction,
+	// then the billing sweep: Pro+ stopped, Pro restored, the payment
+	// refunded), once its swap is done; its own Pro+ subscription is the
+	// only one allowed.
+	var checkoutState, proPlusSub *string
+	if err := tx.QueryRow(ctx,
+		`SELECT c.state, c.pro_plus_subscription_id::text
+		   FROM public.project_upgrades u
+		   LEFT JOIN public.upgrade_checkouts c ON c.id = u.checkout_id
+		  WHERE u.id = $1`, id).Scan(&checkoutState, &proPlusSub); err != nil {
+		return fmt.Errorf("check checkout: %w", err)
+	}
+	paidUpgrade := checkoutState != nil
+	if paidUpgrade && *checkoutState != "done" {
+		return ErrRollbackBillingPending
+	}
 	var paying bool
 	if err := tx.QueryRow(ctx,
 		`SELECT EXISTS (SELECT 1 FROM public.subscriptions s
 		                  JOIN public.project_upgrades u ON u.project_id = s.project_id
-		                 WHERE u.id = $1 AND s.status IN ('incomplete', 'scheduled', 'active', 'past_due'))`,
-		id).Scan(&paying); err != nil {
+		                 WHERE u.id = $1 AND s.status IN ('incomplete', 'scheduled', 'active', 'past_due')
+		                   AND s.id IS DISTINCT FROM $2::uuid)`,
+		id, proPlusSub).Scan(&paying); err != nil {
 		return fmt.Errorf("check subscriptions: %w", err)
 	}
-	// A paid upgrade: its billing (Pro restored, the payment refunded)
-	// doesn't follow a rollback yet, also once its Pro+ subscription ended.
-	var paid bool
-	if err := tx.QueryRow(ctx,
-		`SELECT checkout_id IS NOT NULL FROM public.project_upgrades WHERE id = $1`, id).Scan(&paid); err != nil {
-		return fmt.Errorf("check checkout: %w", err)
-	}
-	if paying || paid {
+	if paying {
 		return ErrPayingProject
 	}
 	if _, err := tx.Exec(ctx,
