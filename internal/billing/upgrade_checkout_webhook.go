@@ -29,13 +29,14 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 			proSubID, payID    *string
 			invoiceID          *string
 			proPeriodEnd       *time.Time
+			refundedAt         *time.Time
 			amount             int
 		}
 		err := tx.QueryRow(ctx,
 			`SELECT state, from_plan, project_id::text, owner_id::text, pro_subscription_id::text,
-			        mollie_payment_id, invoice_id::text, pro_period_end, amount_cents
+			        mollie_payment_id, invoice_id::text, pro_period_end, amount_cents, refunded_at
 			   FROM public.upgrade_checkouts WHERE id = $1 FOR UPDATE`, checkoutID).
-			Scan(&c.state, &c.fromPlan, &c.projectID, &c.ownerID, &c.proSubID, &c.payID, &c.invoiceID, &c.proPeriodEnd, &c.amount)
+			Scan(&c.state, &c.fromPlan, &c.projectID, &c.ownerID, &c.proSubID, &c.payID, &c.invoiceID, &c.proPeriodEnd, &c.amount, &c.refundedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			slog.Warn("billing.upgrade_webhook.unknown_checkout", "checkout_id", checkoutID, "mollie_payment_id", payment.ID)
 			return nil
@@ -95,6 +96,11 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 					// (the bank returned the money).
 					next = "alert_chargeback"
 				}
+			case "rolled_back", "rollback_pending":
+				if chargedBack(payment) && (c.state == "rolled_back" || c.refundedAt != nil) {
+					// Refunded already, and now the bank returns it too.
+					next = "alert_chargeback_after_refund"
+				}
 			case "swap_pending", "done":
 				if chargedBack(payment) {
 					// After the move: the invoice is linked to the Pro+
@@ -117,10 +123,15 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 		case "refund_pending":
 			next = "refund"
 			return nil
-		case "swap_pending", "done":
+		case "swap_pending", "done", "reversed":
 			// A chargeback that was reversed (the merchant won): the
-			// invoice goes back to paid, like any other payment's.
+			// invoice goes back to paid, like any other payment's. For a
+			// reversed checkout (e.g. a rolled-back upgrade that was
+			// charged back) ops are told the payment is ours again.
 			next = "reversal_check"
+			if c.state == "reversed" {
+				next = "reversal_check_reversed"
+			}
 			return nil
 		default:
 			return nil // already handled
@@ -165,6 +176,9 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 	case "alert_chargeback":
 		s.alertOps("Chargeback on a Pro+ upgrade payment",
 			fmt.Sprintf("Upgrade checkout %s, payment %s was charged back while the project moves. If the move completes, its Pro+ subscription goes past due and ends like any dedicated plan unless the owner pays; if it fails, nothing is refunded.", checkoutID, payment.ID))
+	case "alert_chargeback_after_refund":
+		s.alertOps("Chargeback on a refunded Pro+ upgrade payment",
+			fmt.Sprintf("Upgrade checkout %s, payment %s was refunded after a rollback and has now been charged back too: dispute the chargeback in the Mollie dashboard (the refund is the evidence).", checkoutID, payment.ID))
 	case "chargeback_after_move":
 		// Errors make Mollie call again (nothing is written before the
 		// Mollie cancel in processChargeback).
@@ -174,6 +188,15 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 	case "reversal_check":
 		if _, err := s.processChargebackReversal(ctx, payment); err != nil {
 			return err
+		}
+	case "reversal_check_reversed":
+		handled, err := s.processChargebackReversal(ctx, payment)
+		if err != nil {
+			return err
+		}
+		if handled {
+			s.alertOps("Chargeback reversed on a reversed Pro+ upgrade",
+				fmt.Sprintf("Upgrade checkout %s, payment %s: the chargeback was reversed, so the payment is ours again. If the upgrade was rolled back, refund it (a rollback is refunded in full).", checkoutID, payment.ID))
 		}
 	case "start":
 		s.startPaidUpgrade(ctx, checkoutID)
@@ -248,6 +271,14 @@ func (s *Service) reverseCheckout(ctx context.Context, tx pgx.Tx, checkoutID str
 		checkoutID); err != nil {
 		return err
 	}
+	// A rollback's restored Pro (not restarted at Mollie): it runs to its
+	// renewal date, already paid for, and ends there.
+	if _, err := tx.Exec(ctx,
+		`UPDATE public.subscriptions SET canceled_at = COALESCE(canceled_at, now())
+		  WHERE id = (SELECT restored_pro_subscription_id FROM public.upgrade_checkouts WHERE id = $1)
+		    AND status = 'active' AND mollie_subscription_id IS NULL`, checkoutID); err != nil {
+		return err
+	}
 	if invoiceID == nil {
 		return nil
 	}
@@ -297,7 +328,8 @@ func (s *Service) startPaidUpgrade(ctx context.Context, checkoutID string) {
 	slog.Info("billing.upgrade.started", "checkout_id", checkoutID, "upgrade_id", upgradeID)
 }
 
-// refundUpgradeCheckout refunds a checkout in refund_pending in full, once:
+// refundUpgradeCheckout refunds a checkout in refund_pending (or, once its
+// rollback's Mollie steps are done, rollback_pending) in full, once:
 // the refund is created with an idempotency key per checkout and recorded
 // on the row; a recorded refund isn't repeated.
 func (s *Service) refundUpgradeCheckout(ctx context.Context, checkoutID string) error {
@@ -311,7 +343,7 @@ func (s *Service) refundUpgradeCheckout(ctx context.Context, checkoutID string) 
 	if err != nil {
 		return err
 	}
-	if state != "refund_pending" {
+	if state != "refund_pending" && state != "rollback_pending" {
 		return nil
 	}
 	if paymentID == nil {
@@ -364,7 +396,9 @@ func (s *Service) refundUpgradeCheckout(ctx context.Context, checkoutID string) 
 	return s.recordUpgradeRefund(ctx, checkoutID, refundID, refunded, invoiceID, projectID, reason, "")
 }
 
-// recordUpgradeRefund marks a checkout refunded (refundID nil: a refund we
+// recordUpgradeRefund marks a checkout refunded (a rollback's stays
+// rollback_pending until Pro is restored; finishRollback ends it) (refundID
+// nil: a refund we
 // didn't create, or whose id was lost) and alerts ops.
 func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, refundID *string, cents int,
 	invoiceID, projectID, reason *string, note string) error {
@@ -372,8 +406,9 @@ func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, re
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`UPDATE public.upgrade_checkouts
-			    SET state = 'refunded', refund_mollie_id = $2, refunded_cents = $3, refunded_at = now()
-			  WHERE id = $1 AND state = 'refund_pending'`, checkoutID, refundID, cents)
+			    SET state = CASE WHEN state = 'refund_pending' THEN 'refunded' ELSE state END,
+			        refund_mollie_id = $2, refunded_cents = $3, refunded_at = now()
+			  WHERE id = $1 AND (state = 'refund_pending' OR (state = 'rollback_pending' AND refunded_at IS NULL))`, checkoutID, refundID, cents)
 		if err != nil {
 			return err
 		}
@@ -414,6 +449,8 @@ func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, re
 //   - upgrading: the upgrade failed or was rolled back → refund in full;
 //   - swap_pending: the Mollie half of the subscription swap
 //     (finishUpgradeSwap); not done after an hour: alert ops (once);
+//   - rollback_pending: the Mollie half of a rollback (finishRollback):
+//     Pro+ stopped, Pro restored, the payment refunded; alert after an hour;
 //   - done (for 3 days): Pro renewals recorded after the swap finished
 //     (a renewal webhook that read the Pro row just before the cutover)
 //     are refunded;
@@ -425,9 +462,9 @@ func (s *Service) RunUpgradeBillingSweep(ctx context.Context) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, state, mollie_payment_id, created_at < now() - interval '15 minutes', expires_at < now(),
 		        (state = 'paid' AND paid_at <= now() - interval '30 minutes' AND paid_at > now() - interval '34 minutes')
-		        OR (state = 'swap_pending' AND updated_at <= now() - interval '60 minutes' AND updated_at > now() - interval '64 minutes')
+		        OR (state IN ('swap_pending', 'rollback_pending') AND updated_at <= now() - interval '60 minutes' AND updated_at > now() - interval '64 minutes')
 		   FROM public.upgrade_checkouts
-		  WHERE state IN ('open', 'paid', 'upgrading', 'swap_pending', 'refund_pending')
+		  WHERE state IN ('open', 'paid', 'upgrading', 'swap_pending', 'rollback_pending', 'refund_pending')
 		     OR (state = 'done' AND pro_subscription_id IS NOT NULL AND updated_at > now() - interval '3 days')
 		  ORDER BY created_at`)
 	if err != nil {
@@ -524,6 +561,14 @@ func (s *Service) RunUpgradeBillingSweep(ctx context.Context) {
 			}
 			if err := s.finishUpgradeSwap(ctx, it.id); err != nil {
 				slog.Error("billing.upgrade_sweep.swap_failed", "checkout_id", it.id, "error", err)
+			}
+		case "rollback_pending":
+			if it.stuck {
+				s.alertOps("Pro+ upgrade rollback billing not finished",
+					fmt.Sprintf("Upgrade checkout %s was rolled back an hour ago, but Pro+ hasn't been stopped, Pro restored or the payment refunded at Mollie (see billing.upgrade_sweep.rollback_failed).", it.id))
+			}
+			if err := s.finishRollback(ctx, it.id); err != nil {
+				slog.Error("billing.upgrade_sweep.rollback_failed", "checkout_id", it.id, "error", err)
 			}
 		case "done":
 			if err := s.refundLateProRenewals(ctx, it.id); err != nil {
