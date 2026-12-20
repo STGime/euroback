@@ -298,6 +298,107 @@ func TestUpgradeSwap_CutoverAndSweep(t *testing.T) {
 		}
 	})
 
+	t.Run("partly refunded by hand: Pro+ is still started", func(t *testing.T) {
+		svc, fake := upgradeService(t, pool, &stubUpgrades{})
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := paidUpgrade(t, svc, fake, fx, nil)
+		cutover(t, pool, id, fx.projectID, false)
+		var cents int
+		_ = pool.QueryRow(ctx, `SELECT amount_cents FROM public.upgrade_checkouts WHERE id = $1`, id).Scan(&cents)
+		setUpgradePayment(fake, fx, id, payID, cents, map[string]any{"amountRefunded": map[string]any{"value": "5.00", "currency": "EUR"}})
+		svc.RunUpgradeBillingSweep(ctx)
+		if v := readSwap(t, pool, id); v.checkoutState != "done" || v.proPlusMollie != "sub_new" {
+			t.Errorf("after a partial refund: %+v; want done with Pro+ started", v)
+		}
+	})
+
+	t.Run("refunded in full by hand, or no mandate: done, Pro+ not started (ops alerted)", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			extra map[string]any
+			nullM bool
+		}{
+			{"full refund", nil, false},
+			{"no mandate", map[string]any{"mandateId": ""}, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc, fake := upgradeService(t, pool, &stubUpgrades{})
+				fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+				id, payID := paidUpgrade(t, svc, fake, fx, nil)
+				cutover(t, pool, id, fx.projectID, false)
+				var cents int
+				_ = pool.QueryRow(ctx, `SELECT amount_cents FROM public.upgrade_checkouts WHERE id = $1`, id).Scan(&cents)
+				extra := tc.extra
+				if extra == nil {
+					value := fmt.Sprintf("%d.%02d", cents/100, cents%100)
+					extra = map[string]any{"amountRefunded": map[string]any{"value": value, "currency": "EUR"}}
+				}
+				setUpgradePayment(fake, fx, id, payID, cents, extra)
+				if tc.nullM {
+					if _, err := pool.Exec(ctx, `UPDATE public.upgrade_checkouts SET mollie_mandate_id = NULL WHERE id = $1`, id); err != nil {
+						t.Fatal(err)
+					}
+				}
+				svc.RunUpgradeBillingSweep(ctx)
+				if v := readSwap(t, pool, id); v.checkoutState != "done" || v.proPlusMollie != "" || len(fake.createdSubs) != 0 {
+					t.Errorf("%s: %+v, created %d; want done, Pro+ not started at Mollie", tc.name, v, len(fake.createdSubs))
+				}
+			})
+		}
+	})
+
+	t.Run("charged back while Pro+ is being created: cancelled at Mollie, past due", func(t *testing.T) {
+		svc, fake := upgradeService(t, pool, &stubUpgrades{})
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := paidUpgrade(t, svc, fake, fx, nil)
+		cutover(t, pool, id, fx.projectID, false)
+		var cents int
+		_ = pool.QueryRow(ctx, `SELECT amount_cents FROM public.upgrade_checkouts WHERE id = $1`, id).Scan(&cents)
+		value := fmt.Sprintf("%d.%02d", cents/100, cents%100)
+		// The fake holds its lock while serving, so the change is made
+		// directly on the map.
+		fake.onCreateSub = func() {
+			p := fake.payments[payID]
+			p["amountChargedBack"] = map[string]any{"value": value, "currency": "EUR"}
+		}
+		svc.RunUpgradeBillingSweep(ctx)
+		v := readSwap(t, pool, id)
+		if v.checkoutState != "done" || v.proPlusStatus != "past_due" || v.invoiceStatus != "charged_back" {
+			t.Errorf("after the race: %+v; want done, Pro+ past due, invoice charged back", v)
+		}
+		found := false
+		for _, c := range fake.canceledSubs {
+			found = found || c == "sub_new"
+		}
+		if !found {
+			t.Errorf("Mollie cancels = %v; want the new Pro+ subscription cancelled", fake.canceledSubs)
+		}
+	})
+
+	t.Run("a renewal whose period doesn't line up with the credited one is still refunded", func(t *testing.T) {
+		svc, fake := upgradeService(t, pool, &stubUpgrades{})
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, _ := paidUpgrade(t, svc, fake, fx, nil)
+		renewal := "tr_renew2_" + fx.projectID
+		// Paid after the upgrade payment, its period starting days before
+		// the end the quote used.
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO public.invoices (project_id, subscription_id, mollie_payment_id, amount_cents, status, paid_at,
+			     period_start, period_end, billed_to_user_id)
+			 SELECT $1, $2, $3, 2500, 'paid', now() + interval '1 minute', c.pro_period_end - interval '3 days',
+			        c.pro_period_end + interval '27 days', $4
+			   FROM public.upgrade_checkouts c WHERE c.id = $5`, fx.projectID, fx.proSubID, renewal, fx.owner, id); err != nil {
+			t.Fatal(err)
+		}
+		fake.setPayment(renewal, map[string]any{"status": "paid", "sequenceType": "recurring",
+			"amount": map[string]any{"value": "25.00", "currency": "EUR"}})
+		cutover(t, pool, id, fx.projectID, false)
+		svc.RunUpgradeBillingSweep(ctx)
+		if len(fake.refunded) != 1 || fake.refunded[0] != renewal {
+			t.Errorf("refunds = %v; want the renewal, not the credited invoice", fake.refunded)
+		}
+	})
+
 	t.Run("from Free: only the Pro+ row", func(t *testing.T) {
 		svc, fake := upgradeService(t, pool, &stubUpgrades{})
 		fx := seedUpgrade(t, pool, "free", 0)

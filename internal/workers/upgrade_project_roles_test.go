@@ -477,16 +477,25 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 			t.Errorf("Pro %s, checkout %s, Pro+ row %v; want canceled, swap_pending, a pro_plus row", proStatus, cState, plusPlan)
 		}
 
-		// A checkout that can't be swapped: nothing in the transaction
-		// happens and the cutover is retried (never live without billing).
+		// A checkout that can't be swapped (here: its payment is being
+		// refunded): nothing in the transaction happens and the upgrade
+		// fails cleanly, the project back on the shared cluster and
+		// unfrozen.
 		projectID2, upgradeID2, proSub2, checkoutID2 := paidCutover(t, "refund_pending")
-		mustExec(t, admin, `UPDATE projects SET plan = 'pro' WHERE id = $1`, projectID2)
-		if err := run(worker(developer, seams{}), upgradeID2); err == nil || !strings.Contains(err.Error(), "swap the subscriptions") {
-			t.Fatalf("Work: err = %v, want the swap's error", err)
+		var dbID2 string
+		if err := admin.QueryRow(ctx, `SELECT project_database_id FROM project_upgrades WHERE id = $1`, upgradeID2).Scan(&dbID2); err != nil {
+			t.Fatal(err)
 		}
-		state, _, plan, maintenance = read(t, projectID2, upgradeID2)
-		if state != "cutting_over" || plan != "pro" || !maintenance {
-			t.Errorf("state=%q plan=%q maintenance=%v; want cutting_over, pro, still frozen", state, plan, maintenance)
+		mustExec(t, admin, `UPDATE project_databases SET state = 'standby' WHERE id = $1`, dbID2)
+		mustExec(t, admin, `UPDATE project_upgrades SET copy_result = '{"schema": "copied"}' WHERE id = $1`, upgradeID2)
+		mustExec(t, admin, `UPDATE projects SET plan = 'pro' WHERE id = $1`, projectID2)
+		_ = run(worker(developer, seams{}), upgradeID2)
+		state, errText, plan, maintenance := read(t, projectID2, upgradeID2)
+		if state != "failed" || !strings.Contains(errText, "swap the subscriptions") || plan != "pro" || maintenance {
+			t.Errorf("state=%q error=%q plan=%q maintenance=%v; want failed by the swap, pro, unfrozen", state, errText, plan, maintenance)
+		}
+		if st, deleted := dbState(t, dbID2); !deleted || st != "deleting" {
+			t.Errorf("new database %s deleted=%v, want deleting", st, deleted)
 		}
 		if err := admin.QueryRow(ctx, `SELECT s.status, c.state FROM upgrade_checkouts c JOIN subscriptions s ON s.id = $2 WHERE c.id = $1`,
 			checkoutID2, proSub2).Scan(&proStatus, &cState); err != nil {

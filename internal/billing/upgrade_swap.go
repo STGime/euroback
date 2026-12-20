@@ -35,11 +35,32 @@ import (
 // (chargeback.go): the invoice is linked to the Pro+ row, which goes
 // past_due and, unless the owner pays, ends like any dedicated plan.
 
+// ErrSwapRefused: the checkout can't be swapped (it isn't upgrading any
+// more, its payer has no Mollie customer, another subscription bills the
+// project). Nothing in the cutover transaction happened; the upgrade
+// worker fails the upgrade cleanly (the project stays on the shared
+// cluster) instead of retrying with the project frozen.
+var ErrSwapRefused = errors.New("the subscriptions can't be swapped")
+
 // SwapSubscriptionsAtCutover closes the credited Pro subscription and opens
 // the Pro+ one for a paid upgrade, inside the cutover transaction (run as
 // eurobase_migrator). Idempotent: a checkout already swapped is left as it
-// is. Locks the checkout row first, then the subscriptions, like the
-// webhook and the cancel.
+// is. The caller locks the checkout row (LockUpgradeCheckout) and then the
+// project before calling it, the order the billing webhook uses; the
+// subscriptions come last.
+// LockUpgradeCheckout takes the checkout's row lock, first in the cutover
+// transaction (as the webhook, the cancel and RequestPaidUpgrade do).
+func LockUpgradeCheckout(ctx context.Context, tx pgx.Tx, checkoutID string) error {
+	var id string
+	if err := tx.QueryRow(ctx, `SELECT id FROM public.upgrade_checkouts WHERE id = $1 FOR UPDATE`, checkoutID).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: upgrade checkout %s is gone", ErrSwapRefused, checkoutID)
+		}
+		return fmt.Errorf("lock upgrade checkout %s: %w", checkoutID, err)
+	}
+	return nil
+}
+
 func SwapSubscriptionsAtCutover(ctx context.Context, tx pgx.Tx, checkoutID, projectID string) error {
 	var (
 		state, toPlan       string
@@ -61,13 +82,13 @@ func SwapSubscriptionsAtCutover(ctx context.Context, tx pgx.Tx, checkoutID, proj
 		return nil // an earlier attempt swapped
 	case "upgrading":
 	default:
-		return fmt.Errorf("upgrade checkout %s is %s, not upgrading", checkoutID, state)
+		return fmt.Errorf("%w: upgrade checkout %s is %s, not upgrading", ErrSwapRefused, checkoutID, state)
 	}
 	if cProjectID == nil || *cProjectID != projectID {
-		return fmt.Errorf("upgrade checkout %s isn't for project %s", checkoutID, projectID)
+		return fmt.Errorf("%w: upgrade checkout %s isn't for project %s", ErrSwapRefused, checkoutID, projectID)
 	}
 	if ownerID == nil || paidAt == nil {
-		return fmt.Errorf("upgrade checkout %s has no payer or payment time", checkoutID)
+		return fmt.Errorf("%w: upgrade checkout %s has no payer or payment time", ErrSwapRefused, checkoutID)
 	}
 	var customerID *string
 	if err := tx.QueryRow(ctx,
@@ -75,7 +96,7 @@ func SwapSubscriptionsAtCutover(ctx context.Context, tx pgx.Tx, checkoutID, proj
 		return fmt.Errorf("load the payer of checkout %s: %w", checkoutID, err)
 	}
 	if customerID == nil || *customerID == "" {
-		return fmt.Errorf("the payer of checkout %s has no Mollie customer", checkoutID)
+		return fmt.Errorf("%w: the payer of checkout %s has no Mollie customer", ErrSwapRefused, checkoutID)
 	}
 	// Paid until: the period the upgrade invoice records (set at payment).
 	periodEnd := addMonthClamped(*paidAt)
@@ -108,7 +129,7 @@ func SwapSubscriptionsAtCutover(ctx context.Context, tx pgx.Tx, checkoutID, proj
 		return fmt.Errorf("check subscriptions: %w", err)
 	}
 	if others > 0 {
-		return fmt.Errorf("project %s has %d other live subscription(s); the Pro+ one can't be opened", projectID, others)
+		return fmt.Errorf("%w: project %s has %d other live subscription(s)", ErrSwapRefused, projectID, others)
 	}
 	var proPlusID string
 	if err := tx.QueryRow(ctx,
@@ -183,6 +204,10 @@ func (s *Service) finishUpgradeSwap(ctx context.Context, checkoutID string) erro
 		return fmt.Errorf("read the upgrade payment: %w", err)
 	}
 	note := ""
+	fullyRefunded := alreadyRefunded(payment) || (payment.AmountRemaining != nil && payment.AmountRemaining.Cents() == 0)
+	if mandateID == nil && payment.MandateID != "" {
+		mandateID = &payment.MandateID
+	}
 	switch {
 	case chargedBack(payment):
 		// The standard path: the invoice (linked to the Pro+ row) is marked
@@ -191,11 +216,21 @@ func (s *Service) finishUpgradeSwap(ctx context.Context, checkoutID string) erro
 			return err
 		}
 		note = "the upgrade payment was charged back; no Pro+ subscription was started at Mollie"
-	case refundStarted(payment):
+	case fullyRefunded:
 		note = "the upgrade payment was refunded outside the checkout; no Pro+ subscription was started at Mollie"
 		s.alertOps("Pro+ upgrade payment refunded after the move",
 			fmt.Sprintf("Upgrade checkout %s (project %s): the payment was refunded at Mollie after the project moved. Its Pro+ subscription isn't charged: decide whether the project keeps Pro+.", checkoutID, *projectID))
+	case mandateID == nil:
+		note = "the upgrade payment left no mandate; no Pro+ subscription was started at Mollie"
+		s.alertOps("Pro+ subscription not started",
+			fmt.Sprintf("Upgrade checkout %s (project %s): the upgrade payment left no mandate, so the Pro+ subscription can't be started at Mollie. The project is paid until a month after the payment: ask the owner to set up a payment method.", checkoutID, *projectID))
 	default:
+		if refundStarted(payment) {
+			// A partial refund (e.g. a goodwill gesture): Pro+ is still
+			// charged from next month.
+			s.alertOps("Pro+ upgrade payment partly refunded",
+				fmt.Sprintf("Upgrade checkout %s (project %s): part of the upgrade payment was refunded at Mollie; the Pro+ subscription starts as usual.", checkoutID, *projectID))
+		}
 		var live bool
 		var held *string
 		if err := s.pool.QueryRow(ctx,
@@ -209,10 +244,10 @@ func (s *Service) finishUpgradeSwap(ctx context.Context, checkoutID string) erro
 				`SELECT mollie_customer_id FROM public.subscriptions WHERE id = $1`, *proPlusSubID).Scan(&customerID); err != nil {
 				return fmt.Errorf("read the Pro+ subscription's customer: %w", err)
 			}
-			if customerID == nil || mandateID == nil {
-				return fmt.Errorf("checkout %s has no customer or mandate for the Pro+ subscription", checkoutID)
+			if customerID == nil {
+				return fmt.Errorf("checkout %s has no customer for the Pro+ subscription", checkoutID)
 			}
-			subID, _, err := ensureRecurringSubscription(ctx, s.pool, s.client, s.alertOps, recurringSpec{
+			subID, adopted, err := ensureRecurringSubscription(ctx, s.pool, s.client, s.alertOps, recurringSpec{
 				rowID:          *proPlusSubID,
 				projectID:      *projectID,
 				customerID:     *customerID,
@@ -233,7 +268,18 @@ func (s *Service) finishUpgradeSwap(ctx context.Context, checkoutID string) erro
 				// time.
 				return nil
 			}
-			slog.Info("billing.upgrade.pro_plus_subscription_started", "checkout_id", checkoutID, "mollie_subscription_id", subID)
+			slog.Info("billing.upgrade.pro_plus_subscription_started", "checkout_id", checkoutID, "mollie_subscription_id", subID, "adopted", adopted)
+			// A chargeback that came in while it was being created found no
+			// Mollie subscription to stop: stop it here.
+			if again, gerr := s.client.GetPayment(ctx, *paymentID); gerr == nil && chargedBack(again) {
+				if _, cerr := s.client.CancelSubscription(ctx, *customerID, subID); cerr != nil && !errors.Is(cerr, mollie.ErrNotFound) {
+					return fmt.Errorf("cancel Pro+ subscription %s after a chargeback: %w", subID, cerr)
+				}
+				if _, err := s.processChargeback(ctx, again); err != nil {
+					return err
+				}
+				note = "the upgrade payment was charged back while the Pro+ subscription was being started; it was cancelled at Mollie"
+			}
 		}
 	}
 	tag, err := s.pool.Exec(ctx,
@@ -276,16 +322,18 @@ func (s *Service) cancelProAtMollie(ctx context.Context, proSubID string) error 
 // refundProRenewalsDuringMove refunds every Pro renewal recorded as paid
 // for a period after the one the credit was for (the move can take a
 // while, and Pro may renew meanwhile): the Pro+ payment already covers
-// that time. A renewal pays from the date it was due, the end of the
-// credited period (a day's slack for Mollie's Amsterdam dates); one
-// without a recorded period counts when it was recorded after the
-// upgrade payment.
+// that time. A renewal is a Pro invoice that isn't the credited period's
+// (period_end = pro_period_end) and either pays from about the end of the
+// credited period (a day's slack for Mollie's Amsterdam dates) or was
+// paid after the upgrade payment (5 minutes' slack for the clocks of the
+// gateway and the database).
 func (s *Service) refundProRenewalsDuringMove(ctx context.Context, checkoutID, projectID, proSubID string, proPeriodEnd *time.Time, paidAt time.Time) error {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, mollie_payment_id FROM public.invoices
 		  WHERE subscription_id = $1 AND status = 'paid' AND mollie_payment_id IS NOT NULL
+		    AND period_end IS DISTINCT FROM $2::timestamptz
 		    AND (($2::timestamptz IS NOT NULL AND period_start >= $2::timestamptz - interval '1 day')
-		         OR (period_start IS NULL AND created_at > $3))`, proSubID, proPeriodEnd, paidAt)
+		         OR paid_at > $3::timestamptz - interval '5 minutes')`, proSubID, proPeriodEnd, paidAt)
 	if err != nil {
 		return fmt.Errorf("list Pro renewals: %w", err)
 	}

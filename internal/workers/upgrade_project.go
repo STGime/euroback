@@ -556,15 +556,29 @@ func (w *UpgradeProjectWorker) cutover(ctx context.Context, logger *slog.Logger,
 	//    lock it: the credited Pro subscription is closed and the Pro+ one
 	//    opened in this transaction (billing.SwapSubscriptionsAtCutover);
 	//    the billing sweep then does the Mollie half.
+	swapErr := func(err error) error {
+		if errors.Is(err, billing.ErrSwapRefused) {
+			// Nothing in this transaction happened: the project is still
+			// on the shared cluster, so the upgrade can end cleanly (the
+			// billing sweep refunds or has already handled the payment).
+			return fmt.Errorf("%w: swap the subscriptions: %v", errBeforeRouting, err)
+		}
+		return fmt.Errorf("swap the subscriptions: %w", err)
+	}
 	err := w.inMigratorTx(ctx, func(tx pgx.Tx) error {
 		if row.checkoutID != "" {
-			if err := billing.SwapSubscriptionsAtCutover(ctx, tx, row.checkoutID, row.projectID); err != nil {
-				return fmt.Errorf("swap the subscriptions: %w", err)
+			if err := billing.LockUpgradeCheckout(ctx, tx, row.checkoutID); err != nil {
+				return swapErr(err)
 			}
 		}
 		var plan string
 		if err := tx.QueryRow(ctx, `SELECT plan FROM public.projects WHERE id = $1 FOR UPDATE`, row.projectID).Scan(&plan); err != nil {
 			return fmt.Errorf("lock project: %w", err)
+		}
+		if row.checkoutID != "" {
+			if err := billing.SwapSubscriptionsAtCutover(ctx, tx, row.checkoutID, row.projectID); err != nil {
+				return swapErr(err)
+			}
 		}
 		var state string
 		if err := tx.QueryRow(ctx,
