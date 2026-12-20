@@ -155,6 +155,13 @@ func (s *Service) processPaymentWebhook(ctx context.Context, paymentID string) e
 		"has_pending_project_id", payment.Metadata["pending_project_id"] != "",
 	)
 
+	// A payment through the upgrade checkout (upgrade_checkout.go): its
+	// own handler, before the generic chargeback path (its invoice isn't
+	// linked to a subscription until cutover).
+	if payment.Metadata["purpose"] == purposeUpgrade {
+		return s.processUpgradeWebhook(ctx, payment)
+	}
+
 	// A chargeback (or its reversal) on any of our payments: Mollie calls
 	// the webhook again with the payment still "paid" (chargeback.go).
 	if handled, err := s.processChargeback(ctx, payment); handled || err != nil {

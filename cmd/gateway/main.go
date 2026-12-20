@@ -48,6 +48,7 @@ import (
 	"github.com/eurobase/euroback/internal/tenantconn"
 	"github.com/eurobase/euroback/internal/tenantlogin"
 	"github.com/eurobase/euroback/internal/upgrade"
+	"github.com/eurobase/euroback/internal/upgradecopy"
 	"github.com/eurobase/euroback/internal/vault"
 	"github.com/eurobase/euroback/internal/workers"
 	"github.com/jackc/pgx/v5"
@@ -783,6 +784,9 @@ func main() {
 		// or everyone (proPlusCheckoutMode).
 		ProPlusCheckoutEnabled: proPlusOn,
 		ProPlusAllowlistOnly:   proPlusAllowlist,
+		// Paying to move an existing Free / Pro project to Pro+ (#685);
+		// off by default.
+		ProPlusUpgradeEnabled: os.Getenv("PRO_PLUS_UPGRADE_ENABLED") == "true",
 	}, billingEnabled).WithMetrics(metricsReg).WithStorage(s3Client).WithInvoiceMailer(emailService).WithDeveloperPool(developerPool).
 		WithOpsAlerts(os.Getenv("DISCORD_ALERTS_WEBHOOK"))
 	if billingEnabled {
@@ -884,6 +888,14 @@ func main() {
 	// tx. riverInsertOnly is the same client used for the drip enqueue
 	// above — see internal/upgrade for the state machine flow.
 	upgradeSvc := upgrade.NewService(developerPool, riverInsertOnly)
+	// Paid upgrades (#685): billing hands a paid checkout to the upgrade
+	// service; the sweep finishes what a webhook left half done. Runs
+	// whatever PRO_PLUS_UPGRADE_ENABLED says, so checkouts opened before
+	// it was switched off still finish.
+	billingSvc.WithUpgrades(paidUpgrades{upgradeSvc})
+	if billingEnabled {
+		billingSvc.StartUpgradeBillingSweep(ctx)
+	}
 
 	// Customer webhooks and function triggers (#845): the router's write
 	// paths enqueue deliveries on the project_events queue; the worker
@@ -894,9 +906,9 @@ func main() {
 
 	// ── Start HTTP server ──
 	srv := &http.Server{
-		Addr:         ":" + port,
-		Handler:      r,
-		ReadTimeout:  10 * time.Second,
+		Addr:        ":" + port,
+		Handler:     r,
+		ReadTimeout: 10 * time.Second,
 		// Above gateway.FunctionInvokeTimeout (70 s) so an edge-function
 		// invocation's answer is written; other requests end at the
 		// router's 30 s timeout (gateway.RequestTimeout).
@@ -1025,4 +1037,23 @@ func proPlusCheckoutMode(v string) (on, allowlistOnly bool) {
 		slog.Error("PRO_PLUS_CHECKOUT_ENABLED has an unknown value; Pro+ checkout stays off", "value", v)
 		return false, false
 	}
+}
+
+// paidUpgrades adapts upgrade.Service to billing.UpgradeRequester (billing
+// can't import upgrade).
+type paidUpgrades struct{ svc *upgrade.Service }
+
+func (p paidUpgrades) Preflight(ctx context.Context, projectID, toPlan string) ([]upgradecopy.Finding, error) {
+	return p.svc.Preflight(ctx, projectID, toPlan)
+}
+
+func (p paidUpgrades) RequestPaidUpgrade(ctx context.Context, checkoutID string) (string, bool, error) {
+	id, err := p.svc.RequestPaidUpgrade(ctx, checkoutID)
+	refuse := errors.Is(err, upgrade.ErrProjectNotFound) || errors.Is(err, upgrade.ErrAlreadyTeam) ||
+		errors.Is(err, upgrade.ErrUpgradeInFlight) || errors.Is(err, upgrade.ErrPayingProject)
+	return id, refuse, err
+}
+
+func (p paidUpgrades) UpgradeStateForCheckout(ctx context.Context, checkoutID string) (string, error) {
+	return p.svc.UpgradeStateForCheckout(ctx, checkoutID)
 }

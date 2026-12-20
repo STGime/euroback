@@ -297,6 +297,13 @@ func (s *Service) loadInvoiceData(ctx context.Context, invoiceID string) (Invoic
 			sum += l.AmountCents
 		}
 		if sum == amountCents {
+			// A charge line without its own period is for the invoice's
+			// period (lines are written once, before the payment sets it).
+			for i := range lines {
+				if lines[i].AmountCents > 0 && lines[i].PeriodFrom.IsZero() {
+					lines[i].PeriodFrom, lines[i].PeriodTo = periodFrom, periodTo
+				}
+			}
 			data.Lines = lines
 		} else {
 			// Never print a table that doesn't add up to the total: fall

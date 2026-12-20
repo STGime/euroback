@@ -206,6 +206,8 @@ type Service struct {
 	limits         LimitsChecker
 	// opsAlert posts billing alerts (chargebacks) to ops; nil = log only.
 	opsAlert func(title, description string)
+	// upgrades starts the upgrade a checkout paid for (WithUpgrades).
+	upgrades UpgradeRequester
 }
 
 // Config holds the settings CreateCheckout reads on every call.
@@ -243,6 +245,12 @@ type Config struct {
 	// project (renewal, subscribing again) is open to its owner either
 	// way.
 	ProPlusAllowlistOnly bool
+
+	// ProPlusUpgradeEnabled opens the upgrade checkout: paying to move an
+	// existing Free or Pro project onto its own database (Pro+, #685).
+	// PRO_PLUS_UPGRADE_ENABLED=true; off by default. Also needs
+	// ProPlusCheckoutOpenFor (the Pro+ allowlist applies).
+	ProPlusUpgradeEnabled bool
 }
 
 // NewService constructs the billing service. `enabled=false` makes
@@ -474,6 +482,11 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 	// database disagreeing. A dedicated-database plan is only for a
 	// project that already has its database, on that same plan.
 	if err := checkPlanFitsProject(planCode, projectPlan, hasDedicatedDB); err != nil {
+		return nil, err
+	}
+	// A paid upgrade not finished yet (upgrade_checkout.go): no other
+	// plan change meanwhile.
+	if err := s.refuseWhileUpgrading(ctx, projectID); err != nil {
 		return nil, err
 	}
 	// Paying for a dedicated-database plan on a project (a beta project

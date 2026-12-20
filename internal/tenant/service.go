@@ -1692,12 +1692,16 @@ func (s *TenantService) rateLimitsUnchanged(ctx context.Context, projectID strin
 }
 
 // upgradeRunning reports whether project_upgrades has a live row for the
-// project. project_upgrades is readable on the developer pool only (000117).
+// project, or a paid upgrade checkout isn't finished. project_upgrades is readable on the developer pool only (000117).
 func (s *TenantService) upgradeRunning(ctx context.Context, projectID string) (bool, error) {
 	var upgrading bool
 	err := s.upgradesPool().QueryRow(ctx,
 		`SELECT EXISTS (SELECT 1 FROM public.project_upgrades
-		  WHERE project_id = $1 AND state IN ('requested', 'provisioning', 'copying', 'cutting_over', 'rolling_back'))`,
+		  WHERE project_id = $1 AND state IN ('requested', 'provisioning', 'copying', 'cutting_over', 'rolling_back'))
+		     -- a paid upgrade not finished (upgrade_checkouts, 000191): its
+		     -- payment would be stranded with nothing to move
+		     OR EXISTS (SELECT 1 FROM public.upgrade_checkouts
+		  WHERE project_id = $1 AND state IN ('paid', 'upgrading', 'swap_pending', 'rollback_pending'))`,
 		projectID).Scan(&upgrading)
 	return upgrading, err
 }

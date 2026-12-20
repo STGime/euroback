@@ -42,6 +42,9 @@ func (s *Service) StartPayNow(ctx context.Context, userID, projectID string) (st
 	if err != nil {
 		return "", err
 	}
+	if err := s.refuseWhileUpgrading(ctx, projectID); err != nil {
+		return "", err
+	}
 	if ps.Status != "past_due" || ps.CanceledAt != nil || ps.MollieSubID == "" {
 		return "", ErrNotOverdue
 	}
@@ -416,6 +419,8 @@ func HandleStartPayNow(svc *Service) http.HandlerFunc {
 			switch {
 			case errors.Is(err, ErrNotOverdue):
 				writeJSONError(w, http.StatusConflict, "not_overdue", "this project has no overdue payment")
+			case errors.Is(err, ErrProjectUpgrading):
+				writeJSONError(w, http.StatusConflict, "project_upgrading", "the project is being upgraded; try again once the upgrade has finished")
 			case errors.Is(err, ErrBillingProfileRequired):
 				writeJSONError(w, http.StatusConflict, "billing_profile_required", "please add your billing details before continuing")
 			default:

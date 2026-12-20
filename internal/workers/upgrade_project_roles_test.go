@@ -685,4 +685,86 @@ func TestUpgradeWorker_ProductionRoles(t *testing.T) {
 			t.Error("the shared copy was dropped although the project doesn't run on its own database")
 		}
 	})
+
+	t.Run("paid upgrade: one per checkout, the credited Pro subscription is accepted, another one refuses", func(t *testing.T) {
+		svc := upgrade.NewService(developer, riverReady(t))
+		projectID, oldUpgrade, _ := newUpgrade(t, "failed", "pro_plus")
+		_ = oldUpgrade
+		var ownerID, subID, checkoutID string
+		if err := admin.QueryRow(ctx, `SELECT owner_id FROM projects WHERE id = $1`, projectID).Scan(&ownerID); err != nil {
+			t.Fatal(err)
+		}
+		if err := admin.QueryRow(ctx, `INSERT INTO subscriptions (project_id, plan, status) VALUES ($1, 'pro', 'active') RETURNING id`, projectID).Scan(&subID); err != nil {
+			t.Fatal(err)
+		}
+		if err := admin.QueryRow(ctx, `INSERT INTO upgrade_checkouts (project_id, owner_id, from_plan, to_plan, pro_subscription_id, price_cents, amount_cents, state)
+			VALUES ($1, $2, 'pro', 'pro_plus', $3, 5900, 5900, 'paid') RETURNING id`, projectID, ownerID, subID).Scan(&checkoutID); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			c := context.Background()
+			_, _ = admin.Exec(c, `DELETE FROM project_upgrades WHERE checkout_id = $1`, checkoutID)
+			_, _ = admin.Exec(c, `DELETE FROM upgrade_checkouts WHERE id = $1`, checkoutID)
+			_, _ = admin.Exec(c, `DELETE FROM subscriptions WHERE project_id = $1`, projectID)
+		})
+		// The admin path still refuses a paying project.
+		if _, err := svc.RequestUpgrade(ctx, projectID, "", "pro_plus"); !errors.Is(err, upgrade.ErrPayingProject) {
+			t.Errorf("admin upgrade of a paying project: err = %v, want ErrPayingProject", err)
+		}
+		// Two callers at once (the webhook and the sweep, two gateway pods):
+		// both get the same upgrade; neither sees "upgrade in flight" (which
+		// billing would take for a refusal and refund).
+		type res struct {
+			id  string
+			err error
+		}
+		results := make(chan res, 2)
+		for i := 0; i < 2; i++ {
+			go func() {
+				id, err := svc.RequestPaidUpgrade(ctx, checkoutID)
+				results <- res{id, err}
+			}()
+		}
+		r1, r2 := <-results, <-results
+		if r1.err != nil || r2.err != nil || r1.id == "" || r1.id != r2.id {
+			t.Fatalf("concurrent RequestPaidUpgrade: %+v, %+v; want the same upgrade twice", r1, r2)
+		}
+		id := r1.id
+		again, err := svc.RequestPaidUpgrade(ctx, checkoutID)
+		if err != nil || again != id || !jobQueued(t, "upgrade_project", id) {
+			t.Fatalf("second call: %q, %v; want the same upgrade %q with its job", again, err, id)
+		}
+		if st, err := svc.UpgradeStateForCheckout(ctx, checkoutID); err != nil || st != "requested" {
+			t.Errorf("state for checkout = %q, %v; want requested", st, err)
+		}
+		// The worker's checks accept the credited Pro subscription: the run
+		// gets past them and stops at provisioning (none in this test).
+		err = run(worker(developer, seams{}), id)
+		if err == nil || strings.Contains(err.Error(), "running subscription") {
+			t.Errorf("worker: err = %v; want it past the subscription check (stopped at provisioning)", err)
+		}
+
+		// Another subscription next to the credited one: refused.
+		projectID2, _, _ := newUpgrade(t, "failed", "pro_plus")
+		var owner2, sub2, checkout2 string
+		if err := admin.QueryRow(ctx, `SELECT owner_id FROM projects WHERE id = $1`, projectID2).Scan(&owner2); err != nil {
+			t.Fatal(err)
+		}
+		if err := admin.QueryRow(ctx, `INSERT INTO subscriptions (project_id, plan, status) VALUES ($1, 'pro', 'active') RETURNING id`, projectID2).Scan(&sub2); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, admin, `INSERT INTO subscriptions (project_id, plan, status) VALUES ($1, 'team', 'scheduled')`, projectID2)
+		if err := admin.QueryRow(ctx, `INSERT INTO upgrade_checkouts (project_id, owner_id, from_plan, to_plan, pro_subscription_id, price_cents, amount_cents, state)
+			VALUES ($1, $2, 'pro', 'pro_plus', $3, 5900, 5900, 'paid') RETURNING id`, projectID2, owner2, sub2).Scan(&checkout2); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			c := context.Background()
+			_, _ = admin.Exec(c, `DELETE FROM upgrade_checkouts WHERE id = $1`, checkout2)
+			_, _ = admin.Exec(c, `DELETE FROM subscriptions WHERE project_id = $1`, projectID2)
+		})
+		if _, err := svc.RequestPaidUpgrade(ctx, checkout2); !errors.Is(err, upgrade.ErrPayingProject) {
+			t.Errorf("with another subscription: err = %v, want ErrPayingProject", err)
+		}
+	})
 }

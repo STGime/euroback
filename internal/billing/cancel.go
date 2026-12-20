@@ -106,6 +106,54 @@ func (s *Service) CancelSubscription(ctx context.Context, userID, subscriptionID
 	if err != nil {
 		return nil, fmt.Errorf("load subscription %s: %w", subscriptionID, err)
 	}
+	// A paid upgrade not finished yet: cancelling Pro now would refund it
+	// on top of the credit the upgrade already gave. An upgrade checkout
+	// still waiting for its payment is given up here, so a payment that
+	// arrives after this cancel is refunded instead of starting the move.
+	// Locks in the webhook's order (checkout rows, then the subscription):
+	// whichever commits first decides, the other sees it.
+	if err := s.inTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx,
+			`SELECT state FROM public.upgrade_checkouts
+			  WHERE project_id = $1 AND state IN ('open', 'paid', 'upgrading', 'swap_pending', 'rollback_pending')
+			  ORDER BY id FOR UPDATE`, projectID)
+		if err != nil {
+			return err
+		}
+		busy, open := false, false
+		for rows.Next() {
+			var st string
+			if err := rows.Scan(&st); err != nil {
+				rows.Close()
+				return err
+			}
+			if st == "open" {
+				open = true
+			} else {
+				busy = true
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if busy {
+			return ErrProjectUpgrading
+		}
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM public.subscriptions WHERE id = $1 FOR UPDATE`, subscriptionID); err != nil {
+			return err
+		}
+		if open {
+			if _, err := tx.Exec(ctx,
+				`UPDATE public.upgrade_checkouts SET state = 'expired', error = 'the Pro subscription was cancelled'
+				  WHERE project_id = $1 AND state = 'open'`, projectID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
 
 	// Terminal states can't be re-canceled.
 	switch status {
@@ -195,6 +243,7 @@ func (s *Service) CancelSubscription(ctx context.Context, userID, subscriptionID
 		  WHERE i.project_id = $1
 		    AND i.status = 'paid'
 		    AND i.paid_at IS NOT NULL
+		    AND NOT EXISTS (SELECT 1 FROM public.upgrade_checkouts uc WHERE uc.invoice_id = i.id)
 		  ORDER BY i.paid_at DESC
 		  LIMIT 1`,
 		projectID,
@@ -438,6 +487,8 @@ func HandleCancelSubscription(svc *Service) http.HandlerFunc {
 				writeJSONError(w, http.StatusNotFound, "subscription_not_found", "subscription not found")
 			case errors.Is(err, ErrSubscriptionAlreadyClosed):
 				writeJSONError(w, http.StatusConflict, "already_closed", "subscription is already canceled or expired")
+			case errors.Is(err, ErrProjectUpgrading):
+				writeJSONError(w, http.StatusConflict, "project_upgrading", "the project is being upgraded; try again once the upgrade has finished")
 			case errors.Is(err, ErrInvalidPlan):
 				writeJSONError(w, http.StatusBadRequest, "invalid_mode", err.Error())
 			default:
