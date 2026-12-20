@@ -113,7 +113,7 @@ func renderUpgradeMail(kind upgradeMailKind, d upgradeMailData) (subject, body s
 		subject = fmt.Sprintf("Eurobase — moving %s to %s", d.projectName, PlanDisplayName(d.toPlan))
 		paras = []string{
 			fmt.Sprintf("Thanks for your payment of <strong>%s</strong>. We're now moving your project <strong>%s</strong> to %s, onto a database of its own.", formatEUR(d.amountCents, "EUR"), name, to),
-			"While its data is copied, usually a few minutes, the project pauses: its API answers 503 (\"maintenance\", retry shortly), the console can read but not change it, and functions and cron jobs wait. Nothing is lost; everything continues on the new database afterwards.",
+			"While its data is copied, usually a few minutes, the project pauses: its API answers 503 (\"maintenance\", retry shortly), the console can read but not change it, function calls fail with an error worth retrying, and cron runs that fall in that window are skipped. Your data is copied in full; everything continues on the new database afterwards.",
 			"We'll email you again when the move is done. If it can't be completed, nothing changes for your project and we refund the full payment.",
 		}
 	case upgradeMailDone:
@@ -127,7 +127,7 @@ func renderUpgradeMail(kind upgradeMailKind, d upgradeMailData) (subject, body s
 		if d.proPlusNextCharge != nil {
 			paras = append(paras, fmt.Sprintf("The next %s charge is on <strong>%s</strong>.", to, day(*d.proPlusNextCharge)))
 		}
-		paras = append(paras, "If something isn't right, write to us within 7 days: we can move the project back to its previous plan and refund the payment in full. Changes made since the move would be lost then.")
+		paras = append(paras, "If something isn't right, write to us within 7 days of the move: we can move the project back to its previous plan and refund the payment in full. Changes made since the move would be lost then.")
 	case upgradeMailRefunded:
 		subject = fmt.Sprintf("Eurobase — %s wasn't moved; payment refunded", d.projectName)
 		amount := d.refundedCents
@@ -136,15 +136,19 @@ func renderUpgradeMail(kind upgradeMailKind, d upgradeMailData) (subject, body s
 		}
 		paras = []string{
 			fmt.Sprintf("We couldn't move your project <strong>%s</strong> to %s this time, so we've refunded your payment of <strong>%s</strong>. It usually reaches your account within a few working days.", name, to, formatEUR(amount, "EUR")),
-			fmt.Sprintf("Your project stays on %s exactly as it was.", from),
+			"Nothing about your project has changed.",
 		}
 		if amount < d.amountCents {
-			paras[0] = fmt.Sprintf("We couldn't move your project <strong>%s</strong> to %s this time. <strong>%s</strong> of your payment of %s has been refunded so far; we'll refund the rest and let you know.", name, to, formatEUR(amount, "EUR"), formatEUR(d.amountCents, "EUR"))
+			paras[0] = fmt.Sprintf("We couldn't move your project <strong>%s</strong> to %s this time. <strong>%s</strong> of your payment of %s has been refunded so far; we'll refund the remaining %s separately.", name, to, formatEUR(amount, "EUR"), formatEUR(d.amountCents, "EUR"), formatEUR(d.amountCents-amount, "EUR"))
 		}
 	case upgradeMailRolledBack:
 		subject = fmt.Sprintf("Eurobase — %s is back on %s; payment refunded", d.projectName, PlanDisplayName(d.fromPlan))
+		refundedTxt := fmt.Sprintf("We've refunded your %s payment of <strong>%s</strong>; it usually reaches your account within a few working days.", to, formatEUR(d.amountCents, "EUR"))
+		if d.refundedCents > 0 && d.refundedCents < d.amountCents {
+			refundedTxt = fmt.Sprintf("<strong>%s</strong> of your %s payment of %s has been refunded so far; we'll refund the remaining %s separately.", formatEUR(d.refundedCents, "EUR"), to, formatEUR(d.amountCents, "EUR"), formatEUR(d.amountCents-d.refundedCents, "EUR"))
+		}
 		paras = []string{
-			fmt.Sprintf("As requested, your project <strong>%s</strong> is back on %s. We've refunded your %s payment of <strong>%s</strong>; it usually reaches your account within a few working days.", name, from, to, formatEUR(d.amountCents, "EUR")),
+			fmt.Sprintf("As requested, your project <strong>%s</strong> is back on %s. %s", name, from, refundedTxt),
 		}
 		if d.fromPlan == "pro" && d.restoredNextCharge != nil {
 			if d.restoredEnds {

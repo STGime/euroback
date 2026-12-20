@@ -304,7 +304,9 @@ func (s *Service) finishUpgradeSwap(ctx context.Context, checkoutID string) erro
 	}
 	if tag.RowsAffected() > 0 {
 		slog.Info("billing.upgrade.swap_done", "checkout_id", checkoutID, "project_id", *projectID, "note", note)
-		if !chargedBackNow {
+		// Not after a chargeback or a refund made outside the checkout:
+		// the mail's next charge and refund offer wouldn't hold.
+		if !chargedBackNow && !fullyRefunded {
 			s.sendUpgradeMail(ctx, checkoutID, upgradeMailDone)
 		}
 	}

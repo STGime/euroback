@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -17,14 +18,16 @@ func TestRenderUpgradeMail(t *testing.T) {
 		want    []string
 		not     []string
 	}{
-		{upgradeMailStarted, nil, "moving Shop <b> to Pro+", []string{"€44", "503", "refund the full payment"}, nil},
+		{upgradeMailStarted, nil, "moving Shop <b> to Pro+", []string{"€44", "503", "refund the full payment", "cron runs that fall in that window are skipped"}, []string{"Nothing is lost"}},
 		{upgradeMailDone, func(d upgradeMailData) upgradeMailData { d.proPlusNextCharge = &next; return d },
-			"now runs on Pro+", []string{"own database", "replaced by Pro+", "20 January 2027", "within 7 days"}, nil},
+			"now runs on Pro+", []string{"own database", "replaced by Pro+", "20 January 2027", "within 7 days of the move"}, nil},
 		{upgradeMailDone, func(d upgradeMailData) upgradeMailData { d.fromPlan = "free"; return d },
 			"now runs on Pro+", nil, []string{"replaced by", "next Pro+ charge"}},
-		{upgradeMailRefunded, nil, "wasn't moved; payment refunded", []string{"€44", "stays on Pro"}, nil},
+		{upgradeMailRefunded, nil, "wasn't moved; payment refunded", []string{"€44", "Nothing about your project has changed"}, nil},
 		{upgradeMailRefunded, func(d upgradeMailData) upgradeMailData { d.refundedCents = 2000; return d },
-			"wasn't moved", []string{"€20", "refund the rest"}, nil},
+			"wasn't moved", []string{"€20", "remaining €24"}, []string{"let you know"}},
+		{upgradeMailRolledBack, func(d upgradeMailData) upgradeMailData { d.refundedCents = 2000; return d },
+			"back on Pro", []string{"€20", "remaining €24"}, nil},
 		{upgradeMailRolledBack, func(d upgradeMailData) upgradeMailData { d.restoredNextCharge = &next; return d },
 			"back on Pro; payment refunded", []string{"€44", "continues as before", "20 January 2027"}, nil},
 		{upgradeMailRolledBack, func(d upgradeMailData) upgradeMailData {
@@ -122,8 +125,46 @@ func TestUpgradeMail_Sent(t *testing.T) {
 		svc.RunUpgradeBillingSweep(ctx)
 		svc.RunUpgradeBillingSweep(ctx)
 		got := subjects(mailer)
-		if len(got) != 2 || !strings.Contains(got[1], "payment refunded") {
+		if len(got) != 2 || !strings.Contains(got[1], "wasn't moved") {
 			t.Errorf("mails %v; want 'moving' then one refund mail", got)
+		}
+	})
+
+	t.Run("refused at the start: only the refund mail", func(t *testing.T) {
+		stub := &stubUpgrades{refuse: true}
+		svc, fake := upgradeService(t, pool, stub)
+		mailer := &fakeInvoiceMailer{}
+		svc.invoiceMailer = mailer
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		res, err := svc.StartUpgradeCheckout(ctx, fx.owner, fx.projectID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payID string
+		_ = pool.QueryRow(ctx, `SELECT mollie_payment_id FROM public.upgrade_checkouts WHERE id = $1`, res.CheckoutID).Scan(&payID)
+		setUpgradePayment(fake, fx, res.CheckoutID, payID, res.AmountCents, nil)
+		if err := svc.processPaymentWebhook(ctx, payID); err != nil {
+			t.Fatal(err)
+		}
+		if got := subjects(mailer); len(got) != 1 || !strings.Contains(got[0], "wasn't moved") {
+			t.Errorf("mails %v; want only the refund mail", got)
+		}
+	})
+
+	t.Run("refunded outside the checkout after the move: no done mail", func(t *testing.T) {
+		svc, fake := upgradeService(t, pool, &stubUpgrades{})
+		mailer := &fakeInvoiceMailer{}
+		svc.invoiceMailer = mailer
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := paidUpgrade(t, svc, fake, fx, nil)
+		cutover(t, pool, id, fx.projectID, false)
+		var cents int
+		_ = pool.QueryRow(ctx, `SELECT amount_cents FROM public.upgrade_checkouts WHERE id = $1`, id).Scan(&cents)
+		value := fmt.Sprintf("%d.%02d", cents/100, cents%100)
+		setUpgradePayment(fake, fx, id, payID, cents, map[string]any{"amountRefunded": map[string]any{"value": value, "currency": "EUR"}})
+		svc.RunUpgradeBillingSweep(ctx)
+		if got := subjects(mailer); len(got) != 1 {
+			t.Errorf("mails %v; want only the 'moving' mail", got)
 		}
 	})
 }

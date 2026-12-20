@@ -21,8 +21,7 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 	if checkoutID == "" {
 		return fmt.Errorf("upgrade payment %s has no upgrade_checkout_id", payment.ID)
 	}
-	var next string  // what to do after the commit: "start", "refund", ""
-	paidNow := false // this delivery moved the checkout to paid
+	var next string // what to do after the commit: "start", "refund", ""
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		var c struct {
 			state, fromPlan    string
@@ -165,7 +164,6 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 			}
 		}
 		next = "start"
-		paidNow = true
 		return nil
 	})
 	if err != nil {
@@ -201,9 +199,6 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 				fmt.Sprintf("Upgrade checkout %s, payment %s: the chargeback was reversed, so the payment is ours again. If the upgrade was rolled back, refund it (a rollback is refunded in full).", checkoutID, payment.ID))
 		}
 	case "start":
-		if paidNow {
-			s.sendUpgradeMail(ctx, checkoutID, upgradeMailStarted)
-		}
 		s.startPaidUpgrade(ctx, checkoutID)
 	case "refund":
 		if err := s.refundUpgradeCheckout(ctx, checkoutID); err != nil {
@@ -325,10 +320,16 @@ func (s *Service) startPaidUpgrade(ctx context.Context, checkoutID string) {
 		slog.Error("billing.upgrade.start_failed", "checkout_id", checkoutID, "error", err)
 		return
 	}
-	if _, err := s.pool.Exec(ctx,
-		`UPDATE public.upgrade_checkouts SET state = 'upgrading' WHERE id = $1 AND state = 'paid'`, checkoutID); err != nil {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE public.upgrade_checkouts SET state = 'upgrading' WHERE id = $1 AND state = 'paid'`, checkoutID)
+	if err != nil {
 		slog.Error("billing.upgrade.mark_upgrading_failed", "checkout_id", checkoutID, "error", err)
 		return
+	}
+	if tag.RowsAffected() > 0 {
+		// Once, when the upgrade has really started (never for a payment
+		// that is refunded instead).
+		s.sendUpgradeMail(ctx, checkoutID, upgradeMailStarted)
 	}
 	slog.Info("billing.upgrade.started", "checkout_id", checkoutID, "upgrade_id", upgradeID)
 }
