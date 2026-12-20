@@ -21,7 +21,8 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 	if checkoutID == "" {
 		return fmt.Errorf("upgrade payment %s has no upgrade_checkout_id", payment.ID)
 	}
-	var next string // what to do after the commit: "start", "refund", ""
+	var next string  // what to do after the commit: "start", "refund", ""
+	paidNow := false // this delivery moved the checkout to paid
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		var c struct {
 			state, fromPlan    string
@@ -164,6 +165,7 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 			}
 		}
 		next = "start"
+		paidNow = true
 		return nil
 	})
 	if err != nil {
@@ -199,6 +201,9 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 				fmt.Sprintf("Upgrade checkout %s, payment %s: the chargeback was reversed, so the payment is ours again. If the upgrade was rolled back, refund it (a rollback is refunded in full).", checkoutID, payment.ID))
 		}
 	case "start":
+		if paidNow {
+			s.sendUpgradeMail(ctx, checkoutID, upgradeMailStarted)
+		}
 		s.startPaidUpgrade(ctx, checkoutID)
 	case "refund":
 		if err := s.refundUpgradeCheckout(ctx, checkoutID); err != nil {
@@ -403,17 +408,19 @@ func (s *Service) refundUpgradeCheckout(ctx context.Context, checkoutID string) 
 func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, refundID *string, cents int,
 	invoiceID, projectID, reason *string, note string) error {
 	recorded := false
+	newState := ""
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx,
+		err := tx.QueryRow(ctx,
 			`UPDATE public.upgrade_checkouts
 			    SET state = CASE WHEN state = 'refund_pending' THEN 'refunded' ELSE state END,
 			        refund_mollie_id = $2, refunded_cents = $3, refunded_at = now()
-			  WHERE id = $1 AND (state = 'refund_pending' OR (state = 'rollback_pending' AND refunded_at IS NULL))`, checkoutID, refundID, cents)
+			  WHERE id = $1 AND (state = 'refund_pending' OR (state = 'rollback_pending' AND refunded_at IS NULL))
+			  RETURNING state`, checkoutID, refundID, cents).Scan(&newState)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // another caller recorded it
+		}
 		if err != nil {
 			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return nil // another caller recorded it
 		}
 		recorded = true
 		if invoiceID != nil {
@@ -437,6 +444,10 @@ func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, re
 		fmt.Sprintf("Upgrade checkout %s (project %s): %s refunded (%s).", checkoutID, strOr(projectID, "deleted"),
 			formatEUR(cents, "EUR"), why))
 	slog.Warn("billing.upgrade.refunded", "checkout_id", checkoutID, "refund_id", strOr(refundID, ""), "amount_cents", cents, "reason", why)
+	if newState == "refunded" {
+		// A rollback's refund is told in the rolled-back mail.
+		s.sendUpgradeMail(ctx, checkoutID, upgradeMailRefunded)
+	}
 	return nil
 }
 
