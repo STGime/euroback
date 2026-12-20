@@ -38,7 +38,7 @@ type UpgradeStatus struct {
 	Phase       string    `json:"phase"`
 	Step        string    `json:"step,omitempty"`
 	AmountCents int       `json:"amount_cents,omitempty"`
-	UpdatedAt   time.Time `json:"updated_at,omitempty"`
+	UpdatedAt   *time.Time `json:"updated_at,omitempty"`
 }
 
 // upgradeStatusRecent: how long a finished upgrade (done, refunded, failed
@@ -76,7 +76,7 @@ func (s *Service) UpgradeStatusFor(ctx context.Context, userID, projectID string
 	if err != nil {
 		return nil, err
 	}
-	st := &UpgradeStatus{AmountCents: amount, UpdatedAt: updated}
+	st := &UpgradeStatus{AmountCents: amount, UpdatedAt: &updated}
 	recent := time.Since(updated) < upgradeStatusRecent
 	switch state {
 	case "open":

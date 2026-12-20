@@ -47,12 +47,18 @@
 	}
 
 	async function loadStatus(): Promise<void> {
+		const prev = status?.phase;
 		try {
-			const prev = status?.phase;
 			status = await api.getUpgradeStatus(projectId);
-			if (prev && prev !== 'done' && status.phase === 'done') onMoved?.();
-		} catch {
-			status = null; // not the owner, or billing off: no card
+			// The plan changed: the page reloads the project.
+			if (prev && prev !== status.phase && (status.phase === 'done' || status.phase === 'moved_back')) onMoved?.();
+			if (prev !== status.phase && RUNNING.includes(status.phase)) error = null;
+		} catch (err) {
+			// Not the owner (404), billing off (503), no access (403): no
+			// card. Anything else (a blip, the gateway restarting): keep the
+			// last status and try again.
+			const gone = err instanceof APIError && [403, 404, 503].includes(err.status);
+			if (gone || status === null) status = null;
 		}
 		if (timer) clearTimeout(timer);
 		timer = null;
@@ -159,7 +165,12 @@
 			const res = await api.startUpgradeCheckout(projectId);
 			window.location.href = res.checkout_url;
 		} catch (err) {
-			error = err instanceof Error ? err.message : String(err);
+			if (err instanceof APIError && err.code === 'upgrade_checkout_in_flight') {
+				error = 'The payment page can’t be opened again: the payment is being processed or was cancelled. This card updates in a moment.';
+				void loadStatus();
+			} else {
+				error = err instanceof Error ? err.message : String(err);
+			}
 			resuming = false;
 		}
 	}
