@@ -11,6 +11,7 @@
 	import { onMount } from 'svelte';
 	import CancelSubscriptionModal from '$lib/CancelSubscriptionModal.svelte';
 	import BillingTestModeBanner from '$lib/BillingTestModeBanner.svelte';
+	import ProPlusUpgradeCard from '$lib/ProPlusUpgradeCard.svelte';
 
 	let projectId = $derived($page.params.id as string);
 
@@ -62,6 +63,8 @@
 	let successBanner = $derived($page.url.searchParams.get('status') === 'success');
 	let paymentMethodBanner = $derived($page.url.searchParams.get('status') === 'payment_method');
 	let payNowBanner = $derived($page.url.searchParams.get('status') === 'pay_now');
+	// Back from the billing-profile form on the way to the Pro+ upgrade.
+	let upgradeResume = $derived($page.url.searchParams.get('upgrade') === 'pro_plus');
 
 	// Gate the Upgrade CTA on a resolved probe. Failed probe →
 	// button disabled; the user can retry by refreshing.
@@ -771,6 +774,19 @@
 				<p class="mt-4 text-sm text-red-700">Couldn't start checkout: {checkoutError}</p>
 			{/if}
 		</div>
+
+		<!-- ── Move to Pro+ (paid upgrade) ────────────────────── -->
+		{#if project.plan === 'free' || project.plan === 'pro' || project.plan === 'pro_plus'}
+			{#key projectId}
+				<ProPlusUpgradeCard
+					{projectId}
+					plan={project.plan}
+					offer={!!billingConfig?.pro_plus_upgrade && project.status === 'active' && subscription?.status !== 'past_due'}
+					autoQuote={upgradeResume}
+					onMoved={refresh}
+				/>
+			{/key}
+		{/if}
 
 		<!-- ── Invoices scoped to this project ────────────────── -->
 		<div class="rounded-lg border border-gray-200 bg-white">

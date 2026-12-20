@@ -221,6 +221,14 @@ func (s *Service) StartUpgradeCheckout(ctx context.Context, userID, projectID st
 	if err := s.upgradeCheckoutOpen(ctx, userID); err != nil {
 		return nil, err
 	}
+	// A checkout this project already has open: hand back its payment
+	// page while it's still open (a double click, a reload, a closed
+	// tab), before the quote's checks: what changed since is checked again
+	// when the payment arrives (upgradeStillValid) and when the move starts
+	// (refunded in full if it can't).
+	if res, ok, err := s.reuseOpenUpgradeCheckout(ctx, userID, projectID); err != nil || ok {
+		return res, err
+	}
 	q, err := s.quoteUpgrade(ctx, userID, projectID, time.Now())
 	if err != nil {
 		return nil, err
@@ -233,11 +241,6 @@ func (s *Service) StartUpgradeCheckout(ctx context.Context, userID, projectID st
 	}
 	if err := s.requireProfile(ctx, userID); err != nil {
 		return nil, err
-	}
-	// A checkout this project already has open: hand back its payment
-	// page while it's still open (a double click, a reload).
-	if res, ok, err := s.reuseOpenUpgradeCheckout(ctx, projectID); err != nil || ok {
-		return res, err
 	}
 	var checkoutID string
 	err = s.pool.QueryRow(ctx,
@@ -335,14 +338,16 @@ func (s *Service) StartUpgradeCheckout(ctx context.Context, userID, projectID st
 // checkout while Mollie still shows it open. An open checkout without a
 // payment that is older than 5 minutes (a crash mid-checkout) is expired
 // so a new one can start.
-func (s *Service) reuseOpenUpgradeCheckout(ctx context.Context, projectID string) (*UpgradeCheckoutResult, bool, error) {
+func (s *Service) reuseOpenUpgradeCheckout(ctx context.Context, userID, projectID string) (*UpgradeCheckoutResult, bool, error) {
 	var id string
 	var paymentID *string
 	var amount int
 	var created time.Time
 	err := s.pool.QueryRow(ctx,
-		`SELECT id, mollie_payment_id, amount_cents, created_at FROM public.upgrade_checkouts
-		  WHERE project_id = $1 AND state = 'open'`, projectID).Scan(&id, &paymentID, &amount, &created)
+		`SELECT c.id, c.mollie_payment_id, c.amount_cents, c.created_at
+		   FROM public.upgrade_checkouts c
+		   JOIN public.projects p ON p.id = c.project_id AND p.owner_id = $2::uuid
+		  WHERE c.project_id = $1 AND c.state = 'open' AND c.owner_id = $2::uuid`, projectID, userID).Scan(&id, &paymentID, &amount, &created)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
