@@ -29,13 +29,14 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 			proSubID, payID    *string
 			invoiceID          *string
 			proPeriodEnd       *time.Time
+			refundedAt         *time.Time
 			amount             int
 		}
 		err := tx.QueryRow(ctx,
 			`SELECT state, from_plan, project_id::text, owner_id::text, pro_subscription_id::text,
-			        mollie_payment_id, invoice_id::text, pro_period_end, amount_cents
+			        mollie_payment_id, invoice_id::text, pro_period_end, amount_cents, refunded_at
 			   FROM public.upgrade_checkouts WHERE id = $1 FOR UPDATE`, checkoutID).
-			Scan(&c.state, &c.fromPlan, &c.projectID, &c.ownerID, &c.proSubID, &c.payID, &c.invoiceID, &c.proPeriodEnd, &c.amount)
+			Scan(&c.state, &c.fromPlan, &c.projectID, &c.ownerID, &c.proSubID, &c.payID, &c.invoiceID, &c.proPeriodEnd, &c.amount, &c.refundedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			slog.Warn("billing.upgrade_webhook.unknown_checkout", "checkout_id", checkoutID, "mollie_payment_id", payment.ID)
 			return nil
@@ -95,8 +96,8 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 					// (the bank returned the money).
 					next = "alert_chargeback"
 				}
-			case "rolled_back":
-				if chargedBack(payment) {
+			case "rolled_back", "rollback_pending":
+				if chargedBack(payment) && (c.state == "rolled_back" || c.refundedAt != nil) {
 					// Refunded already, and now the bank returns it too.
 					next = "alert_chargeback_after_refund"
 				}
@@ -122,10 +123,15 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 		case "refund_pending":
 			next = "refund"
 			return nil
-		case "swap_pending", "done":
+		case "swap_pending", "done", "reversed":
 			// A chargeback that was reversed (the merchant won): the
-			// invoice goes back to paid, like any other payment's.
+			// invoice goes back to paid, like any other payment's. For a
+			// reversed checkout (e.g. a rolled-back upgrade that was
+			// charged back) ops are told the payment is ours again.
 			next = "reversal_check"
+			if c.state == "reversed" {
+				next = "reversal_check_reversed"
+			}
 			return nil
 		default:
 			return nil // already handled
@@ -182,6 +188,15 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 	case "reversal_check":
 		if _, err := s.processChargebackReversal(ctx, payment); err != nil {
 			return err
+		}
+	case "reversal_check_reversed":
+		handled, err := s.processChargebackReversal(ctx, payment)
+		if err != nil {
+			return err
+		}
+		if handled {
+			s.alertOps("Chargeback reversed on a reversed Pro+ upgrade",
+				fmt.Sprintf("Upgrade checkout %s, payment %s: the chargeback was reversed, so the payment is ours again. If the upgrade was rolled back, refund it (a rollback is refunded in full).", checkoutID, payment.ID))
 		}
 	case "start":
 		s.startPaidUpgrade(ctx, checkoutID)
@@ -254,6 +269,14 @@ func (s *Service) reverseCheckout(ctx context.Context, tx pgx.Tx, checkoutID str
 	if _, err := tx.Exec(ctx,
 		`UPDATE public.upgrade_checkouts SET state = 'reversed', error = 'payment refunded or charged back' WHERE id = $1`,
 		checkoutID); err != nil {
+		return err
+	}
+	// A rollback's restored Pro (not restarted at Mollie): it runs to its
+	// renewal date, already paid for, and ends there.
+	if _, err := tx.Exec(ctx,
+		`UPDATE public.subscriptions SET canceled_at = COALESCE(canceled_at, now())
+		  WHERE id = (SELECT restored_pro_subscription_id FROM public.upgrade_checkouts WHERE id = $1)
+		    AND status = 'active' AND mollie_subscription_id IS NULL`, checkoutID); err != nil {
 		return err
 	}
 	if invoiceID == nil {

@@ -122,6 +122,16 @@ func TestUpgradeRollback_Billing(t *testing.T) {
 		if _, err := pool.Exec(ctx, `UPDATE public.subscriptions SET next_charge_at = next_charge_at + interval '1 month' WHERE id = $1`, fx.proSubID); err != nil {
 			t.Fatal(err)
 		}
+		renewal := "tr_rb_renew_" + fx.projectID
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO public.invoices (project_id, subscription_id, mollie_payment_id, amount_cents, status, paid_at,
+			     period_start, period_end, billed_to_user_id)
+			 SELECT $1, $2, $3, 2500, 'paid', now(), c.pro_period_end, c.pro_period_end + interval '1 month', $4
+			   FROM public.upgrade_checkouts c WHERE c.id = $5`, fx.projectID, fx.proSubID, renewal, fx.owner, id); err != nil {
+			t.Fatal(err)
+		}
+		fake.setPayment(renewal, map[string]any{"status": "paid", "sequenceType": "recurring",
+			"amount": map[string]any{"value": "25.00", "currency": "EUR"}})
 		cutover(t, pool, id, fx.projectID, false)
 		svc.RunUpgradeBillingSweep(ctx)
 		var amount int
@@ -161,11 +171,11 @@ func TestUpgradeRollback_Billing(t *testing.T) {
 		if amt["value"] != "25.00" || created[0]["startDate"] != mollieDate(oldNext) || meta["plan_code"] != "pro" || meta["subscription_id"] != v.restoredID {
 			t.Errorf("restored Pro = %v; want €25 from the old renewal date %s", created[0], mollieDate(oldNext))
 		}
-		if len(fake.refunded) != 1 || fake.refunded[0] != payID {
-			t.Errorf("refunds = %v, want the upgrade payment once", fake.refunded)
+		if len(fake.refunded) != 2 || fake.refunded[0] != renewal || fake.refunded[1] != payID {
+			t.Errorf("refunds = %v, want the renewal during the move, then the upgrade payment once", fake.refunded)
 		}
 		svc.RunUpgradeBillingSweep(ctx)
-		if len(fake.refunded) != 1 || len(fake.createdSubs) != createdBefore+1 {
+		if len(fake.refunded) != 2 || len(fake.createdSubs) != createdBefore+1 {
 			t.Errorf("second sweep did more: refunds %v, created %d", fake.refunded, len(fake.createdSubs))
 		}
 		// Settled: the project isn't busy any more.
@@ -216,6 +226,14 @@ func TestUpgradeRollback_Billing(t *testing.T) {
 		if len(fake.refunded) != 0 || len(fake.createdSubs) != createdBefore {
 			t.Errorf("refunds %v, created %d; want none", fake.refunded, len(fake.createdSubs)-createdBefore)
 		}
+		// The dispute is won: the invoice is paid again (ops told to refund).
+		setUpgradePayment(fake, fx, id, payID, cents, nil)
+		if err := svc.processPaymentWebhook(ctx, payID); err != nil {
+			t.Fatal(err)
+		}
+		if v := readRollback(t, pool, id); v.invoiceStatus != "paid" {
+			t.Errorf("after the reversal: invoice %s, want paid", v.invoiceStatus)
+		}
 	})
 
 	t.Run("partly charged back: no refund, Pro ends at its renewal date", func(t *testing.T) {
@@ -254,6 +272,53 @@ func TestUpgradeRollback_Billing(t *testing.T) {
 		v = readRollback(t, pool, id)
 		if v.checkoutState != "rolled_back" || v.restoredMollie == "" || len(fake.refunded) != 1 {
 			t.Errorf("after the retry: %+v, refunds %v; want rolled_back, Pro started, refunded once", v, fake.refunded)
+		}
+	})
+
+	t.Run("charged back after our refund: the owner keeps the restored Pro", func(t *testing.T) {
+		svc, fake := upgradeService(t, pool, &stubUpgrades{})
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := movedUpgrade(t, svc, fake, fx)
+		if err := rollBack(t, pool, id, fx.projectID, "pro", false); err != nil {
+			t.Fatal(err)
+		}
+		fake.failCreateSub = true
+		svc.RunUpgradeBillingSweep(ctx) // refunded, Pro not restarted yet
+		var cents int
+		_ = pool.QueryRow(ctx, `SELECT amount_cents FROM public.upgrade_checkouts WHERE id = $1`, id).Scan(&cents)
+		value := fmt.Sprintf("%d.%02d", cents/100, cents%100)
+		setUpgradePayment(fake, fx, id, payID, cents, map[string]any{
+			"amountRefunded":    map[string]any{"value": value, "currency": "EUR"},
+			"amountChargedBack": map[string]any{"value": value, "currency": "EUR"}})
+		if err := svc.processPaymentWebhook(ctx, payID); err != nil {
+			t.Fatal(err)
+		}
+		fake.failCreateSub = false
+		svc.RunUpgradeBillingSweep(ctx)
+		v := readRollback(t, pool, id)
+		if v.checkoutState != "rolled_back" || v.restoredCanceled || v.restoredMollie == "" || len(fake.refunded) != 1 {
+			t.Errorf("%+v, refunds %v; want rolled_back, Pro restarted, refunded once", v, fake.refunded)
+		}
+	})
+
+	t.Run("Mollie refuses to restart Pro for a day: Pro ends at its renewal date", func(t *testing.T) {
+		svc, fake := upgradeService(t, pool, &stubUpgrades{})
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, _ := movedUpgrade(t, svc, fake, fx)
+		if err := rollBack(t, pool, id, fx.projectID, "pro", false); err != nil {
+			t.Fatal(err)
+		}
+		fake.failCreateSub = true
+		svc.RunUpgradeBillingSweep(ctx)
+		if v := readRollback(t, pool, id); v.checkoutState != "rollback_pending" {
+			t.Fatalf("first failure: %s, want rollback_pending", v.checkoutState)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE public.upgrade_checkouts SET refunded_at = now() - interval '25 hours' WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		svc.RunUpgradeBillingSweep(ctx)
+		if v := readRollback(t, pool, id); v.checkoutState != "rolled_back" || !v.restoredCanceled || v.restoredMollie != "" {
+			t.Errorf("after a day: %+v; want rolled_back, Pro ending at its renewal date", v)
 		}
 	})
 
@@ -346,5 +411,20 @@ func TestUpgradeRollback_ProductionRoles(t *testing.T) {
 	svc.RunUpgradeBillingSweep(ctx)
 	if v := readRollback(t, admin, id); v.checkoutState != "rolled_back" || v.restoredStatus != "active" || v.restoredMollie == "" {
 		t.Errorf("with production roles: %+v; want rolled_back, Pro restored and started", v)
+	}
+	// The chargeback path on the gateway pool.
+	fx2 := seedUpgrade(t, admin, "pro", 20*24*time.Hour)
+	id2, pay2 := paidUpgrade(t, svc, fake, fx2, nil)
+	cutover(t, dev, id2, fx2.projectID, true)
+	svc.RunUpgradeBillingSweep(ctx)
+	if err := rollBack(t, dev, id2, fx2.projectID, "pro", true); err != nil {
+		t.Fatal(err)
+	}
+	var cents int
+	_ = admin.QueryRow(ctx, `SELECT amount_cents FROM public.upgrade_checkouts WHERE id = $1`, id2).Scan(&cents)
+	setUpgradePayment(fake, fx2, id2, pay2, cents, map[string]any{"amountChargedBack": map[string]any{"value": fmt.Sprintf("%d.%02d", cents/100, cents%100), "currency": "EUR"}})
+	svc.RunUpgradeBillingSweep(ctx)
+	if v := readRollback(t, admin, id2); v.checkoutState != "reversed" || !v.restoredCanceled {
+		t.Errorf("chargeback with production roles: %+v; want reversed, Pro ending", v)
 	}
 }

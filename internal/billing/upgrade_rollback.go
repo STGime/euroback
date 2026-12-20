@@ -189,8 +189,11 @@ func (s *Service) finishRollback(ctx context.Context, checkoutID string) error {
 	//    returned the money). The restored Pro keeps the period the
 	//    earlier Pro payment covered but isn't started at Mollie: it ends
 	//    at its renewal date (Free unless the owner subscribes again).
-	if chargedBack(payment) {
-		return s.rollbackChargedBack(ctx, checkoutID, *projectID, invoiceID, restoredID, payment)
+	//    After our refund was recorded, a chargeback is the bank paying
+	//    the money back a second time: the owner keeps the restored Pro
+	//    and ops dispute it (the webhook alerts them).
+	if chargedBack(payment) && refundedAt == nil {
+		return s.rollbackChargedBack(ctx, checkoutID, *projectID, invoiceID, payment)
 	}
 
 	// 3. The full refund first, so a problem restoring Pro never holds the
@@ -206,8 +209,9 @@ func (s *Service) finishRollback(ctx context.Context, checkoutID string) error {
 			return err
 		}
 		if st == "reversed" {
-			// Charged back while the refund was being made.
-			return s.endRestoredAtPeriodEnd(ctx, restoredID)
+			// Charged back while the refund was being made (the reverse
+			// also ended the restored Pro at its renewal date).
+			return nil
 		}
 	}
 
@@ -273,12 +277,26 @@ func (s *Service) finishRollback(ctx context.Context, checkoutID string) error {
 					idempotencyKey: "upgrade-rollback-pro:" + checkoutID,
 				})
 				if err != nil {
-					return err
+					// Refunded long ago and Mollie keeps refusing (e.g. a
+					// revoked mandate): stop trying; Pro runs to its
+					// renewal date and ends there.
+					if refundedAt == nil || time.Since(*refundedAt) < rollbackRestoreGiveUp {
+						return err
+					}
+					if eerr := s.endRestoredAtPeriodEnd(ctx, restoredID); eerr != nil {
+						return eerr
+					}
+					note = "Pro couldn't be restarted at Mollie (" + truncate(err.Error(), 200) + "); it ends at its renewal date"
+					s.alertOps("Restored Pro not started",
+						fmt.Sprintf("Upgrade checkout %s (project %s) was refunded a day ago, but Mollie keeps refusing to restart Pro (%v): Pro runs to its renewal date, then the project moves to Free unless the owner subscribes again.", checkoutID, *projectID, err))
+					subID = ""
 				}
-				if subID == "" {
+				if subID == "" && note == "" {
 					return nil // the row changed meanwhile: next sweep
 				}
-				slog.Info("billing.upgrade.pro_restored", "checkout_id", checkoutID, "mollie_subscription_id", subID, "start", start)
+				if subID != "" {
+					slog.Info("billing.upgrade.pro_restored", "checkout_id", checkoutID, "mollie_subscription_id", subID, "start", start)
+				}
 			}
 		}
 	}
@@ -294,13 +312,12 @@ func (s *Service) finishRollback(ctx context.Context, checkoutID string) error {
 // no refund, the checkout reversed, the invoice marked, the restored Pro
 // left to end at its renewal date, ops alerted (with what is still owed
 // when only part was charged back).
-func (s *Service) rollbackChargedBack(ctx context.Context, checkoutID, projectID string, invoiceID, restoredID *string, payment *mollie.Payment) error {
+func (s *Service) rollbackChargedBack(ctx context.Context, checkoutID, projectID string, invoiceID *string, payment *mollie.Payment) error {
+	// One transaction: the checkout reversed and the restored Pro ended
+	// (reverseCheckout does both).
 	if err := s.inTx(ctx, func(tx pgx.Tx) error {
 		return s.reverseCheckout(ctx, tx, checkoutID, invoiceID, payment)
 	}); err != nil {
-		return err
-	}
-	if err := s.endRestoredAtPeriodEnd(ctx, restoredID); err != nil {
 		return err
 	}
 	what := "in full"
@@ -323,6 +340,10 @@ func (s *Service) endRestoredAtPeriodEnd(ctx context.Context, restoredID *string
 		  WHERE id = $1 AND status = 'active' AND mollie_subscription_id IS NULL`, *restoredID)
 	return err
 }
+
+// rollbackRestoreGiveUp: how long after the refund the sweep keeps trying
+// to restart Pro at Mollie before letting it end at its renewal date.
+const rollbackRestoreGiveUp = 24 * time.Hour
 
 // mollieDate formats t as the yyyy-mm-dd Mollie reads in Amsterdam time.
 func mollieDate(t time.Time) string {
