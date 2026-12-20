@@ -112,11 +112,18 @@ func TestUpgradeRollback_Billing(t *testing.T) {
 	t.Run("from Pro: Pro+ stopped, Pro restored on its old renewal date, the payment refunded in full", func(t *testing.T) {
 		svc, fake := upgradeService(t, pool, &stubUpgrades{})
 		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := paidUpgrade(t, svc, fake, fx, nil)
+		// Pro renews during the move: the old row's next charge moves on a
+		// month (the renewal is refunded by the swap).
 		var oldNext time.Time
-		if err := pool.QueryRow(ctx, `SELECT next_charge_at FROM public.subscriptions WHERE id = $1`, fx.proSubID).Scan(&oldNext); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT pro_period_end FROM public.upgrade_checkouts WHERE id = $1`, id).Scan(&oldNext); err != nil {
 			t.Fatal(err)
 		}
-		id, payID := movedUpgrade(t, svc, fake, fx)
+		if _, err := pool.Exec(ctx, `UPDATE public.subscriptions SET next_charge_at = next_charge_at + interval '1 month' WHERE id = $1`, fx.proSubID); err != nil {
+			t.Fatal(err)
+		}
+		cutover(t, pool, id, fx.projectID, false)
+		svc.RunUpgradeBillingSweep(ctx)
 		var amount int
 		_ = pool.QueryRow(ctx, `SELECT amount_cents FROM public.upgrade_checkouts WHERE id = $1`, id).Scan(&amount)
 		canceledBefore, createdBefore := len(fake.canceledSubs), len(fake.createdSubs)
@@ -186,7 +193,7 @@ func TestUpgradeRollback_Billing(t *testing.T) {
 		}
 	})
 
-	t.Run("charged back before the rollback: no refund, the restored Pro is past due", func(t *testing.T) {
+	t.Run("charged back before the rollback: no refund, the restored Pro ends at its renewal date", func(t *testing.T) {
 		svc, fake := upgradeService(t, pool, &stubUpgrades{})
 		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
 		id, payID := movedUpgrade(t, svc, fake, fx)
@@ -203,11 +210,71 @@ func TestUpgradeRollback_Billing(t *testing.T) {
 		}
 		svc.RunUpgradeBillingSweep(ctx)
 		v := readRollback(t, pool, id)
-		if v.checkoutState != "reversed" || v.restoredStatus != "past_due" || v.invoiceStatus != "charged_back" || v.refundedCents != 0 {
-			t.Errorf("%+v; want reversed, Pro past due, invoice charged back, nothing refunded", v)
+		if v.checkoutState != "reversed" || v.restoredStatus != "active" || !v.restoredCanceled || v.invoiceStatus != "charged_back" || v.refundedCents != 0 {
+			t.Errorf("%+v; want reversed, Pro active until its renewal date (cancelled), invoice charged back, nothing refunded", v)
 		}
 		if len(fake.refunded) != 0 || len(fake.createdSubs) != createdBefore {
 			t.Errorf("refunds %v, created %d; want none", fake.refunded, len(fake.createdSubs)-createdBefore)
+		}
+	})
+
+	t.Run("partly charged back: no refund, Pro ends at its renewal date", func(t *testing.T) {
+		svc, fake := upgradeService(t, pool, &stubUpgrades{})
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := movedUpgrade(t, svc, fake, fx)
+		var cents int
+		_ = pool.QueryRow(ctx, `SELECT amount_cents FROM public.upgrade_checkouts WHERE id = $1`, id).Scan(&cents)
+		if err := rollBack(t, pool, id, fx.projectID, "pro", false); err != nil {
+			t.Fatal(err)
+		}
+		setUpgradePayment(fake, fx, id, payID, cents, map[string]any{"amountChargedBack": map[string]any{"value": "10.00", "currency": "EUR"}})
+		createdBefore := len(fake.createdSubs)
+		svc.RunUpgradeBillingSweep(ctx)
+		v := readRollback(t, pool, id)
+		if v.checkoutState != "reversed" || !v.restoredCanceled || len(fake.refunded) != 0 || len(fake.createdSubs) != createdBefore {
+			t.Errorf("%+v, refunds %v; want reversed, Pro ending, no refund, nothing started", v, fake.refunded)
+		}
+	})
+
+	t.Run("Pro can't be restarted at Mollie yet: the refund goes out anyway", func(t *testing.T) {
+		svc, fake := upgradeService(t, pool, &stubUpgrades{})
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := movedUpgrade(t, svc, fake, fx)
+		if err := rollBack(t, pool, id, fx.projectID, "pro", false); err != nil {
+			t.Fatal(err)
+		}
+		fake.failCreateSub = true
+		svc.RunUpgradeBillingSweep(ctx)
+		v := readRollback(t, pool, id)
+		if v.checkoutState != "rollback_pending" || v.invoiceStatus != "refunded" || len(fake.refunded) != 1 || fake.refunded[0] != payID {
+			t.Fatalf("after a failed restore: %+v, refunds %v; want refunded, still rollback_pending", v, fake.refunded)
+		}
+		fake.failCreateSub = false
+		svc.RunUpgradeBillingSweep(ctx)
+		v = readRollback(t, pool, id)
+		if v.checkoutState != "rolled_back" || v.restoredMollie == "" || len(fake.refunded) != 1 {
+			t.Errorf("after the retry: %+v, refunds %v; want rolled_back, Pro started, refunded once", v, fake.refunded)
+		}
+	})
+
+	t.Run("no mandate to restart Pro on: refunded, Pro ends at its renewal date", func(t *testing.T) {
+		svc, fake := upgradeService(t, pool, &stubUpgrades{})
+		fx := seedUpgrade(t, pool, "pro", 20*24*time.Hour)
+		id, payID := movedUpgrade(t, svc, fake, fx)
+		if err := rollBack(t, pool, id, fx.projectID, "pro", false); err != nil {
+			t.Fatal(err)
+		}
+		var cents int
+		_ = pool.QueryRow(ctx, `SELECT amount_cents FROM public.upgrade_checkouts WHERE id = $1`, id).Scan(&cents)
+		setUpgradePayment(fake, fx, id, payID, cents, map[string]any{"mandateId": ""})
+		if _, err := pool.Exec(ctx, `UPDATE public.upgrade_checkouts SET mollie_mandate_id = NULL WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		createdBefore := len(fake.createdSubs)
+		svc.RunUpgradeBillingSweep(ctx)
+		v := readRollback(t, pool, id)
+		if v.checkoutState != "rolled_back" || !v.restoredCanceled || v.invoiceStatus != "refunded" || len(fake.createdSubs) != createdBefore {
+			t.Errorf("%+v; want rolled_back, refunded, Pro ending at its renewal date, nothing started", v)
 		}
 	})
 

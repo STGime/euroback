@@ -21,13 +21,16 @@ import (
 //     next charge on the original renewal date; cancelled at period end if
 //     the owner had cancelled Pro+), the checkout goes rollback_pending.
 //  2. finishRollback, from the billing sweep: Pro+ cancelled at Mollie, the
-//     restored Pro subscription created at Mollie (on the mandate the old
-//     Pro subscription used), the upgrade payment refunded in full
-//     (refundUpgradeCheckout), the checkout rolled_back.
+//     upgrade payment refunded in full (refundUpgradeCheckout; first, so
+//     nothing else holds it back), the restored Pro subscription created
+//     at Mollie (on the mandate the old Pro subscription used, from its
+//     renewal date), the checkout rolled_back.
 //
-// A payment that was charged back gets no refund (the bank returned it) and
-// no Pro subscription at Mollie: the restored Pro row goes past due, so the
-// usual grace (Pay now, else Free) follows, and ops are alerted.
+// A payment that was charged back (in full or in part) gets no refund (the
+// bank returned it; ops refund any rest by hand) and Pro isn't restarted
+// at Mollie: the restored Pro row runs to its renewal date, which the
+// earlier Pro payment covered, then ends (Free unless the owner subscribes
+// again). The same when no mandate is left to charge Pro on.
 
 // SwapBackAtRollback undoes a paid upgrade's subscription swap inside the
 // rollback transaction (run as eurobase_migrator). The caller locks the
@@ -90,8 +93,11 @@ func SwapBackAtRollback(ctx context.Context, tx pgx.Tx, checkoutID, projectID st
 	if others > 0 {
 		return fmt.Errorf("%w: project %s has %d other live subscription(s)", ErrSwapRefused, projectID, others)
 	}
+	if fromPlan == "pro" && proSubID == nil {
+		return fmt.Errorf("%w: the credited Pro subscription of checkout %s is gone", ErrSwapRefused, checkoutID)
+	}
 	var restoredID *string
-	if fromPlan == "pro" && proSubID != nil {
+	if fromPlan == "pro" {
 		var (
 			price               int
 			customer            *string
@@ -105,7 +111,9 @@ func SwapBackAtRollback(ctx context.Context, tx pgx.Tx, checkoutID, projectID st
 			Scan(&price, &customer, &nextCharge, &started, &proPeriodEnd); err != nil {
 			return fmt.Errorf("read the credited Pro subscription: %w", err)
 		}
-		if nextCharge == nil {
+		// The credited period's end: the old row's next charge may have
+		// moved on with a renewal during the move (refunded since).
+		if proPeriodEnd != nil {
 			nextCharge = proPeriodEnd
 		}
 		var id string
@@ -120,6 +128,12 @@ func SwapBackAtRollback(ctx context.Context, tx pgx.Tx, checkoutID, projectID st
 			return fmt.Errorf("restore the Pro subscription: %w", err)
 		}
 		restoredID = &id
+	}
+	// The end of Pro+ (an immediate cancel) may have suspended the project
+	// for deletion as a dedicated plan; back on its old plan that no
+	// longer applies.
+	if err := reactivateAfterPlanEnd(ctx, tx, projectID); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE public.upgrade_checkouts
@@ -140,15 +154,16 @@ func (s *Service) finishRollback(ctx context.Context, checkoutID string) error {
 		proSubID, proPlusSubID *string
 		restoredID             *string
 		projectName            string
+		refundedAt             *time.Time
 	)
 	err := s.pool.QueryRow(ctx,
 		`SELECT c.state, c.project_id::text, c.mollie_payment_id, c.invoice_id::text, c.mollie_mandate_id,
 		        c.pro_subscription_id::text, c.pro_plus_subscription_id::text, c.restored_pro_subscription_id::text,
-		        coalesce(p.name, '')
+		        coalesce(p.name, ''), c.refunded_at
 		   FROM public.upgrade_checkouts c
 		   LEFT JOIN public.projects p ON p.id = c.project_id
 		  WHERE c.id = $1`, checkoutID).
-		Scan(&state, &projectID, &paymentID, &invoiceID, &mandateID, &proSubID, &proPlusSubID, &restoredID, &projectName)
+		Scan(&state, &projectID, &paymentID, &invoiceID, &mandateID, &proSubID, &proPlusSubID, &restoredID, &projectName, &refundedAt)
 	if err != nil {
 		return fmt.Errorf("load checkout: %w", err)
 	}
@@ -170,47 +185,35 @@ func (s *Service) finishRollback(ctx context.Context, checkoutID string) error {
 	if err != nil {
 		return fmt.Errorf("read the upgrade payment: %w", err)
 	}
-	if chargedBack(payment) && chargedBackCents(payment) >= payment.Amount.Cents() {
-		// 2a. The bank returned the payment: no refund, and Pro isn't
-		//     started at Mollie. The restored Pro row goes past due (Pay
-		//     now, else Free after the grace), like a Pro chargeback.
-		pastDue := false
-		if err := s.inTx(ctx, func(tx pgx.Tx) error {
-			if restoredID != nil {
-				tag, err := tx.Exec(ctx,
-					`UPDATE public.subscriptions SET status = 'past_due', past_due_since = COALESCE(past_due_since, now())
-					  WHERE id = $1 AND status = 'active' AND canceled_at IS NULL`, *restoredID)
-				if err != nil {
-					return err
-				}
-				pastDue = tag.RowsAffected() > 0
-			}
-			if _, err := tx.Exec(ctx,
-				`UPDATE public.upgrade_checkouts SET state = 'reversed', error = 'rolled back; the payment was charged back' WHERE id = $1 AND state = 'rollback_pending'`,
-				checkoutID); err != nil {
-				return err
-			}
-			if invoiceID != nil {
-				if _, err := tx.Exec(ctx,
-					`UPDATE public.invoices SET status = 'charged_back', charged_back_at = COALESCE(charged_back_at, now())
-					  WHERE id = $1 AND status IN ('pending', 'paid')`, *invoiceID); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if pastDue {
-			sendPaymentProblemMailForRow(ctx, s.pool, s.invoiceMailer, *restoredID, paymentProblemChargedBack)
-		}
-		s.alertOps("Rolled-back Pro+ upgrade was charged back",
-			fmt.Sprintf("Upgrade checkout %s (project %s) was rolled back and its payment charged back: nothing was refunded; the restored Pro subscription is past due (the owner can use Pay now, else the project moves to Free after the grace).", checkoutID, *projectID))
-		return nil
+	// 2. Charged back (in full or in part): nothing is refunded (the bank
+	//    returned the money). The restored Pro keeps the period the
+	//    earlier Pro payment covered but isn't started at Mollie: it ends
+	//    at its renewal date (Free unless the owner subscribes again).
+	if chargedBack(payment) {
+		return s.rollbackChargedBack(ctx, checkoutID, *projectID, invoiceID, restoredID, payment)
 	}
 
-	// 2b. Restore Pro at Mollie, on the mandate the old Pro subscription
-	//     used (else the upgrade payment's).
+	// 3. The full refund first, so a problem restoring Pro never holds the
+	//    owner's money back (refundUpgradeCheckout: once, recorded; a
+	//    partial refund made elsewhere is noted for ops). The checkout
+	//    stays rollback_pending until Pro is restored.
+	if refundedAt == nil {
+		if err := s.refundUpgradeCheckout(ctx, checkoutID); err != nil {
+			return err
+		}
+		var st string
+		if err := s.pool.QueryRow(ctx, `SELECT state FROM public.upgrade_checkouts WHERE id = $1`, checkoutID).Scan(&st); err != nil {
+			return err
+		}
+		if st == "reversed" {
+			// Charged back while the refund was being made.
+			return s.endRestoredAtPeriodEnd(ctx, restoredID)
+		}
+	}
+
+	// 4. Restore Pro at Mollie, on the mandate the old Pro subscription
+	//    used (else the upgrade payment's).
+	note := ""
 	if restoredID != nil {
 		var (
 			live       bool
@@ -226,11 +229,8 @@ func (s *Service) finishRollback(ctx context.Context, checkoutID string) error {
 			return fmt.Errorf("read the restored Pro subscription: %w", err)
 		}
 		if live && held == nil {
-			if customerID == nil {
-				return fmt.Errorf("the restored Pro subscription of checkout %s has no customer", checkoutID)
-			}
 			mandate := ""
-			if proSubID != nil {
+			if proSubID != nil && customerID != nil {
 				var oldSub *string
 				if err := s.pool.QueryRow(ctx, `SELECT mollie_subscription_id FROM public.subscriptions WHERE id = $1`, *proSubID).Scan(&oldSub); err == nil && oldSub != nil {
 					if sub, gerr := s.client.GetSubscription(ctx, *customerID, *oldSub); gerr == nil {
@@ -241,41 +241,87 @@ func (s *Service) finishRollback(ctx context.Context, checkoutID string) error {
 			if mandate == "" && mandateID != nil {
 				mandate = *mandateID
 			}
-			if mandate == "" && payment.MandateID != "" {
+			if mandate == "" {
 				mandate = payment.MandateID
 			}
-			start := mollie.TodayInAmsterdam(time.Now())
-			if nextCharge != nil {
-				if d := mollieDate(*nextCharge); d > start {
-					start = d
+			if customerID == nil || mandate == "" {
+				// Nothing to charge Pro on: it runs to its renewal date and
+				// ends there (Free unless the owner subscribes again).
+				if err := s.endRestoredAtPeriodEnd(ctx, restoredID); err != nil {
+					return err
 				}
+				note = "the restored Pro subscription has no payment method; it ends at its renewal date"
+				s.alertOps("Restored Pro not started",
+					fmt.Sprintf("Upgrade checkout %s (project %s) was rolled back and refunded, but no mandate was found to restart Pro at Mollie: Pro runs to its renewal date, then the project moves to Free unless the owner subscribes again.", checkoutID, *projectID))
+			} else {
+				start := mollie.TodayInAmsterdam(time.Now())
+				if nextCharge != nil {
+					if d := mollieDate(*nextCharge); d > start {
+						start = d
+					}
+				}
+				subID, _, err := ensureRecurringSubscription(ctx, s.pool, s.client, s.alertOps, recurringSpec{
+					rowID:          *restoredID,
+					projectID:      *projectID,
+					customerID:     *customerID,
+					plan:           "pro",
+					priceCents:     price,
+					mandateID:      mandate,
+					webhookURL:     fmt.Sprintf("%s/platform/billing/webhook", s.config.WebhookBaseURL),
+					description:    fmt.Sprintf("Eurobase %s — %s", PlanDisplayName("pro"), projectName),
+					startDate:      start,
+					idempotencyKey: "upgrade-rollback-pro:" + checkoutID,
+				})
+				if err != nil {
+					return err
+				}
+				if subID == "" {
+					return nil // the row changed meanwhile: next sweep
+				}
+				slog.Info("billing.upgrade.pro_restored", "checkout_id", checkoutID, "mollie_subscription_id", subID, "start", start)
 			}
-			subID, _, err := ensureRecurringSubscription(ctx, s.pool, s.client, s.alertOps, recurringSpec{
-				rowID:          *restoredID,
-				projectID:      *projectID,
-				customerID:     *customerID,
-				plan:           "pro",
-				priceCents:     price,
-				mandateID:      mandate,
-				webhookURL:     fmt.Sprintf("%s/platform/billing/webhook", s.config.WebhookBaseURL),
-				description:    fmt.Sprintf("Eurobase %s — %s", PlanDisplayName("pro"), projectName),
-				startDate:      start,
-				idempotencyKey: "upgrade-rollback-pro:" + checkoutID,
-			})
-			if err != nil {
-				return err
-			}
-			if subID == "" {
-				return nil // the row changed meanwhile: next sweep
-			}
-			slog.Info("billing.upgrade.pro_restored", "checkout_id", checkoutID, "mollie_subscription_id", subID, "start", start)
 		}
 	}
+	if _, err := s.pool.Exec(ctx,
+		`UPDATE public.upgrade_checkouts SET state = 'rolled_back', error = coalesce(nullif($2, ''), error)
+		  WHERE id = $1 AND state = 'rollback_pending' AND refunded_at IS NOT NULL`, checkoutID, note); err != nil {
+		return fmt.Errorf("mark checkout rolled back: %w", err)
+	}
+	return nil
+}
 
-	// 3. The full refund (refundUpgradeCheckout: once, recorded; a partial
-	//    refund made elsewhere is noted for ops). rollback_pending →
-	//    rolled_back.
-	return s.refundUpgradeCheckout(ctx, checkoutID)
+// rollbackChargedBack settles a rollback whose payment was charged back:
+// no refund, the checkout reversed, the invoice marked, the restored Pro
+// left to end at its renewal date, ops alerted (with what is still owed
+// when only part was charged back).
+func (s *Service) rollbackChargedBack(ctx context.Context, checkoutID, projectID string, invoiceID, restoredID *string, payment *mollie.Payment) error {
+	if err := s.inTx(ctx, func(tx pgx.Tx) error {
+		return s.reverseCheckout(ctx, tx, checkoutID, invoiceID, payment)
+	}); err != nil {
+		return err
+	}
+	if err := s.endRestoredAtPeriodEnd(ctx, restoredID); err != nil {
+		return err
+	}
+	what := "in full"
+	if cb, total := chargedBackCents(payment), payment.Amount.Cents(); cb < total {
+		what = fmt.Sprintf("in part (%s of %s): refund the other %s by hand", formatEUR(cb, "EUR"), formatEUR(total, "EUR"), formatEUR(total-cb, "EUR"))
+	}
+	s.alertOps("Rolled-back Pro+ upgrade was charged back",
+		fmt.Sprintf("Upgrade checkout %s (project %s) was rolled back and its payment charged back %s. Nothing was refunded; the restored Pro runs to its renewal date and isn't restarted at Mollie.", checkoutID, projectID, what))
+	return nil
+}
+
+// endRestoredAtPeriodEnd marks a restored Pro row cancelled at period end
+// (the downgrade sweep moves the project to Free at its renewal date).
+func (s *Service) endRestoredAtPeriodEnd(ctx context.Context, restoredID *string) error {
+	if restoredID == nil {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx,
+		`UPDATE public.subscriptions SET canceled_at = COALESCE(canceled_at, now())
+		  WHERE id = $1 AND status = 'active' AND mollie_subscription_id IS NULL`, *restoredID)
+	return err
 }
 
 // mollieDate formats t as the yyyy-mm-dd Mollie reads in Amsterdam time.

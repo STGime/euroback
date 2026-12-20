@@ -95,6 +95,11 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 					// (the bank returned the money).
 					next = "alert_chargeback"
 				}
+			case "rolled_back":
+				if chargedBack(payment) {
+					// Refunded already, and now the bank returns it too.
+					next = "alert_chargeback_after_refund"
+				}
 			case "swap_pending", "done":
 				if chargedBack(payment) {
 					// After the move: the invoice is linked to the Pro+
@@ -165,6 +170,9 @@ func (s *Service) processUpgradeWebhook(ctx context.Context, payment *mollie.Pay
 	case "alert_chargeback":
 		s.alertOps("Chargeback on a Pro+ upgrade payment",
 			fmt.Sprintf("Upgrade checkout %s, payment %s was charged back while the project moves. If the move completes, its Pro+ subscription goes past due and ends like any dedicated plan unless the owner pays; if it fails, nothing is refunded.", checkoutID, payment.ID))
+	case "alert_chargeback_after_refund":
+		s.alertOps("Chargeback on a refunded Pro+ upgrade payment",
+			fmt.Sprintf("Upgrade checkout %s, payment %s was refunded after a rollback and has now been charged back too: dispute the chargeback in the Mollie dashboard (the refund is the evidence).", checkoutID, payment.ID))
 	case "chargeback_after_move":
 		// Errors make Mollie call again (nothing is written before the
 		// Mollie cancel in processChargeback).
@@ -365,8 +373,9 @@ func (s *Service) refundUpgradeCheckout(ctx context.Context, checkoutID string) 
 	return s.recordUpgradeRefund(ctx, checkoutID, refundID, refunded, invoiceID, projectID, reason, "")
 }
 
-// recordUpgradeRefund marks a checkout refunded, or rolled_back after a
-// rollback (refundID nil: a refund we
+// recordUpgradeRefund marks a checkout refunded (a rollback's stays
+// rollback_pending until Pro is restored; finishRollback ends it) (refundID
+// nil: a refund we
 // didn't create, or whose id was lost) and alerts ops.
 func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, refundID *string, cents int,
 	invoiceID, projectID, reason *string, note string) error {
@@ -374,9 +383,9 @@ func (s *Service) recordUpgradeRefund(ctx context.Context, checkoutID string, re
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`UPDATE public.upgrade_checkouts
-			    SET state = CASE WHEN state = 'rollback_pending' THEN 'rolled_back' ELSE 'refunded' END,
+			    SET state = CASE WHEN state = 'refund_pending' THEN 'refunded' ELSE state END,
 			        refund_mollie_id = $2, refunded_cents = $3, refunded_at = now()
-			  WHERE id = $1 AND state IN ('refund_pending', 'rollback_pending')`, checkoutID, refundID, cents)
+			  WHERE id = $1 AND (state = 'refund_pending' OR (state = 'rollback_pending' AND refunded_at IS NULL))`, checkoutID, refundID, cents)
 		if err != nil {
 			return err
 		}
