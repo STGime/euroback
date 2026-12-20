@@ -1132,6 +1132,18 @@ export class EurobaseAPI {
 	 * already exists, 400 invalid_plan for anything except 'pro',
 	 * and 503 billing_disabled when BILLING_ENABLED is off.
 	 */
+	async getUpgradeQuote(projectId: string): Promise<UpgradeQuote> {
+		return this.fetch(`/platform/billing/projects/${encodeURIComponent(projectId)}/upgrade-quote`);
+	}
+
+	async startUpgradeCheckout(projectId: string): Promise<{ checkout_id: string; checkout_url: string; amount_cents: number }> {
+		return this.fetch(`/platform/billing/projects/${encodeURIComponent(projectId)}/upgrade-checkout`, { method: 'POST' });
+	}
+
+	async getUpgradeStatus(projectId: string): Promise<UpgradeStatus> {
+		return this.fetch(`/platform/billing/projects/${encodeURIComponent(projectId)}/upgrade-status`);
+	}
+
 	async startBillingCheckout(
 		projectId: string,
 		planCode: 'pro' | 'pro_plus' | 'team' = 'pro'
@@ -3791,6 +3803,47 @@ export interface BillingConfig {
 	/** An existing Pro+ project can be paid for (renewal, subscribing
 	 *  again), whatever the allowlist. */
 	pro_plus_renewal?: boolean;
+	/** This account can move a Free or Pro project to Pro+ (paid upgrade). */
+	pro_plus_upgrade?: boolean;
+}
+
+/** One of the upgrade's checks (GET …/upgrade-quote). */
+export interface UpgradeFinding {
+	code: string;
+	detail: string;
+	blocking: boolean;
+}
+
+/** Price, credit and checks for moving a project to Pro+. */
+export interface UpgradeQuote {
+	project_id: string;
+	from_plan: string;
+	to_plan: string;
+	price_cents: number;
+	credit_cents: number;
+	credit_days: number;
+	period_days?: number;
+	amount_cents: number;
+	findings: UpgradeFinding[] | null;
+	can_upgrade: boolean;
+	reason?: string;
+}
+
+/** The latest paid upgrade of a project, as its owner sees it. */
+export interface UpgradeStatus {
+	phase:
+		| 'none'
+		| 'awaiting_payment'
+		| 'payment_failed'
+		| 'starting'
+		| 'moving'
+		| 'finishing'
+		| 'done'
+		| 'refunding'
+		| 'refunded';
+	step?: 'preparing' | 'copying' | 'switching';
+	amount_cents?: number;
+	updated_at?: string;
 }
 
 /** Live subscription for a project, returned by
