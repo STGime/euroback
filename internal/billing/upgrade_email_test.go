@@ -20,7 +20,7 @@ func TestRenderUpgradeMail(t *testing.T) {
 	}{
 		{upgradeMailStarted, nil, "moving Shop <b> to Pro+", []string{"€44", "503", "refund the full payment", "cron runs that fall in that window are skipped"}, []string{"Nothing is lost"}},
 		{upgradeMailDone, func(d upgradeMailData) upgradeMailData { d.proPlusNextCharge = &next; return d },
-			"now runs on Pro+", []string{"own database", "replaced by Pro+", "20 January 2027", "within 7 days of the move"}, nil},
+			"now runs on Pro+", []string{"own database", "replaced by Pro+", "20 January 2027"}, []string{"7 days", "move the project back"}},
 		{upgradeMailDone, func(d upgradeMailData) upgradeMailData { d.fromPlan = "free"; return d },
 			"now runs on Pro+", nil, []string{"replaced by", "next Pro+ charge"}},
 		{upgradeMailRefunded, nil, "wasn't moved; payment refunded", []string{"€44", "Nothing about your project has changed"}, nil},

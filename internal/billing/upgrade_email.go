@@ -127,7 +127,6 @@ func renderUpgradeMail(kind upgradeMailKind, d upgradeMailData) (subject, body s
 		if d.proPlusNextCharge != nil {
 			paras = append(paras, fmt.Sprintf("The next %s charge is on <strong>%s</strong>.", to, day(*d.proPlusNextCharge)))
 		}
-		paras = append(paras, "If something isn't right, write to us within 7 days of the move: we can move the project back to its previous plan and refund the payment in full. Changes made since the move would be lost then.")
 	case upgradeMailRefunded:
 		subject = fmt.Sprintf("Eurobase — %s wasn't moved; payment refunded", d.projectName)
 		amount := d.refundedCents
