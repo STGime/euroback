@@ -33,6 +33,7 @@ func (s *Service) ProPlusUpgradeOpenFor(r *http.Request) bool {
 //	finishing      moved; billing is being switched over
 //	done           moved and billed as Pro+ (recently)
 //	refunding / refunded  the move didn't happen; the payment goes back
+//	moving_back / moved_back  an agreed rollback runs / ran (refunded)
 type UpgradeStatus struct {
 	Phase       string    `json:"phase"`
 	Step        string    `json:"step,omitempty"`
@@ -85,6 +86,9 @@ func (s *Service) UpgradeStatusFor(ctx context.Context, userID, projectID string
 		}
 	case "expired", "failed_payment":
 		st.Phase = "payment_failed"
+		if !hasPayment {
+			st.Phase = "none" // given up before any payment was made
+		}
 	case "paid":
 		st.Phase = "starting"
 	case "upgrading":
@@ -98,6 +102,10 @@ func (s *Service) UpgradeStatusFor(ctx context.Context, userID, projectID string
 					st.Step = "copying"
 				case "cutting_over":
 					st.Step = "switching"
+				case "live", "confirmed":
+					st.Phase = "finishing"
+				case "rolling_back":
+					st.Phase = "moving_back"
 				case "failed", "rolled_back":
 					st.Phase = "refunding"
 				case "":
@@ -113,12 +121,16 @@ func (s *Service) UpgradeStatusFor(ctx context.Context, userID, projectID string
 		st.Phase = "refunding"
 	case "refunded":
 		st.Phase = "refunded"
+	case "rollback_pending":
+		st.Phase = "moving_back"
+	case "rolled_back":
+		st.Phase = "moved_back"
 	default:
-		// Internal outcomes (reversed, rollback states) aren't shown.
+		// reversed (charged back): handled by the payment-problem flow.
 		st.Phase = "none"
 	}
 	switch st.Phase {
-	case "done", "refunded", "payment_failed":
+	case "done", "refunded", "payment_failed", "moved_back":
 		if !recent {
 			return &UpgradeStatus{Phase: "none"}, nil
 		}

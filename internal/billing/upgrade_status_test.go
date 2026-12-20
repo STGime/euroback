@@ -54,6 +54,17 @@ func TestUpgradeStatus(t *testing.T) {
 	if p, _ := phase(); p != "done" {
 		t.Errorf("after the swap: %s, want done", p)
 	}
+	// An agreed rollback (ops): moving back, then moved back (refunded).
+	if err := rollBack(t, pool, res.CheckoutID, fx.projectID, "pro", false); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := phase(); p != "moving_back" {
+		t.Errorf("rollback running: %s, want moving_back", p)
+	}
+	svc.RunUpgradeBillingSweep(ctx)
+	if p, _ := phase(); p != "moved_back" {
+		t.Errorf("rolled back: %s, want moved_back", p)
+	}
 	// Backdate past the touch trigger (test superuser only).
 	tx, err := pool.Begin(ctx)
 	if err != nil {

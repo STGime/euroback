@@ -952,7 +952,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				// (Pro+, #685); 503 until PRO_PLUS_UPGRADE_ENABLED.
 				r.With(auth.RequirePersonalSession).Get("/projects/{project_id}/upgrade-quote", billing.HandleUpgradeQuote(billingSvc))
 				r.With(auth.RequirePersonalSession).Post("/projects/{project_id}/upgrade-checkout", billing.HandleStartUpgradeCheckout(billingSvc))
-				r.Get("/projects/{project_id}/upgrade-status", billing.HandleUpgradeStatus(billingSvc))
+				r.With(auth.RequirePersonalSession).Get("/projects/{project_id}/upgrade-status", billing.HandleUpgradeStatus(billingSvc))
 			})
 
 			// UNAUTHENTICATED: Mollie's webhook endpoint. Mollie

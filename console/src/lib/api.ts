@@ -3840,7 +3840,9 @@ export interface UpgradeStatus {
 		| 'finishing'
 		| 'done'
 		| 'refunding'
-		| 'refunded';
+		| 'refunded'
+		| 'moving_back'
+		| 'moved_back';
 	step?: 'preparing' | 'copying' | 'switching';
 	amount_cents?: number;
 	updated_at?: string;

@@ -777,13 +777,15 @@
 
 		<!-- ── Move to Pro+ (paid upgrade) ────────────────────── -->
 		{#if project.plan === 'free' || project.plan === 'pro' || project.plan === 'pro_plus'}
-			<ProPlusUpgradeCard
-				{projectId}
-				plan={project.plan}
-				offer={!!billingConfig?.pro_plus_upgrade && project.status === 'active' && subscription?.status !== 'past_due'}
-				autoQuote={upgradeResume}
-				onMoved={refresh}
-			/>
+			{#key projectId}
+				<ProPlusUpgradeCard
+					{projectId}
+					plan={project.plan}
+					offer={!!billingConfig?.pro_plus_upgrade && project.status === 'active' && subscription?.status !== 'past_due'}
+					autoQuote={upgradeResume}
+					onMoved={refresh}
+				/>
+			{/key}
 		{/if}
 
 		<!-- ── Invoices scoped to this project ────────────────── -->

@@ -31,11 +31,15 @@
 	let paying = $state(false);
 	let error: string | null = $state(null);
 	let timer: ReturnType<typeof setTimeout> | null = null;
+	let destroyed = false;
+	let resuming = $state(false);
 
-	const RUNNING = ['awaiting_payment', 'starting', 'moving', 'finishing', 'refunding'];
+	// 'moved_back' and 'refunded' end the run (see the status endpoint).
+	const RUNNING = ['awaiting_payment', 'starting', 'moving', 'finishing', 'refunding', 'moving_back'];
 
 	let running = $derived(status !== null && RUNNING.includes(status.phase));
-	let canOffer = $derived(offer && (plan === 'free' || plan === 'pro') && !running);
+	// status null: not loaded yet, or not the owner (the API answers 404).
+	let canOffer = $derived(status !== null && offer && (plan === 'free' || plan === 'pro') && !running);
 
 	function eur(cents: number): string {
 		const whole = cents % 100 === 0;
@@ -51,7 +55,8 @@
 			status = null; // not the owner, or billing off: no card
 		}
 		if (timer) clearTimeout(timer);
-		if (status && RUNNING.includes(status.phase)) {
+		timer = null;
+		if (!destroyed && status && RUNNING.includes(status.phase)) {
 			timer = setTimeout(loadStatus, 10_000);
 		}
 	}
@@ -140,8 +145,24 @@
 		if (autoQuote && canOffer) await loadQuote();
 	});
 	onDestroy(() => {
+		destroyed = true;
 		if (timer) clearTimeout(timer);
 	});
+
+	// Back to an open payment page (e.g. after closing Mollie's tab): the
+	// backend hands the same checkout back.
+	async function resumePayment(): Promise<void> {
+		if (resuming) return;
+		resuming = true;
+		error = null;
+		try {
+			const res = await api.startUpgradeCheckout(projectId);
+			window.location.href = res.checkout_url;
+		} catch (err) {
+			error = err instanceof Error ? err.message : String(err);
+			resuming = false;
+		}
+	}
 </script>
 
 {#if status && status.phase !== 'none'}
@@ -152,23 +173,32 @@
 			: phase === 'refunded' || phase === 'refunding' || phase === 'payment_failed'
 				? 'border-amber-200 bg-amber-50'
 				: 'border-blue-200 bg-blue-50'}"
-		role="status"
-		aria-live="polite"
 	>
 		<p class="text-xs uppercase tracking-wider text-gray-500">Move to Pro+</p>
+		<div role="status" aria-live="polite">
 		{#if phase === 'awaiting_payment'}
 			<p class="mt-1 font-medium text-gray-900">Waiting for the payment to be confirmed…</p>
 			<p class="mt-1 text-sm text-gray-700">
-				This usually takes under a minute after you pay. If you closed the payment page, it expires after a while and nothing is charged.
+				This usually takes under a minute after you pay. If you closed the payment page, you can go back to it; otherwise it expires after a while and nothing is charged.
 			</p>
+			<button
+				type="button"
+				onclick={resumePayment}
+				disabled={resuming}
+				class="mt-2 rounded-md border border-blue-300 bg-white px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+			>
+				{resuming ? 'Redirecting…' : 'Continue to the payment page'}
+			</button>
 		{:else if phase === 'starting' || phase === 'moving'}
 			<p class="mt-1 font-medium text-gray-900">
 				{#if status.step === 'copying'}
 					Copying your data to its new database…
 				{:else if status.step === 'switching'}
 					Switching the project over…
-				{:else}
+				{:else if status.step === 'preparing' || phase === 'starting'}
 					Payment received. Preparing the new database…
+				{:else}
+					Moving your project…
 				{/if}
 			</p>
 			<p class="mt-1 text-sm text-gray-700">
@@ -186,8 +216,19 @@
 				The project couldn’t be moved this time{status.amount_cents ? `; your payment of ${eur(status.amount_cents)} ${phase === 'refunded' ? 'has been' : 'is being'} refunded` : ''}.
 			</p>
 			<p class="mt-1 text-sm text-gray-700">Nothing about your project has changed. We’ve emailed you the details.</p>
+		{:else if phase === 'moving_back'}
+			<p class="mt-1 font-medium text-gray-900">Moving the project back to its previous plan, as agreed…</p>
+			<p class="mt-1 text-sm text-gray-700">The project pauses for a few minutes while it switches back.</p>
+		{:else if phase === 'moved_back'}
+			<p class="mt-1 font-medium text-gray-900">
+				The project is back on its previous plan{status.amount_cents ? `, and your payment of ${eur(status.amount_cents)} has been refunded` : ''}.
+			</p>
 		{:else if phase === 'payment_failed'}
 			<p class="mt-1 font-medium text-gray-900">The payment didn’t go through, so nothing was charged and nothing changed.</p>
+		{/if}
+		</div>
+		{#if error && !canOffer}
+			<p class="mt-2 text-sm text-red-700">{error}</p>
 		{/if}
 	</div>
 {/if}
