@@ -98,6 +98,21 @@ func TestInvoiceAccess_FollowsBilledToNotOwner(t *testing.T) {
 	if strings.Contains(listAs(newID), invoiceID) {
 		t.Errorf("LEAK: new owner can see the previous owner's invoice")
 	}
+	// Payment attempts that never went through (an abandoned or cancelled
+	// payment page) aren't listed.
+	for _, st := range []string{"pending", "failed"} {
+		var attemptID string
+		if err := pool.QueryRow(ctx,
+			`INSERT INTO public.invoices (project_id, mollie_payment_id, amount_cents, currency, status, billed_to_user_id)
+			 VALUES ($1, $2, 1900, 'EUR', $3, $4) RETURNING id`,
+			projectID, "tr_inv_"+st+"_"+unique, st, oldID,
+		).Scan(&attemptID); err != nil {
+			t.Fatalf("seed %s invoice: %v", st, err)
+		}
+		if strings.Contains(listAs(oldID), attemptID) {
+			t.Errorf("a %s invoice (a payment attempt) is listed", st)
+		}
+	}
 
 	downloadAs := func(userID string) int {
 		req := httptest.NewRequest(http.MethodGet, "/platform/billing/invoices/"+invoiceID+"/pdf", nil)

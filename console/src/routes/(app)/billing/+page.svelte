@@ -41,8 +41,10 @@
 			)
 			.reduce((sum, i) => sum + i.amount_cents, 0)
 	);
-	let outstanding = $derived(
-		invoices.filter((i) => i.status === 'pending' || i.status === 'failed').length
+	// The list holds settled invoices only (paid, refunded, charged back):
+	// payment attempts that never went through aren't listed.
+	let invoicesThisYear = $derived(
+		invoices.filter((i) => i.paid_at && new Date(i.paid_at).getFullYear() === new Date().getFullYear()).length
 	);
 	// Any project on a non-Free plan: Pro (Mollie-billed), Team +
 	// Legal Team (closed-beta grants). The "Paid projects" wording
@@ -144,8 +146,8 @@
 			</p>
 		</div>
 		<div class="rounded-lg border border-gray-200 bg-white p-4">
-			<p class="text-sm text-gray-500">Outstanding invoices</p>
-			<p class="mt-1 text-2xl font-semibold text-gray-900">{outstanding}</p>
+			<p class="text-sm text-gray-500">Invoices this year</p>
+			<p class="mt-1 text-2xl font-semibold text-gray-900">{invoicesThisYear}</p>
 		</div>
 		<div class="rounded-lg border border-gray-200 bg-white p-4">
 			<p class="text-sm text-gray-500">Paid projects</p>
