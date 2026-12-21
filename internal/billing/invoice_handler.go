@@ -51,6 +51,11 @@ func HandleListInvoices(svc *Service) http.HandlerFunc {
 			   FROM public.invoices i
 			   JOIN public.projects p ON p.id = i.project_id
 			  WHERE i.billed_to_user_id = $1::uuid
+			    -- Settled invoices only: a checkout writes its invoice
+			    -- ('pending') when the payment page opens, and an abandoned
+			    -- or cancelled payment leaves it 'failed'. Those attempts
+			    -- aren't invoices the customer owes or paid.
+			    AND i.status IN ('paid', 'refunded', 'charged_back')
 			  ORDER BY i.created_at DESC
 			  LIMIT 500`,
 			claims.Subject,
@@ -272,7 +277,9 @@ func HandleDownloadInvoicePDF(svc *Service) http.HandlerFunc {
 			        i.invoice_number, i.created_at
 			   FROM public.invoices i
 			   JOIN public.projects p ON p.id = i.project_id
-			  WHERE i.id = $1`,
+			  WHERE i.id = $1
+			    -- Like the list: a payment attempt isn't an invoice.
+			    AND i.status IN ('paid', 'refunded', 'charged_back')`,
 			invoiceID, claims.Subject,
 		).Scan(&pdfKey, &ownerMatch, &invoiceNumber, &createdAt)
 		if err != nil {
