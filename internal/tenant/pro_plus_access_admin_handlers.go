@@ -12,9 +12,10 @@ import (
 
 // Pro+ allowlist admin handlers (000185). With
 // PRO_PLUS_CHECKOUT_ENABLED=allowlist, only accounts with
-// platform_users.pro_plus_access can see and buy Pro+ projects. Same
-// shape as the Legal-Team beta handlers; kept as a file of its own so
-// "who can buy Pro+" stays one search.
+// platform_users.pro_plus_access can see and buy Pro+ projects; with
+// PRO_PLUS_UPGRADE_ENABLED=allowlist, only they can upgrade an existing
+// Free or Pro project to Pro+. Same shape as the Legal-Team beta handlers;
+// kept as a file of its own so "who can buy Pro+" stays one search.
 
 // AdminListProPlusAccessUsers lists every account with Pro+ access and
 // the number of active Pro+ projects it owns. Superadmin only (gated

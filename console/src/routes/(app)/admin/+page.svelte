@@ -1007,7 +1007,7 @@
 						<th class="px-4 py-2 text-right">Projects</th>
 						<th class="px-4 py-2 text-center">Team beta</th>
 						<th class="px-4 py-2 text-center">Legal Team beta</th>
-						<th class="px-4 py-2 text-center" title="May buy Pro+ while Pro+ is open to selected accounts only">Pro+</th>
+						<th class="px-4 py-2 text-center" title="May buy Pro+ while Pro+ is open to selected accounts only, and upgrade a project to Pro+ while the upgrade is open to selected accounts only">Pro+</th>
 						<th class="px-4 py-2 text-center w-16">Actions</th>
 					</tr>
 				</thead>

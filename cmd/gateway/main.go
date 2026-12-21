@@ -774,6 +774,7 @@ func main() {
 	// REVOKEs billing_profiles from gateway, so those queries will
 	// fail 42501 without this — see PR #443 review.
 	proPlusOn, proPlusAllowlist := proPlusCheckoutMode(os.Getenv("PRO_PLUS_CHECKOUT_ENABLED"))
+	upgradeOn, upgradeAllowlist := proPlusMode("PRO_PLUS_UPGRADE_ENABLED", os.Getenv("PRO_PLUS_UPGRADE_ENABLED"))
 	billingSvc := billing.NewService(pool, mollieClient, billing.Config{
 		ConsoleBaseURL: consoleBaseURL,
 		WebhookBaseURL: platformBaseURL,
@@ -786,7 +787,8 @@ func main() {
 		ProPlusAllowlistOnly:   proPlusAllowlist,
 		// Paying to move an existing Free / Pro project to Pro+ (#685);
 		// off by default.
-		ProPlusUpgradeEnabled: os.Getenv("PRO_PLUS_UPGRADE_ENABLED") == "true",
+		ProPlusUpgradeEnabled:       upgradeOn,
+		ProPlusUpgradeAllowlistOnly: upgradeAllowlist,
 	}, billingEnabled).WithMetrics(metricsReg).WithStorage(s3Client).WithInvoiceMailer(emailService).WithDeveloperPool(developerPool).
 		WithOpsAlerts(os.Getenv("DISCORD_ALERTS_WEBHOOK"))
 	if billingEnabled {
@@ -1026,6 +1028,13 @@ func parseLogLevel(level string) slog.Level {
 // unset or "false" keeps it off. Any other value keeps it off and is
 // logged (fail closed).
 func proPlusCheckoutMode(v string) (on, allowlistOnly bool) {
+	return proPlusMode("PRO_PLUS_CHECKOUT_ENABLED", v)
+}
+
+// proPlusMode reads a Pro+ switch (PRO_PLUS_CHECKOUT_ENABLED,
+// PRO_PLUS_UPGRADE_ENABLED) the same way: "true", "allowlist" (accounts with
+// pro_plus_access only), unset / "false" off, anything else off and logged.
+func proPlusMode(name, v string) (on, allowlistOnly bool) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "true":
 		return true, false
@@ -1034,7 +1043,7 @@ func proPlusCheckoutMode(v string) (on, allowlistOnly bool) {
 	case "", "false":
 		return false, false
 	default:
-		slog.Error("PRO_PLUS_CHECKOUT_ENABLED has an unknown value; Pro+ checkout stays off", "value", v)
+		slog.Error(name+" has an unknown value; it stays off", "value", v)
 		return false, false
 	}
 }
