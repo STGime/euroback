@@ -248,9 +248,13 @@ type Config struct {
 
 	// ProPlusUpgradeEnabled opens the upgrade checkout: paying to move an
 	// existing Free or Pro project onto its own database (Pro+, #685).
-	// PRO_PLUS_UPGRADE_ENABLED=true; off by default. Also needs
-	// ProPlusCheckoutOpenFor (the Pro+ allowlist applies).
+	// PRO_PLUS_UPGRADE_ENABLED=true or =allowlist; off by default. Also
+	// needs ProPlusCheckoutOpenFor (the Pro+ checkout's allowlist applies).
 	ProPlusUpgradeEnabled bool
+	// ProPlusUpgradeAllowlistOnly (PRO_PLUS_UPGRADE_ENABLED=allowlist)
+	// limits the upgrade to accounts with platform_users.pro_plus_access,
+	// whatever the Pro+ checkout's own mode (e.g. to try it on one account).
+	ProPlusUpgradeAllowlistOnly bool
 }
 
 // NewService constructs the billing service. `enabled=false` makes

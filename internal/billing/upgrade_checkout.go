@@ -106,6 +106,16 @@ func (s *Service) upgradeCheckoutOpen(ctx context.Context, userID string) error 
 	if !s.ProPlusCheckoutOpenFor(ctx, userID) {
 		return ErrProPlusAccessRequired
 	}
+	if s.config.ProPlusUpgradeAllowlistOnly {
+		ok, err := s.hasProPlusAccess(ctx, userID)
+		if err != nil {
+			slog.Error("billing: pro+ access lookup failed", "user_id", userID, "error", err)
+			return ErrProPlusAccessRequired
+		}
+		if !ok {
+			return ErrProPlusAccessRequired
+		}
+	}
 	return nil
 }
 

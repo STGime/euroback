@@ -21,3 +21,20 @@ func TestProPlusCheckoutMode(t *testing.T) {
 		}
 	}
 }
+
+func TestProPlusMode_UpgradeFlag(t *testing.T) {
+	for _, tc := range []struct {
+		in            string
+		on, allowlist bool
+	}{
+		{"", false, false},
+		{"true", true, false},
+		{"allowlist", true, true},
+		{"on", false, false},
+	} {
+		on, allow := proPlusMode("PRO_PLUS_UPGRADE_ENABLED", tc.in)
+		if on != tc.on || allow != tc.allowlist {
+			t.Errorf("proPlusMode(%q) = %v, %v; want %v, %v", tc.in, on, allow, tc.on, tc.allowlist)
+		}
+	}
+}
