@@ -106,7 +106,8 @@ func (s *Service) upgradeCheckoutOpen(ctx context.Context, userID string) error 
 	if !s.ProPlusCheckoutOpenFor(ctx, userID) {
 		return ErrProPlusAccessRequired
 	}
-	if s.config.ProPlusUpgradeAllowlistOnly {
+	// The checkout's own allowlist mode has already asked the same question.
+	if s.config.ProPlusUpgradeAllowlistOnly && !s.config.ProPlusAllowlistOnly {
 		ok, err := s.hasProPlusAccess(ctx, userID)
 		if err != nil {
 			slog.Error("billing: pro+ access lookup failed", "user_id", userID, "error", err)
