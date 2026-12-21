@@ -155,13 +155,16 @@ func TestBetaToPaid(t *testing.T) {
 	// after the window suspended it.
 	var proPlusPrice int
 	if err := pool.QueryRow(ctx, `SELECT price_cents FROM public.plan_limits WHERE plan = 'pro_plus'`).Scan(&proPlusPrice); err != nil {
-		t.Skipf("Pro+ price: %v", err)
+		t.Fatalf("Pro+ price: %v", err)
 	}
 	for _, c := range []struct {
 		name, status string
 		expired      bool
 	}{{"pp-running", "active", false}, {"pp-expired", "suspended", true}} {
 		id := betaProject(c.name, "pro_plus", c.status, c.expired)
+		if _, err := off.CreateCheckout(ctx, owner, id, "pro_plus"); !errors.Is(err, ErrProPlusCheckoutDisabled) {
+			t.Errorf("%s: Pro+ checkout switched off: err = %v, want ErrProPlusCheckoutDisabled", c.name, err)
+		}
 		if _, err := svc.CreateCheckout(ctx, owner, id, "team"); !errors.Is(err, ErrPlanNotForProject) {
 			t.Errorf("%s: Team checkout on a Pro+ project: err = %v, want ErrPlanNotForProject", c.name, err)
 		}
@@ -177,5 +180,9 @@ func TestBetaToPaid(t *testing.T) {
 		if s := read(id); s.status != "active" || s.endsAt != nil || s.expired != nil || s.active != 1 || s.beta != 0 || plan != "pro_plus" {
 			t.Errorf("%s after payment = %+v plan %s, want active Pro+, beta window cleared, one active subscription", c.name, s, plan)
 		}
+	}
+	ppHeld := betaProject("pp-held", "pro_plus", "suspended", false) // suspended by an admin
+	if _, err := svc.CreateCheckout(ctx, owner, ppHeld, "pro_plus"); !errors.Is(err, ErrProjectNotFound) {
+		t.Errorf("Pro+ checkout on a project suspended for another reason: err = %v, want ErrProjectNotFound", err)
 	}
 }

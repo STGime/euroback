@@ -394,7 +394,7 @@
 						{#if project.plan === 'pro'}
 							Pro (€25/mo)
 						{:else if project.plan === 'pro_plus'}
-							Pro+ ({PRO_PLUS_PRICE_LABEL})
+							{!teamSub && (project.beta_ends_at || project.beta_expired_at) ? 'Pro+ (beta)' : `Pro+ (${PRO_PLUS_PRICE_LABEL})`}
 						{:else if project.plan === 'team'}
 							{teamSub || subscriptionEnded ? 'Team (€149/mo)' : 'Team (beta)'}
 						{:else if project.plan === 'legal_team'}
