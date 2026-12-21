@@ -100,7 +100,8 @@ func TestInvoiceAccess_FollowsBilledToNotOwner(t *testing.T) {
 	}
 	// Payment attempts that never went through (an abandoned or cancelled
 	// payment page) aren't listed.
-	for _, st := range []string{"pending", "failed"} {
+	var attempts []string
+	for _, st := range []string{"pending", "failed", "refunded"} {
 		var attemptID string
 		if err := pool.QueryRow(ctx,
 			`INSERT INTO public.invoices (project_id, mollie_payment_id, amount_cents, currency, status, billed_to_user_id)
@@ -109,20 +110,31 @@ func TestInvoiceAccess_FollowsBilledToNotOwner(t *testing.T) {
 		).Scan(&attemptID); err != nil {
 			t.Fatalf("seed %s invoice: %v", st, err)
 		}
-		if strings.Contains(listAs(oldID), attemptID) {
-			t.Errorf("a %s invoice (a payment attempt) is listed", st)
+		listed := strings.Contains(listAs(oldID), attemptID)
+		if want := st == "refunded"; listed != want {
+			t.Errorf("%s invoice listed = %v, want %v", st, listed, want)
+		}
+		if st != "refunded" {
+			attempts = append(attempts, attemptID)
 		}
 	}
 
-	downloadAs := func(userID string) int {
-		req := httptest.NewRequest(http.MethodGet, "/platform/billing/invoices/"+invoiceID+"/pdf", nil)
+	downloadOf := func(userID, id string) int {
+		req := httptest.NewRequest(http.MethodGet, "/platform/billing/invoices/"+id+"/pdf", nil)
 		rc := chi.NewRouteContext()
-		rc.URLParams.Add("id", invoiceID)
+		rc.URLParams.Add("id", id)
 		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rc)
 		ctx = auth.ContextWithClaims(ctx, &auth.Claims{Subject: userID, Email: "x@x"})
 		w := httptest.NewRecorder()
 		HandleDownloadInvoicePDF(svc)(w, req.WithContext(ctx))
 		return w.Code
+	}
+	downloadAs := func(userID string) int { return downloadOf(userID, invoiceID) }
+	// A payment attempt has no PDF either, even for the party billed.
+	for _, id := range attempts {
+		if code := downloadOf(oldID, id); code != http.StatusNotFound {
+			t.Errorf("PDF of a payment attempt: %d, want 404", code)
+		}
 	}
 	// New owner → 404 (not their invoice). Old owner → not 404 (access granted;
 	// 503 here because storage isn't configured in this test, which still

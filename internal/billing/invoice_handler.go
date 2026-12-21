@@ -277,7 +277,9 @@ func HandleDownloadInvoicePDF(svc *Service) http.HandlerFunc {
 			        i.invoice_number, i.created_at
 			   FROM public.invoices i
 			   JOIN public.projects p ON p.id = i.project_id
-			  WHERE i.id = $1`,
+			  WHERE i.id = $1
+			    -- Like the list: a payment attempt isn't an invoice.
+			    AND i.status IN ('paid', 'refunded', 'charged_back')`,
 			invoiceID, claims.Subject,
 		).Scan(&pdfKey, &ownerMatch, &invoiceNumber, &createdAt)
 		if err != nil {
