@@ -529,7 +529,7 @@
 								<p class="font-medium">The free beta of this project ended on {formatDay(project.beta_expired_at)}. The project is suspended.</p>
 								<p class="mt-1">
 									{#if teamCheckout}
-										Switch to paid Team to reactivate it; your data and database are kept.
+										Switch to paid {planName} to reactivate it; your data and database are kept.
 									{:else}
 										Your data and database are kept. To continue, write to <a href="mailto:contact@eurobase.app" class="underline">contact@eurobase.app</a>.
 									{/if}
@@ -656,21 +656,24 @@
 								<p class="max-w-[16rem] text-right text-xs text-gray-500">Card or PayPal, monthly. Your data and database are kept.</p>
 							{/if}
 						</div>
-					{:else if isTeamTier(project.plan) && !teamSub}
-						<!-- Team beta: badge, and a switch to the paid plan
-						     once Team can be paid for. (Pro+ has no beta.) -->
+					{:else if (isTeamTier(project.plan) || (project.plan === 'pro_plus' && (project.beta_ends_at || project.beta_expired_at))) && !teamSub}
+						<!-- Beta: badge, and a switch to the paid plan once it
+						     can be paid for. Pro+ has no beta of its own; a
+						     Team beta project moved to Pro+ keeps its window
+						     until it pays. -->
 						<div class="flex flex-col items-end gap-2">
 							<span class="inline-flex rounded-full bg-eurobase-100 px-3 py-1 text-xs font-medium text-eurobase-800">
-								{project.beta_expired_at ? 'Beta ended' : 'Team beta'}
+								{project.beta_expired_at ? 'Beta ended' : `${planName} beta`}
 							</span>
-							{#if project.plan === 'team' && billingConfig?.team_checkout}
+							{#if isCheckoutPlan(project.plan) && teamCheckout}
+								{@const paidPlan = project.plan}
 								<button
 									type="button"
-									onclick={() => startCheckout('team')}
+									onclick={() => startCheckout(paidPlan)}
 									disabled={checkoutInFlight || !checkoutReady}
 									class="inline-flex items-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
 								>
-									{checkoutInFlight ? 'Redirecting…' : 'Switch to paid Team (€149/mo)'}
+									{checkoutInFlight ? 'Redirecting…' : `Switch to paid ${planName} (${dedicatedPrice})`}
 								</button>
 								<p class="max-w-[16rem] text-right text-xs text-gray-500">Card or PayPal, monthly. Your project, data and database stay as they are; the beta end date no longer applies.</p>
 							{/if}

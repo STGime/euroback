@@ -24,7 +24,7 @@ func TestBetaToPaid(t *testing.T) {
 	price := setTeamPrice(t, pool)
 	fake, client := newFakeMollie(t)
 	off := NewService(pool, client, Config{}, true)
-	svc := NewService(pool, client, Config{TeamCheckoutEnabled: true}, true)
+	svc := NewService(pool, client, Config{TeamCheckoutEnabled: true, ProPlusCheckoutEnabled: true}, true)
 
 	u := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 	var owner string
@@ -51,23 +51,23 @@ func TestBetaToPaid(t *testing.T) {
 		_, _ = pool.Exec(ctx, `DELETE FROM platform_users WHERE id = $1`, owner)
 	})
 	// A beta Team project: beta record, beta window, its own database.
-	betaProject := func(name, status string, windowExpired bool) string {
+	betaProject := func(name, plan, status string, windowExpired bool) string {
 		var id string
 		if err := pool.QueryRow(ctx,
 			`INSERT INTO projects (owner_id, name, slug, schema_name, s3_bucket, region, plan, status,
 			                       beta_ends_at, beta_reminded_at, beta_expired_at)
-			 VALUES ($1, $2, $3, $4, $5, 'fr-par', 'team', $6,
+			 VALUES ($1, $2, $3, $4, $5, 'fr-par', $8, $6,
 			         CASE WHEN $7 THEN now() - interval '1 day' ELSE now() + interval '3 days' END,
 			         now() - interval '1 day', CASE WHEN $7 THEN now() END)
 			 RETURNING id`,
 			owner, name, "test-bp-"+name+"-"+u, "tenant_test_bp_"+name+"_"+u, "eurobase-test-bp-"+name+"-"+u,
-			status, windowExpired).Scan(&id); err != nil {
+			status, windowExpired, plan).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		projects = append(projects, id)
 		if _, err := pool.Exec(ctx,
 			`INSERT INTO public.subscriptions (project_id, plan, price_cents, currency, billing_interval, status, started_at)
-			 VALUES ($1, 'team', 0, 'EUR', '1 month', 'beta_grant', now() - interval '10 days')`, id); err != nil {
+			 VALUES ($1, $2, 0, 'EUR', '1 month', 'beta_grant', now() - interval '10 days')`, id, plan); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := pool.Exec(ctx,
@@ -79,13 +79,13 @@ func TestBetaToPaid(t *testing.T) {
 		}
 		return id
 	}
-	pay := func(project, subID, payID string) {
+	pay := func(project, subID, payID, plan string, amount int) {
 		t.Helper()
 		fake.setPayment(payID, map[string]any{
 			"status": "paid", "sequenceType": "first", "customerId": "cst_beta", "mandateId": "mdt_" + payID,
-			"amount":    map[string]any{"value": fmt.Sprintf("%d.%02d", price/100, price%100), "currency": "EUR"},
+			"amount":    map[string]any{"value": fmt.Sprintf("%d.%02d", amount/100, amount%100), "currency": "EUR"},
 			"createdAt": time.Now().UTC(), "paidAt": time.Now().UTC(),
-			"metadata": map[string]any{"subscription_id": subID, "project_id": project, "plan_code": "team"},
+			"metadata": map[string]any{"subscription_id": subID, "project_id": project, "plan_code": plan},
 		})
 		if err := svc.ProcessMollieWebhook(ctx, payID); err != nil {
 			t.Fatalf("webhook %s: %v", payID, err)
@@ -115,7 +115,7 @@ func TestBetaToPaid(t *testing.T) {
 		return s
 	}
 
-	running := betaProject("running", "active", false)
+	running := betaProject("running", "team", "active", false)
 	if _, err := off.CreateCheckout(ctx, owner, running, "team"); !errors.Is(err, ErrTeamCheckoutDisabled) {
 		t.Fatalf("Team checkout switched off: err = %v, want ErrTeamCheckoutDisabled", err)
 	}
@@ -126,17 +126,17 @@ func TestBetaToPaid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("checkout on a beta project: %v", err)
 	}
-	pay(running, co.SubscriptionID, "tr_beta_running")
+	pay(running, co.SubscriptionID, "tr_beta_running", "team", price)
 	if s := read(running); s.status != "active" || s.endsAt != nil || s.remindedAt != nil || s.active != 1 || s.beta != 0 {
 		t.Errorf("running beta after payment = %+v, want active, no beta window, one active subscription, no beta record", s)
 	}
 
-	expired := betaProject("expired", "suspended", true)
+	expired := betaProject("expired", "team", "suspended", true)
 	co, err = svc.CreateCheckout(ctx, owner, expired, "team")
 	if err != nil {
 		t.Fatalf("checkout on a project the beta window suspended: %v", err)
 	}
-	pay(expired, co.SubscriptionID, "tr_beta_expired")
+	pay(expired, co.SubscriptionID, "tr_beta_expired", "team", price)
 	if s := read(expired); s.status != "active" || s.expired != nil || s.endsAt != nil || s.active != 1 || s.beta != 0 {
 		t.Errorf("expired beta after payment = %+v, want reactivated with the beta window cleared", s)
 	}
@@ -146,8 +146,36 @@ func TestBetaToPaid(t *testing.T) {
 		t.Errorf("unsuspend audit entries = %d (%v), want 1", audits, err)
 	}
 
-	held := betaProject("held", "suspended", false) // suspended by an admin
+	held := betaProject("held", "team", "suspended", false) // suspended by an admin
 	if _, err := svc.CreateCheckout(ctx, owner, held, "team"); !errors.Is(err, ErrProjectNotFound) {
 		t.Errorf("checkout on a project suspended for another reason: err = %v, want ErrProjectNotFound", err)
+	}
+
+	// A beta project moved to Pro+ pays for Pro+ the same way, also
+	// after the window suspended it.
+	var proPlusPrice int
+	if err := pool.QueryRow(ctx, `SELECT price_cents FROM public.plan_limits WHERE plan = 'pro_plus'`).Scan(&proPlusPrice); err != nil {
+		t.Skipf("Pro+ price: %v", err)
+	}
+	for _, c := range []struct {
+		name, status string
+		expired      bool
+	}{{"pp-running", "active", false}, {"pp-expired", "suspended", true}} {
+		id := betaProject(c.name, "pro_plus", c.status, c.expired)
+		if _, err := svc.CreateCheckout(ctx, owner, id, "team"); !errors.Is(err, ErrPlanNotForProject) {
+			t.Errorf("%s: Team checkout on a Pro+ project: err = %v, want ErrPlanNotForProject", c.name, err)
+		}
+		co, err := svc.CreateCheckout(ctx, owner, id, "pro_plus")
+		if err != nil {
+			t.Fatalf("%s: Pro+ checkout on a beta project: %v", c.name, err)
+		}
+		pay(id, co.SubscriptionID, "tr_beta_"+c.name, "pro_plus", proPlusPrice)
+		var plan string
+		if err := pool.QueryRow(ctx, `SELECT plan FROM public.projects WHERE id = $1`, id).Scan(&plan); err != nil {
+			t.Fatal(err)
+		}
+		if s := read(id); s.status != "active" || s.endsAt != nil || s.expired != nil || s.active != 1 || s.beta != 0 || plan != "pro_plus" {
+			t.Errorf("%s after payment = %+v plan %s, want active Pro+, beta window cleared, one active subscription", c.name, s, plan)
+		}
 	}
 }
