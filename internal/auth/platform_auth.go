@@ -18,6 +18,7 @@ import (
 
 	"github.com/eurobase/euroback/internal/audit"
 	"github.com/eurobase/euroback/internal/mailaddr"
+	"github.com/eurobase/euroback/internal/plans"
 )
 
 // PlatformAuthService handles sign-up, sign-in, and JWT generation
@@ -151,13 +152,14 @@ type PlatformProfile struct {
 // TeamBetaEndedSQL ($1 = owner id) is true when one of the owner's Team
 // projects was suspended because its beta ended (and not extended
 // since), or a beta project of theirs switched to paid (its beta record
-// closed): further Team projects are bought, not another free window.
+// closed; also when the project was moved to Pro+ before paying): further
+// Team projects are bought, not another free window.
 // Project creation (tenant) and the profile use it.
 const TeamBetaEndedSQL = `SELECT EXISTS (SELECT 1 FROM public.projects
 	                 WHERE owner_id = $1::uuid AND beta_expired_at IS NOT NULL)
 	     OR EXISTS (SELECT 1 FROM public.subscriptions s
 	                  JOIN public.projects p ON p.id = s.project_id
-	                 WHERE p.owner_id = $1::uuid AND s.plan IN ('team', 'legal_team')
+	                 WHERE p.owner_id = $1::uuid AND s.plan IN ` + plans.DedicatedPlansSQL + `
 	                   AND s.price_cents = 0 AND s.status = 'canceled'
 	                   AND s.mollie_subscription_id IS NULL AND s.mollie_customer_id IS NULL
 	                   AND EXISTS (SELECT 1 FROM public.subscriptions paid

@@ -466,10 +466,10 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 		         -- suspended because its subscription ended
 		         -- (dedicated_end.go): paying again brings it back
 		         OR (p.status = 'suspended' AND p.billing_suspended_at IS NOT NULL)
-		         -- suspended at the end of its Team beta window: paying
-		         -- for Team brings it back (endBetaOnPayment)
+		         -- suspended at the end of its beta window: paying for its
+		         -- plan brings it back (endBetaOnPayment)
 		         OR (p.status = 'suspended' AND p.beta_expired_at IS NOT NULL
-		             AND p.plan IN ('team', 'legal_team')))`,
+		             AND p.plan IN `+plans.DedicatedPlansSQL+`))`,
 		projectID, userID,
 	).Scan(&projectName, &projectPlan, &billingSuspended, &hasDedicatedDB)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -564,7 +564,7 @@ func (s *Service) CreateCheckout(ctx context.Context, userID, projectID, planCod
 		                   AND (status = 'active'
 		                        OR (status = 'suspended' AND billing_suspended_at IS NOT NULL)
 		                        OR (status = 'suspended' AND beta_expired_at IS NOT NULL
-		                            AND plan IN ('team', 'legal_team')))
+		                            AND plan IN `+plans.DedicatedPlansSQL+`))
 		                 -- serialises with the ended-project cleanup's claim
 		                 -- (tenant.TeamEndedCleanup), which locks the row
 		                 FOR SHARE)
