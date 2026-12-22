@@ -126,11 +126,12 @@ func (h *Hub) SweepSessions(ctx context.Context) int {
 	}
 	h.mu.RUnlock()
 
-	closed, failed, inARow := 0, 0, 0
+	closed, failed, inARow, checked := 0, 0, 0, 0
 	for _, c := range clients {
 		if ctx.Err() != nil || inARow >= sessionSweepMaxFailures {
 			break
 		}
+		checked++
 		cctx, cancel := context.WithTimeout(ctx, sessionCheckTimeout)
 		ok, err := c.recheck(cctx)
 		cancel()
@@ -155,6 +156,10 @@ func (h *Hub) SweepSessions(ctx context.Context) int {
 	}
 	if closed > 0 {
 		slog.Info("realtime: closed connections whose session ended", "count", closed)
+	}
+	if checked < len(clients) {
+		// Map order is random, so the rest come first in some later sweep.
+		slog.Warn("realtime session sweep stopped early", "checked", checked, "sessions", len(clients))
 	}
 	return closed
 }

@@ -2353,6 +2353,9 @@ func buildRealtimeAuthorize(pool, developerPool *pgxpool.Pool, platformAuth *aut
 // it saw when it connected,
 // the org's SSO rule still admits it, and the project is active. false
 // closes the connection; an error leaves it open until the next check.
+// The superadmin passkey exception to an org's SSO rule is checked against
+// the database and fails closed, so a database error there closes the
+// connection (the client reconnects).
 func platformRealtimeRecheck(pool, developerPool *pgxpool.Pool, platformAuth *auth.PlatformAuthMiddleware, token, subject, projectID string, seesInternal bool) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
 		claims, err := platformAuth.ValidatePlatformJWT(token)
@@ -2393,7 +2396,6 @@ func platformRealtimeRecheck(pool, developerPool *pgxpool.Pool, platformAuth *au
 // endUserRealtimeRecheck re-validates an open realtime connection made
 // with an app user's token: the project is active and the token is still
 // valid for it (not expired, signed with the project's current secret).
-// A suspended app user's connection ends when the token expires.
 func endUserRealtimeRecheck(pool *pgxpool.Pool, token, userID, projectID string) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
 		var jwtSecret string

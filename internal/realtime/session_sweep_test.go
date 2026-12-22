@@ -87,7 +87,8 @@ func TestSweepSessions(t *testing.T) {
 		}
 	}
 
-	// The API-key client isn't a session; only the two token clients remain.
+	// The ended session left the map and the API-key client was never in
+	// it: only the valid and the unknown token clients remain.
 	hub.mu.RLock()
 	n := len(hub.sessions)
 	hub.mu.RUnlock()
