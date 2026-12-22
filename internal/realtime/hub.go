@@ -189,13 +189,17 @@ func (h *Hub) Run() {
 					// SELECT that returned no rows under RLS.
 					continue
 				}
-				if !client.trySend(msg.event) {
-					// Send buffer full (or already removed) — drop it.
+				// Send buffer full (or the client was removed meanwhile).
+				// A full buffer drops the client and ends its socket, so
+				// it doesn't stay open uncounted until the write times out.
+				if !client.trySend(msg.event) && h.removeClient(client) {
 					slog.Warn("dropping slow client",
 						"tenant_id", client.tenantID,
 						"key", msg.key,
 					)
-					h.removeClient(client)
+					if client.conn != nil {
+						_ = client.conn.Close()
+					}
 				}
 			}
 		}
@@ -303,12 +307,13 @@ func (h *Hub) ConnectionCount(tenantID string) int {
 // send channel. Safe to call multiple times: only the first call does
 // anything (a dropped slow client is removed again when its read goroutine
 // unregisters it).
-func (h *Hub) removeClient(client *Client) {
+// removeClient removes a client once; it reports whether this call did.
+func (h *Hub) removeClient(client *Client) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
 	if client.removed {
-		return
+		return false
 	}
 	client.removed = true
 
@@ -338,4 +343,5 @@ func (h *Hub) removeClient(client *Client) {
 	client.closeSend()
 
 	slog.Debug("client unregistered", "tenant_id", client.tenantID)
+	return true
 }

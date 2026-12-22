@@ -3,10 +3,15 @@ package realtime
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // These tests exercise the hub from several goroutines at once, the way
@@ -202,5 +207,45 @@ func TestHub_SubscriptionLimits(t *testing.T) {
 	other := newTestClient(h, "p1", true, 4)
 	if err := h.Subscribe(other, "db:"+strings.Repeat("x", MaxChannelLength)); !errors.Is(err, ErrChannelTooLong) {
 		t.Errorf("long channel: err = %v, want ErrChannelTooLong", err)
+	}
+}
+
+// Dropping a slow client also ends its socket, so the connection doesn't
+// stay open after it stopped counting toward the project's limit.
+func TestHub_DroppedSlowClientSocketClosed(t *testing.T) {
+	serverConn := make(chan *websocket.Conn, 1)
+	up := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		serverConn <- c
+	}))
+	defer srv.Close()
+
+	peer, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	conn := <-serverConn
+
+	h := startHub(t)
+	const tenant, channel = "p1", "db:items"
+	slow := newTestClient(h, tenant, true, 1)
+	slow.conn = conn
+	h.register <- slow
+	h.Subscribe(slow, channel)
+	for i := 0; i < 3; i++ {
+		h.Broadcast(tenant, channel, []byte(`{"n":1}`), "")
+	}
+	waitFor(t, "slow client dropped", func() bool { return isRemoved(h, slow) })
+
+	_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := peer.ReadMessage(); err == nil {
+		t.Fatal("peer read a message; want the connection closed")
+	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Fatal("socket still open after the client was dropped")
 	}
 }
