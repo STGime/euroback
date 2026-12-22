@@ -68,10 +68,7 @@ func readPump(client *Client) {
 			errResp, _ := json.Marshal(map[string]string{
 				"error": "invalid message format",
 			})
-			select {
-			case client.send <- errResp:
-			default:
-			}
+			client.trySend(errResp)
 			continue
 		}
 
@@ -79,10 +76,7 @@ func readPump(client *Client) {
 			errResp, _ := json.Marshal(map[string]string{
 				"error": "channel is required",
 			})
-			select {
-			case client.send <- errResp:
-			default:
-			}
+			client.trySend(errResp)
 			continue
 		}
 
@@ -90,21 +84,19 @@ func readPump(client *Client) {
 		case "subscribe":
 			if client.channelDenied(msg.Channel) {
 				resp, _ := json.Marshal(map[string]string{"action": "error", "channel": msg.Channel, "error": "not allowed for this role"})
-				select {
-				case client.send <- resp:
-				default:
-				}
+				client.trySend(resp)
 				continue
 			}
-			client.hub.Subscribe(client, msg.Channel)
+			if err := client.hub.Subscribe(client, msg.Channel); err != nil {
+				resp, _ := json.Marshal(map[string]string{"action": "error", "channel": msg.Channel, "error": err.Error()})
+				client.trySend(resp)
+				continue
+			}
 			ack, _ := json.Marshal(map[string]string{
 				"action":  "subscribed",
 				"channel": msg.Channel,
 			})
-			select {
-			case client.send <- ack:
-			default:
-			}
+			client.trySend(ack)
 
 		case "unsubscribe":
 			client.hub.Unsubscribe(client, msg.Channel)
@@ -112,10 +104,7 @@ func readPump(client *Client) {
 				"action":  "unsubscribed",
 				"channel": msg.Channel,
 			})
-			select {
-			case client.send <- ack:
-			default:
-			}
+			client.trySend(ack)
 
 		default:
 			slog.Debug("unknown client action",
@@ -125,10 +114,7 @@ func readPump(client *Client) {
 			errResp, _ := json.Marshal(map[string]string{
 				"error": "unknown action: " + msg.Action,
 			})
-			select {
-			case client.send <- errResp:
-			default:
-			}
+			client.trySend(errResp)
 		}
 	}
 }
