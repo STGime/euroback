@@ -247,7 +247,6 @@ func migrationsStatusCmd() *cobra.Command {
 	}
 }
 
-
 // migrateTarget is a database URL split for the migrate child process: the
 // password goes into its environment (PGPASSWORD, read by the Postgres
 // drivers), never into its arguments, which other users of the machine can
