@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,14 +104,19 @@ editor or the /v1/db DDL endpoints; you do not need DATABASE_URL for that.`,
 				return fmt.Errorf("missing database url")
 			}
 
-			migrateArgs := []string{"-path", "./migrations", "-database", connStr, "up"}
-			if len(args) > 0 {
-				migrateArgs = append(migrateArgs, args[0])
+			target, err := newMigrateTarget(connStr)
+			if err != nil {
+				return err
 			}
+			tail := []string{"up"}
+			if len(args) > 0 {
+				tail = append(tail, args[0])
+			}
+			migrateArgs := target.args(tail...)
 
 			if dryRun {
 				fmt.Println("Run the following command:")
-				fmt.Printf("  migrate %s\n", strings.Join(migrateArgs, " "))
+				fmt.Printf("  %s\n", target.display(tail...))
 				return nil
 			}
 
@@ -119,11 +125,12 @@ editor or the /v1/db DDL endpoints; you do not need DATABASE_URL for that.`,
 				PrintWarning("'migrate' CLI not found in PATH. Install it:")
 				fmt.Println("  brew install golang-migrate")
 				fmt.Println("\nOr run manually:")
-				fmt.Printf("  migrate %s\n", strings.Join(migrateArgs, " "))
+				fmt.Printf("  %s\n", target.display(tail...))
 				return nil
 			}
 
 			c := exec.Command(migrateBin, migrateArgs...)
+			c.Env = target.env()
 			c.Stdout = os.Stdout
 			c.Stderr = os.Stderr
 			if err := c.Run(); err != nil {
@@ -160,11 +167,16 @@ func migrationsDownCmd() *cobra.Command {
 			if len(args) > 0 {
 				steps = args[0]
 			}
-			migrateArgs := []string{"-path", "./migrations", "-database", connStr, "down", steps}
+			target, err := newMigrateTarget(connStr)
+			if err != nil {
+				return err
+			}
+			tail := []string{"down", steps}
+			migrateArgs := target.args(tail...)
 
 			if dryRun {
 				fmt.Println("Run the following command:")
-				fmt.Printf("  migrate %s\n", strings.Join(migrateArgs, " "))
+				fmt.Printf("  %s\n", target.display(tail...))
 				return nil
 			}
 
@@ -173,11 +185,12 @@ func migrationsDownCmd() *cobra.Command {
 				PrintWarning("'migrate' CLI not found in PATH. Install it:")
 				fmt.Println("  brew install golang-migrate")
 				fmt.Println("\nOr run manually:")
-				fmt.Printf("  migrate %s\n", strings.Join(migrateArgs, " "))
+				fmt.Printf("  %s\n", target.display(tail...))
 				return nil
 			}
 
 			c := exec.Command(migrateBin, migrateArgs...)
+			c.Env = target.env()
 			c.Stdout = os.Stdout
 			c.Stderr = os.Stderr
 			if err := c.Run(); err != nil {
@@ -234,3 +247,57 @@ func migrationsStatusCmd() *cobra.Command {
 	}
 }
 
+
+// migrateTarget is a database URL split for the migrate child process: the
+// password goes into its environment (PGPASSWORD, read by the Postgres
+// drivers), never into its arguments, which other users of the machine can
+// read (ps, /proc/<pid>/cmdline).
+type migrateTarget struct {
+	url      string // URL without the password
+	password string // "" when the URL has none
+}
+
+func newMigrateTarget(connStr string) (migrateTarget, error) {
+	u, err := url.Parse(connStr)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return migrateTarget{}, fmt.Errorf("the database setting must be a URL such as postgres://user:password@host:5432/db")
+	}
+	var t migrateTarget
+	if u.User != nil {
+		if pw, ok := u.User.Password(); ok {
+			t.password = pw
+			u.User = url.User(u.User.Username())
+		}
+	}
+	q := u.Query()
+	if pw := q.Get("password"); pw != "" {
+		if t.password == "" {
+			t.password = pw
+		}
+		q.Del("password")
+		u.RawQuery = q.Encode()
+	}
+	t.url = u.String()
+	return t, nil
+}
+
+func (t migrateTarget) args(tail ...string) []string {
+	return append([]string{"-path", "./migrations", "-database", t.url}, tail...)
+}
+
+// display is the command to show the user: the password is not printed.
+func (t migrateTarget) display(tail ...string) string {
+	cmd := "migrate " + strings.Join(t.args(tail...), " ")
+	if t.password != "" {
+		cmd = "PGPASSWORD=*** " + cmd
+	}
+	return cmd
+}
+
+func (t migrateTarget) env() []string {
+	env := os.Environ()
+	if t.password != "" {
+		env = append(env, "PGPASSWORD="+t.password)
+	}
+	return env
+}
