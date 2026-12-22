@@ -1,5 +1,5 @@
 ##############################################################################
-# Eurobase Edge Functions Runner for Free projects — Deployment + Service + HPA
+# Eurobase Edge Functions Runner for Free projects — Deployment + Service
 #
 # The same runner image and settings as functions.yaml, on pods of their own
 # so a NetworkPolicy can treat them differently: Free projects' functions
@@ -8,11 +8,24 @@
 # Projects on every other plan keep the `functions` pool, unchanged.
 #
 # The gateway and the worker send Free projects here only while
-# FUNCTION_RUNNER_URL_FREE is set on them (functions.Runners); unset, this
-# pool is idle and every project runs on `functions`. Rollback: unset it.
+# FUNCTION_RUNNER_URL_FREE is set on them (functions.Runners); unset, every
+# project runs on `functions`. Rollback: unset it.
+#
+# Off until it is switched on: `replicas: 0`, no HPA, so the pool takes no
+# room on the node (and no surge pod during deploys) while nothing routes
+# to it. Switch-on, in one change: remove `replicas: 0`, apply
+# functions-free-hpa.yaml in CI, check the node has room for 1–2 more
+# runner pods (256 Mi each, + 1 surge during a rollout); then set
+# FUNCTION_RUNNER_URL_FREE. Never set it while this pool has no pods:
+# every Free invocation would fail.
+#
 # A project runs on one pool at a time, so its per-tenant connection limit
-# (FuncConnLimit) is unchanged; the platform-connection budget grows by
-# this pool's HPA max × 3 direct lookup connections (6).
+# (FuncConnLimit) is unchanged. Each pod holds up to 3 direct
+# platform-lookup connections: + 3–6 at HPA 1–2, + 3 more during a rollout.
+#
+# Removing it (kubectl apply doesn't prune):
+#   kubectl -n eurobase delete deploy,svc,hpa functions-free --ignore-not-found
+#   kubectl -n eurobase delete networkpolicy functions-free-egress functions-free-platform-db --ignore-not-found
 ##############################################################################
 apiVersion: apps/v1
 kind: Deployment
@@ -23,8 +36,10 @@ metadata:
     app: functions-free
     component: runtime
 spec:
-  # No `replicas:` here: the HPA below owns the replica count. A fixed
-  # value in the manifest reset it to 1 on every deploy.
+  # Off until switch-on (see the header). Then remove this line: the HPA
+  # (functions-free-hpa.yaml) owns the replica count, and a fixed value
+  # here would reset it on every deploy.
+  replicas: 0
   selector:
     matchLabels:
       app: functions-free
@@ -111,26 +126,3 @@ spec:
     - port: 8000
       targetPort: 8000
       protocol: TCP
----
-apiVersion: autoscaling/v2
-kind: HorizontalPodAutoscaler
-metadata:
-  name: functions-free
-  namespace: eurobase
-spec:
-  scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
-    name: functions-free
-  minReplicas: 1
-  # Small on purpose: Free traffic is light, the node is shared, and each
-  # pod adds direct platform-lookup connections (see the header).
-  maxReplicas: 2
-  # CPU only, as for `functions` (a memory target can only scale up).
-  metrics:
-    - type: Resource
-      resource:
-        name: cpu
-        target:
-          type: Utilization
-          averageUtilization: 70

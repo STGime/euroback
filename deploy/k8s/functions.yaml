@@ -121,8 +121,8 @@ spec:
   # (gateway) + ~35 platform direct ≈ 89/~95 usable
   # (max_connections 100 − reserved). Each runner pod also holds up to 3
   # direct platform-lookup connections; the Free projects' pool
-  # (functions-free.yaml, HPA 1–2) adds 3–6 of those, + 3 during its
-  # rollout. RUNNER_TENANT_CONN_CAP (client
+  # (functions-free.yaml) adds none while it is off, 3–6 once switched on
+  # (HPA 1–2), + 3 during its rollout. RUNNER_TENANT_CONN_CAP (client
   # connections to the pooler per pod) no longer counts here.
   maxReplicas: 6
   # CPU only. With a memory target the HPA could only scale up: an idle

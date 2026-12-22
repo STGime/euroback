@@ -1,0 +1,27 @@
+##############################################################################
+# HPA for the Free projects' runner pool (functions-free.yaml). Not applied
+# by CI yet: it is applied, and `replicas: 0` removed from the Deployment,
+# when the pool is switched on (see functions-free.yaml).
+##############################################################################
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: functions-free
+  namespace: eurobase
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: functions-free
+  minReplicas: 1
+  # Small on purpose: Free traffic is light, the node is shared, and each
+  # pod adds direct platform-lookup connections (see the header).
+  maxReplicas: 2
+  # CPU only, as for `functions` (a memory target can only scale up).
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

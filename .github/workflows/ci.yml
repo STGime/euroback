@@ -478,7 +478,8 @@ jobs:
           # pool, and the previous policy stays); the warning says so, and
           # scripts/ops/functions-egress-probe.sh checks the route.
           if policy=$(scripts/k8s/functions-free-db-policy.sh); then
-            printf '%s\n' "$policy" | kubectl apply -f -
+            printf '%s\n' "$policy" | kubectl apply -f - \
+              || echo "::warning::functions-free-platform-db not applied: the Free runner pool may not reach the platform database"
           else
             echo "::warning::functions-free-platform-db not updated: the Free runner pool may not reach the platform database"
           fi
