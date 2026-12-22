@@ -493,6 +493,9 @@ func main() {
 	// Close realtime connections whose API key was rotated or regenerated
 	// away: the key is only checked when a connection opens.
 	go hub.RunKeySweep(ctx, 30*time.Second, realtime.PoolKeyCheck(pool))
+	// The same for connections opened with a console session or an app
+	// user's token: expired, no longer a member, project not active.
+	go hub.RunSessionSweep(ctx, 60*time.Second)
 	slog.Info("realtime hub started")
 
 	// Set up Redis bridge for cross-instance realtime fan-out (optional).
