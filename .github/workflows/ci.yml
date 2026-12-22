@@ -474,7 +474,14 @@ jobs:
           kubectl apply -f deploy/k8s/functions-networkpolicy.yaml
           # The Free runner pool's route to the platform database, from the
           # runner's database address (not kept in the repo; never printed).
-          scripts/k8s/functions-free-db-policy.sh | kubectl apply -f -
+          # A failure here doesn't stop the deploy (it only affects the Free
+          # pool, and the previous policy stays); the warning says so, and
+          # scripts/ops/functions-egress-probe.sh checks the route.
+          if policy=$(scripts/k8s/functions-free-db-policy.sh); then
+            printf '%s\n' "$policy" | kubectl apply -f -
+          else
+            echo "::warning::functions-free-platform-db not updated: the Free runner pool may not reach the platform database"
+          fi
           apply_pinned deploy/k8s/functions.yaml functions deno-runner
           apply_pinned deploy/k8s/functions-free.yaml functions-free deno-runner functions
           apply_pinned deploy/k8s/mcp-server.yaml mcp-server mcp-server

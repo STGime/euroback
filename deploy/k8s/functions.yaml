@@ -120,7 +120,9 @@ spec:
   # hot path) — while SDK_FUNC_LOGIN is on. Budget: 30 (runner) + 24
   # (gateway) + ~35 platform direct ≈ 89/~95 usable
   # (max_connections 100 − reserved). Each runner pod also holds up to 3
-  # direct platform-lookup connections. RUNNER_TENANT_CONN_CAP (client
+  # direct platform-lookup connections; the Free projects' pool
+  # (functions-free.yaml, HPA 1–2) adds 3–6 of those, + 3 during its
+  # rollout. RUNNER_TENANT_CONN_CAP (client
   # connections to the pooler per pod) no longer counts here.
   maxReplicas: 6
   # CPU only. With a memory target the HPA could only scale up: an idle

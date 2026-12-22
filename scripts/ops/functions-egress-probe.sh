@@ -100,6 +100,11 @@ else
   pod=$free
   r=$(probe "$HTTPS_HOST" 443); echo "HTTPS $HTTPS_HOST:443 → $r (want OPEN)"; [[ $r == OPEN ]] || fail=1
   r=$(probe "$HTTPS_HOST" 80);  echo "HTTP  $HTTPS_HOST:80  → $r (want OPEN)"; [[ $r == OPEN ]] || fail=1
+  # In-cluster: the runner's pooler (ctx.db.sql) and the gateway's storage
+  # callback (ctx.storage).
+  for target in pgbouncer.eurobase.svc.cluster.local:6432 gateway.eurobase.svc.cluster.local:8080; do
+    r=$(probe "${target%:*}" "${target##*:}"); echo "TCP   $target → $r (want OPEN)"; [[ $r == OPEN ]] || fail=1
+  done
   for port in 22 25 587 2525 8443 5432; do
     r=$(probe "$PORTS_HOST" "$port")
     echo "TCP   $PORTS_HOST:$port → $r (want BLOCKED (timeout))"
