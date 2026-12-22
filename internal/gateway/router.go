@@ -2349,7 +2349,8 @@ func buildRealtimeAuthorize(pool, developerPool *pgxpool.Pool, platformAuth *aut
 
 // platformRealtimeRecheck re-validates an open realtime connection made
 // with a console session: the token hasn't expired, the account isn't
-// suspended, it still has a role on the project that sees the same tables,
+// suspended, it still has a role on the project and still sees the tables
+// it saw when it connected,
 // the org's SSO rule still admits it, and the project is active. false
 // closes the connection; an error leaves it open until the next check.
 func platformRealtimeRecheck(pool, developerPool *pgxpool.Pool, platformAuth *auth.PlatformAuthMiddleware, token, subject, projectID string, seesInternal bool) func(context.Context) (bool, error) {
@@ -2374,7 +2375,9 @@ func platformRealtimeRecheck(pool, developerPool *pgxpool.Pool, platformAuth *au
 		if err != nil {
 			return true, err
 		}
-		if role == "" || query.RoleSeesInternalTables(role) != seesInternal {
+		// A role that no longer sees the internal tables the connection
+		// may be subscribed to ends it; a promotion doesn't.
+		if role == "" || (seesInternal && !query.RoleSeesInternalTables(role)) {
 			return false, nil
 		}
 		if err := tenant.EnforceOrgSSOForProject(ctx, developerPool, claims, projectID); err != nil {
@@ -2390,6 +2393,7 @@ func platformRealtimeRecheck(pool, developerPool *pgxpool.Pool, platformAuth *au
 // endUserRealtimeRecheck re-validates an open realtime connection made
 // with an app user's token: the project is active and the token is still
 // valid for it (not expired, signed with the project's current secret).
+// A suspended app user's connection ends when the token expires.
 func endUserRealtimeRecheck(pool *pgxpool.Pool, token, userID, projectID string) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
 		var jwtSecret string

@@ -96,17 +96,29 @@ func (h *Hub) RunKeySweep(ctx context.Context, interval time.Duration, check Key
 	}
 }
 
-// sessionCheckTimeout bounds one client's re-check.
-const sessionCheckTimeout = 5 * time.Second
+const (
+	// sessionCheckTimeout bounds one client's re-check.
+	sessionCheckTimeout = 5 * time.Second
+	// sessionSweepDeadline bounds one whole sweep, so a slow database
+	// doesn't keep a sweep running into the next one.
+	sessionSweepDeadline = 45 * time.Second
+	// sessionSweepMaxFailures ends a sweep after that many checks in a
+	// row failed (the database is likely unavailable); the remaining
+	// connections are checked on the next sweep.
+	sessionSweepMaxFailures = 3
+)
 
 // SweepSessions re-checks the clients that connected with a token
 // (platform or end-user JWT): a token is only checked when a connection
-// opens, so without this an expired session, a removed member or a
-// revoked sign-in would keep receiving events for as long as the
-// connection stays open. A client whose check answers false is closed; one
-// whose check fails stays open until the next sweep. Returns how many it
-// closed.
+// opens, so without this an expired token or a removed member would keep
+// receiving events for as long as the connection stays open. What a check covers is up to the Authorize that
+// set it (AuthorizedClient.Recheck). A client whose check answers false is
+// closed; one whose check fails stays open until the next sweep. Returns
+// how many it closed.
 func (h *Hub) SweepSessions(ctx context.Context) int {
+	ctx, cancel := context.WithTimeout(ctx, sessionSweepDeadline)
+	defer cancel()
+
 	h.mu.RLock()
 	clients := make([]*Client, 0, len(h.sessions))
 	for c := range h.sessions {
@@ -114,9 +126,9 @@ func (h *Hub) SweepSessions(ctx context.Context) int {
 	}
 	h.mu.RUnlock()
 
-	closed, failed := 0, 0
+	closed, failed, inARow := 0, 0, 0
 	for _, c := range clients {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || inARow >= sessionSweepMaxFailures {
 			break
 		}
 		cctx, cancel := context.WithTimeout(ctx, sessionCheckTimeout)
@@ -124,8 +136,10 @@ func (h *Hub) SweepSessions(ctx context.Context) int {
 		cancel()
 		if err != nil {
 			failed++
+			inARow++
 			continue
 		}
+		inARow = 0
 		if ok {
 			continue
 		}
