@@ -3437,6 +3437,8 @@ serve(async (req) => {
 		return nil
 	})
 
+	realtimeSessionChecks(t, env)
+
 	// Runs last: nothing above may have touched the shared cluster.
 	check(t, env, "shared_cluster_untouched", func() error {
 		ctx := context.Background()
@@ -3601,6 +3603,7 @@ type teamEnv struct {
 	runnerHMAC        []byte // FUNCTIONS_RUNNER_HMAC_SECRET (gateway ↔ runner)
 	runnerOn          bool   // the real Deno runner is up for this scenario
 	platformAuth      *auth.PlatformAuthService
+	platformJWTSecret string // signs console sessions (to mint short-lived ones)
 	bucket            string
 	ownerEmail        string
 	gw, dev           *pgxpool.Pool // shared-cluster runtime + developer pools
@@ -4000,7 +4003,8 @@ func setupTeamProject(t *testing.T, cfg teamTestConfig, scenario, dedDB string, 
 	// cmd/gateway.
 	t.Setenv("VAULT_ENCRYPTION_KEY", keyB64)
 	t.Setenv("TEAM_TIER_ROUTING", "1")
-	platformSvc := auth.NewPlatformAuthService(gw, randHexT(t, 32))
+	platformJWTSecret := randHexT(t, 32)
+	platformSvc := auth.NewPlatformAuthService(gw, platformJWTSecret)
 	jwt, _, err := platformSvc.IssuePlatformJWT(context.Background(), ownerUser, ownerEmail, false)
 	if err != nil {
 		t.Fatal(err)
@@ -4104,7 +4108,7 @@ func setupTeamProject(t *testing.T, cfg teamTestConfig, scenario, dedDB string, 
 		router: router, platformJWT: jwt, projectID: projectID, slug: slug, schema: schema, dedDB: dedDB,
 		secretKey: sec, publicKey: pub, s3: s3Client, bucket: "eurobase-" + slug, cipher: cipher, keyB64: keyB64, scenario: scenario, upgraded: upgraded, sharedFingerprint: sharedFP, shared: admin,
 		ownerUser: ownerUser, ownerEmail: ownerEmail, gw: gw, dev: dev, rt: rt, ded: dedAdmin,
-		funcSecret: funcSecret, runnerHMAC: runnerHMAC, runnerOn: runnerOn, platformAuth: platformSvc,
+		funcSecret: funcSecret, runnerHMAC: runnerHMAC, runnerOn: runnerOn, platformAuth: platformSvc, platformJWTSecret: platformJWTSecret,
 		readonlyPW: cfg.readonlyPW, dedOwnerDSN: dedOwnerDSN,
 	}
 }
