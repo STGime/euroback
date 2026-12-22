@@ -1660,6 +1660,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 	if hub != nil {
 		var authorize realtime.Authorize
 		if !isDev {
+			// The runtime pool, as for SDK traffic (never the owner pool).
 			var tenantPoolFor func(context.Context, string) (*pgxpool.Pool, error)
 			if enableSDKRouting && poolCache != nil {
 				tenantPoolFor = poolCache.Get
@@ -2490,28 +2491,68 @@ const realtimeBanCheckTimeout = 3 * time.Second
 // set) in a project.
 type realtimeBanCheck func(ctx context.Context, project banProject, userID string) (bool, error)
 
+// realtimeBanBackoff is how long a project whose suspension check failed
+// is skipped. One project's unreachable database would otherwise cost a
+// full realtimeBanCheckTimeout for each of its connections in every sweep
+// and use up the sweep's deadline for all other projects. Shorter than the
+// sweep interval, so the next sweep tries the project again.
+const realtimeBanBackoff = 30 * time.Second
+
+// errRealtimeBanCheckSkipped: the project's check failed moments ago.
+var errRealtimeBanCheckSkipped = errors.New("suspension check skipped: an earlier check for this project failed")
+
 // newRealtimeBanCheck builds the suspension check for realtime connections
 // made with an app user's token. It asks the same IsBanned the data plane
 // uses, on the project's own database: the shared cluster, or for a
 // project with a database of its own that database's runtime pool
 // (tenantPool), never the shared cluster's copy. Without tenantPool
 // (routing off) such a project isn't checked, as on the data plane;
-// the token's expiry still ends the connection.
+// the token's expiry still ends the connection. After a failed check the
+// project is skipped for realtimeBanBackoff (callers keep the connection).
 func newRealtimeBanCheck(svc *enduser.AuthService, tenantPool func(context.Context, string) (*pgxpool.Pool, error)) realtimeBanCheck {
+	return banCheckWith(svc.IsBanned, tenantPool, time.Now)
+}
+
+func banCheckWith(
+	isBanned func(ctx context.Context, schema, userID string) (bool, error),
+	tenantPool func(context.Context, string) (*pgxpool.Pool, error),
+	now func() time.Time,
+) realtimeBanCheck {
+	var mu sync.Mutex
+	failedAt := map[string]time.Time{}
 	return func(ctx context.Context, project banProject, userID string) (bool, error) {
+		mu.Lock()
+		t, recent := failedAt[project.ID]
+		if recent && now().Sub(t) >= realtimeBanBackoff {
+			delete(failedAt, project.ID)
+			recent = false
+		}
+		mu.Unlock()
+		if recent {
+			return false, errRealtimeBanCheckSkipped
+		}
+
 		ctx, cancel := context.WithTimeout(ctx, realtimeBanCheckTimeout)
 		defer cancel()
-		if project.Dedicated {
-			if tenantPool == nil {
-				return false, nil
+		banned, err := func() (bool, error) {
+			if project.Dedicated {
+				if tenantPool == nil {
+					return false, nil
+				}
+				p, err := tenantPool(ctx, project.ID)
+				if err != nil {
+					return false, err
+				}
+				ctx = query.WithDedicatedDB(query.ContextWithTenantPool(ctx, p))
 			}
-			p, err := tenantPool(ctx, project.ID)
-			if err != nil {
-				return false, err
-			}
-			ctx = query.WithDedicatedDB(query.ContextWithTenantPool(ctx, p))
+			return isBanned(ctx, project.Schema, userID)
+		}()
+		if err != nil {
+			mu.Lock()
+			failedAt[project.ID] = now()
+			mu.Unlock()
 		}
-		return svc.IsBanned(ctx, project.Schema, userID)
+		return banned, err
 	}
 }
 
