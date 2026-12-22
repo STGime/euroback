@@ -5,6 +5,7 @@
 package realtime
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"sync"
@@ -34,9 +35,10 @@ type Client struct {
 	tenantID      string
 	endUserID     string
 	service       bool
-	denied        map[string]bool // tables whose db: channels are refused
-	apiKeyHash    string          // SHA-256 of the API key it connected with ("" for JWTs)
-	subscriptions []string        // channels like "db:users", "db:users:uuid", "storage:bucket"
+	denied        map[string]bool                         // tables whose db: channels are refused
+	apiKeyHash    string                                  // SHA-256 of the API key it connected with ("" for JWTs)
+	recheck       func(ctx context.Context) (bool, error) // re-validates a JWT session (nil for API keys)
+	subscriptions []string                                // channels like "db:users", "db:users:uuid", "storage:bucket"
 	send          chan []byte
 	mu            sync.Mutex // protects subscriptions
 
@@ -123,6 +125,10 @@ type Hub struct {
 	// that was rotated or regenerated away can be found (SweepRevokedKeys).
 	keyed map[*Client]struct{}
 
+	// sessions holds the clients that connected with a token whose access
+	// must be re-checked while the connection is open (SweepSessions).
+	sessions map[*Client]struct{}
+
 	register   chan *Client
 	unregister chan *Client
 	broadcast  chan *broadcastMsg
@@ -144,6 +150,7 @@ func NewHub() *Hub {
 		clients:     make(map[string]map[*Client]bool),
 		tenantConns: make(map[string]int),
 		keyed:       make(map[*Client]struct{}),
+		sessions:    make(map[*Client]struct{}),
 		register:    make(chan *Client),
 		unregister:  make(chan *Client),
 		broadcast:   make(chan *broadcastMsg, 256),
@@ -161,6 +168,9 @@ func (h *Hub) Run() {
 			n := h.tenantConns[client.tenantID]
 			if client.apiKeyHash != "" {
 				h.keyed[client] = struct{}{}
+			}
+			if client.recheck != nil {
+				h.sessions[client] = struct{}{}
 			}
 			h.mu.Unlock()
 			slog.Debug("client registered",
@@ -334,6 +344,7 @@ func (h *Hub) removeClient(client *Client) bool {
 	}
 
 	delete(h.keyed, client)
+	delete(h.sessions, client)
 	h.tenantConns[client.tenantID]--
 	if h.tenantConns[client.tenantID] <= 0 {
 		delete(h.tenantConns, client.tenantID)

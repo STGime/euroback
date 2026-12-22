@@ -95,3 +95,66 @@ func (h *Hub) RunKeySweep(ctx context.Context, interval time.Duration, check Key
 		}
 	}
 }
+
+// sessionCheckTimeout bounds one client's re-check.
+const sessionCheckTimeout = 5 * time.Second
+
+// SweepSessions re-checks the clients that connected with a token
+// (platform or end-user JWT): a token is only checked when a connection
+// opens, so without this an expired session, a removed member or a
+// revoked sign-in would keep receiving events for as long as the
+// connection stays open. A client whose check answers false is closed; one
+// whose check fails stays open until the next sweep. Returns how many it
+// closed.
+func (h *Hub) SweepSessions(ctx context.Context) int {
+	h.mu.RLock()
+	clients := make([]*Client, 0, len(h.sessions))
+	for c := range h.sessions {
+		clients = append(clients, c)
+	}
+	h.mu.RUnlock()
+
+	closed, failed := 0, 0
+	for _, c := range clients {
+		if ctx.Err() != nil {
+			break
+		}
+		cctx, cancel := context.WithTimeout(ctx, sessionCheckTimeout)
+		ok, err := c.recheck(cctx)
+		cancel()
+		if err != nil {
+			failed++
+			continue
+		}
+		if ok {
+			continue
+		}
+		// Closing the connection ends readPump, which unregisters the
+		// client.
+		if c.conn != nil {
+			c.conn.Close()
+		}
+		closed++
+	}
+	if failed > 0 {
+		slog.Warn("realtime session sweep: checks failed; connections kept", "count", failed)
+	}
+	if closed > 0 {
+		slog.Info("realtime: closed connections whose session ended", "count", closed)
+	}
+	return closed
+}
+
+// RunSessionSweep runs SweepSessions every interval until ctx ends.
+func (h *Hub) RunSessionSweep(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			h.SweepSessions(ctx)
+		}
+	}
+}

@@ -2313,9 +2313,11 @@ func buildRealtimeAuthorize(pool, developerPool *pgxpool.Pool, platformAuth *aut
 			}
 			// Same access as the console data API: below developer, no
 			// internal-table channels.
-			if !query.RoleSeesInternalTables(role) {
+			seesInternal := query.RoleSeesInternalTables(role)
+			if !seesInternal {
 				ac.DeniedTables = query.InternalTenantTables()
 			}
+			ac.Recheck = platformRealtimeRecheck(pool, developerPool, platformAuth, token, platformClaims.Subject, requestedProjectID, seesInternal)
 			return ac, nil
 		}
 
@@ -2340,8 +2342,90 @@ func buildRealtimeAuthorize(pool, developerPool *pgxpool.Pool, platformAuth *aut
 			ProjectID: requestedProjectID,
 			Plan:      plan,
 			EndUserID: claims.UserID,
+			Recheck:   endUserRealtimeRecheck(pool, token, claims.UserID, requestedProjectID),
 		}, nil
 	}
+}
+
+// platformRealtimeRecheck re-validates an open realtime connection made
+// with a console session: the token hasn't expired, the account isn't
+// suspended, it still has a role on the project that sees the same tables,
+// the org's SSO rule still admits it, and the project is active. false
+// closes the connection; an error leaves it open until the next check.
+func platformRealtimeRecheck(pool, developerPool *pgxpool.Pool, platformAuth *auth.PlatformAuthMiddleware, token, subject, projectID string, seesInternal bool) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		claims, err := platformAuth.ValidatePlatformJWT(token)
+		if err != nil || claims == nil || claims.Subject != subject {
+			return false, nil
+		}
+		if developerPool != nil {
+			var suspended bool
+			err := developerPool.QueryRow(ctx,
+				`SELECT suspended_at IS NOT NULL FROM platform_users WHERE id = $1`, subject,
+			).Scan(&suspended)
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && suspended) {
+				return false, nil
+			}
+			if err != nil {
+				return true, err
+			}
+		}
+		role, err := tenant.CallerProjectRole(ctx, developerPool, pool, claims, projectID)
+		if err != nil {
+			return true, err
+		}
+		if role == "" || query.RoleSeesInternalTables(role) != seesInternal {
+			return false, nil
+		}
+		if err := tenant.EnforceOrgSSOForProject(ctx, developerPool, claims, projectID); err != nil {
+			if errors.Is(err, tenant.ErrSSOSessionOutOfScope) || errors.Is(err, tenant.ErrSSORequiredForOrg) {
+				return false, nil
+			}
+			return true, err
+		}
+		return projectActive(ctx, pool, projectID)
+	}
+}
+
+// endUserRealtimeRecheck re-validates an open realtime connection made
+// with an app user's token: the project is active and the token is still
+// valid for it (not expired, signed with the project's current secret).
+func endUserRealtimeRecheck(pool *pgxpool.Pool, token, userID, projectID string) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		var jwtSecret string
+		err := pool.QueryRow(ctx,
+			`SELECT jwt_secret FROM projects WHERE id = $1 AND status = 'active'`, projectID,
+		).Scan(&jwtSecret)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return true, err
+		}
+		claims, err := auth.ValidateEndUserJWT(token, jwtSecret)
+		if err != nil || claims == nil || claims.UserID != userID {
+			return false, nil
+		}
+		if claims.ProjectID != "" && claims.ProjectID != projectID {
+			return false, nil
+		}
+		return true, nil
+	}
+}
+
+// projectActive reports whether the project exists and is active.
+func projectActive(ctx context.Context, pool *pgxpool.Pool, projectID string) (bool, error) {
+	var active bool
+	err := pool.QueryRow(ctx,
+		`SELECT status = 'active' FROM projects WHERE id = $1`, projectID,
+	).Scan(&active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	return active, nil
 }
 
 // devAuthMiddleware injects a test user for local development.

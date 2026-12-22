@@ -69,6 +69,12 @@ type AuthorizedClient struct {
 	// (plan_limits.ws_connections), 0 when unknown. It only ever raises
 	// the built-in limit for the plan (connectionLimit), never lowers it.
 	ConnectionLimit int
+	// Recheck, when set, reports whether the token the client connected
+	// with still gives it this access (not expired, still a member, …).
+	// The hub calls it periodically (SweepSessions) and closes the
+	// connection on false; an error means the answer is unknown and the
+	// connection stays open. API-key clients use SweepRevokedKeys instead.
+	Recheck func(ctx context.Context) (bool, error)
 }
 
 // Authorize validates the caller's token for the requested project and
@@ -212,6 +218,7 @@ func HandleWebSocket(hub *Hub, authorize Authorize, originChecker func(*http.Req
 			service:    ac.Service,
 			denied:     ac.DeniedTables,
 			apiKeyHash: ac.APIKeyHash,
+			recheck:    ac.Recheck,
 			send:       make(chan []byte, 256),
 		}
 
