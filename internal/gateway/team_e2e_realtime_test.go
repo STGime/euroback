@@ -35,8 +35,8 @@ func realtimeSessionChecks(t *testing.T, env *teamEnv) {
 	// dedicated runtime pool for a project with one). A fresh service per
 	// call, so its short cache doesn't hide a change made by the check.
 	tenantPool := func(context.Context, string) (*pgxpool.Pool, error) { return env.rt, nil }
-	banned := func(ctx context.Context, projectID, userID string) (bool, error) {
-		return newRealtimeBanCheck(env.gw, enduser.NewAuthService(env.gw), tenantPool)(ctx, projectID, userID)
+	banned := func(ctx context.Context, project banProject, userID string) (bool, error) {
+		return newRealtimeBanCheck(enduser.NewAuthService(env.gw), tenantPool)(ctx, project, userID)
 	}
 	authorize := buildRealtimeAuthorize(env.gw, env.dev, auth.NewPlatformAuthMiddleware(env.platformAuth), banned)
 

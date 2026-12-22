@@ -1665,7 +1665,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				tenantPoolFor = poolCache.Get
 			}
 			authorize = buildRealtimeAuthorize(pool, developerPool, platformAuth,
-				newRealtimeBanCheck(pool, endUserAuthSvc, tenantPoolFor))
+				newRealtimeBanCheck(endUserAuthSvc, tenantPoolFor))
 			if limitsSvc != nil {
 				authorize = withRealtimeConnectionLimit(authorize, limitsSvc)
 			}
@@ -2341,10 +2341,12 @@ func buildRealtimeAuthorize(pool, developerPool *pgxpool.Pool, platformAuth *aut
 		// 3. End-user JWT — validated against the requested project's
 		//    own jwt_secret. The JWT's project_id claim must match.
 		var jwtSecret, plan string
+		project := banProject{ID: requestedProjectID}
 		err := pool.QueryRow(ctx,
-			`SELECT jwt_secret, COALESCE(plan, 'free') FROM projects WHERE id = $1 AND status = 'active'`,
+			`SELECT p.jwt_secret, COALESCE(p.plan, 'free'), p.schema_name, `+liveDedicatedDBSQL+`
+			   FROM projects p WHERE p.id = $1 AND p.status = 'active'`,
 			requestedProjectID,
-		).Scan(&jwtSecret, &plan)
+		).Scan(&jwtSecret, &plan, &project.Schema, &project.Dedicated)
 		if err != nil {
 			return realtime.AuthorizedClient{}, realtime.ErrUnauthorized
 		}
@@ -2359,7 +2361,7 @@ func buildRealtimeAuthorize(pool, developerPool *pgxpool.Pool, platformAuth *aut
 		// failed lookup lets the connection through (logged); the
 		// re-checks look again.
 		if banned != nil {
-			isBanned, err := banned(ctx, requestedProjectID, claims.UserID)
+			isBanned, err := banned(ctx, project, claims.UserID)
 			if err != nil {
 				slog.Warn("realtime: app user suspension check failed; allowing", "error", err, "project_id", requestedProjectID)
 			} else if isBanned {
@@ -2428,9 +2430,11 @@ func platformRealtimeRecheck(pool, developerPool *pgxpool.Pool, platformAuth *au
 func endUserRealtimeRecheck(pool *pgxpool.Pool, token, userID, projectID string, banned realtimeBanCheck) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
 		var jwtSecret string
+		project := banProject{ID: projectID}
 		err := pool.QueryRow(ctx,
-			`SELECT jwt_secret FROM projects WHERE id = $1 AND status = 'active'`, projectID,
-		).Scan(&jwtSecret)
+			`SELECT p.jwt_secret, p.schema_name, `+liveDedicatedDBSQL+`
+			   FROM projects p WHERE p.id = $1 AND p.status = 'active'`, projectID,
+		).Scan(&jwtSecret, &project.Schema, &project.Dedicated)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
@@ -2445,9 +2449,14 @@ func endUserRealtimeRecheck(pool *pgxpool.Pool, token, userID, projectID string,
 			return false, nil
 		}
 		if banned != nil {
-			isBanned, err := banned(ctx, projectID, userID)
+			isBanned, err := banned(ctx, project, userID)
 			if err != nil {
-				return true, err
+				// Not an error for the sweep: one project's unreachable
+				// database mustn't count toward the sweep's failure limit
+				// and stop the checks of every other connection. The next
+				// sweep looks again.
+				slog.Warn("realtime: app user suspension re-check failed; keeping the connection", "error", err, "project_id", projectID)
+				return true, nil
 			}
 			if isBanned {
 				return false, nil
@@ -2457,9 +2466,29 @@ func endUserRealtimeRecheck(pool *pgxpool.Pool, token, userID, projectID string,
 	}
 }
 
+// banProject is what the suspension check needs about a project, read
+// with the connection's own project lookup.
+type banProject struct {
+	ID        string
+	Schema    string
+	Dedicated bool // a live project_databases row: data on its own database
+}
+
+// liveDedicatedDBSQL is true when project p has a live database of its own
+// (the same rule as auth.ResolveAPIKey).
+const liveDedicatedDBSQL = `EXISTS (SELECT 1 FROM project_databases pd
+	                 WHERE pd.project_id = p.id
+	                   AND pd.state IN ('provisioning','active','restoring')
+	                   AND pd.deleted_at IS NULL)`
+
+// realtimeBanCheckTimeout bounds one suspension check (an unreachable
+// dedicated database would otherwise hold a connect or a re-check for the
+// pool's connect timeout).
+const realtimeBanCheckTimeout = 3 * time.Second
+
 // realtimeBanCheck reports whether an app user is suspended (banned_at
 // set) in a project.
-type realtimeBanCheck func(ctx context.Context, projectID, userID string) (bool, error)
+type realtimeBanCheck func(ctx context.Context, project banProject, userID string) (bool, error)
 
 // newRealtimeBanCheck builds the suspension check for realtime connections
 // made with an app user's token. It asks the same IsBanned the data plane
@@ -2468,37 +2497,21 @@ type realtimeBanCheck func(ctx context.Context, projectID, userID string) (bool,
 // (tenantPool), never the shared cluster's copy. Without tenantPool
 // (routing off) such a project isn't checked, as on the data plane;
 // the token's expiry still ends the connection.
-func newRealtimeBanCheck(pool *pgxpool.Pool, svc *enduser.AuthService, tenantPool func(context.Context, string) (*pgxpool.Pool, error)) realtimeBanCheck {
-	return func(ctx context.Context, projectID, userID string) (bool, error) {
-		var (
-			schema    string
-			dedicated bool
-		)
-		err := pool.QueryRow(ctx,
-			`SELECT p.schema_name,
-			        EXISTS (SELECT 1 FROM project_databases pd
-			                 WHERE pd.project_id = p.id
-			                   AND pd.state IN ('provisioning','active','restoring')
-			                   AND pd.deleted_at IS NULL)
-			   FROM projects p WHERE p.id = $1`, projectID,
-		).Scan(&schema, &dedicated)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil // the project checks end the connection
-		}
-		if err != nil {
-			return false, err
-		}
-		if dedicated {
+func newRealtimeBanCheck(svc *enduser.AuthService, tenantPool func(context.Context, string) (*pgxpool.Pool, error)) realtimeBanCheck {
+	return func(ctx context.Context, project banProject, userID string) (bool, error) {
+		ctx, cancel := context.WithTimeout(ctx, realtimeBanCheckTimeout)
+		defer cancel()
+		if project.Dedicated {
 			if tenantPool == nil {
 				return false, nil
 			}
-			p, err := tenantPool(ctx, projectID)
+			p, err := tenantPool(ctx, project.ID)
 			if err != nil {
 				return false, err
 			}
 			ctx = query.WithDedicatedDB(query.ContextWithTenantPool(ctx, p))
 		}
-		return svc.IsBanned(ctx, schema, userID)
+		return svc.IsBanned(ctx, project.Schema, userID)
 	}
 }
 
