@@ -38,6 +38,41 @@ type Client struct {
 	subscriptions []string        // channels like "db:users", "db:users:uuid", "storage:bucket"
 	send          chan []byte
 	mu            sync.Mutex // protects subscriptions
+
+	// sendMu guards sendClosed and every send on or close of send, so a
+	// send never meets a closed channel and the channel is closed once.
+	sendMu     sync.Mutex
+	sendClosed bool
+
+	// removed is set (under Hub.mu) the first time the hub removes the
+	// client; later removals and subscribes are no-ops.
+	removed bool
+}
+
+// trySend queues b for the client without blocking. It reports false
+// when the buffer is full or the client has been removed.
+func (c *Client) trySend(b []byte) bool {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.sendClosed {
+		return false
+	}
+	select {
+	case c.send <- b:
+		return true
+	default:
+		return false
+	}
+}
+
+// closeSend closes the send channel once (writePump then exits).
+func (c *Client) closeSend() {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if !c.sendClosed {
+		c.sendClosed = true
+		close(c.send)
+	}
 }
 
 // shouldReceive reports whether this client is entitled to a row whose
@@ -122,24 +157,30 @@ func (h *Hub) Run() {
 		case client := <-h.register:
 			h.mu.Lock()
 			h.tenantConns[client.tenantID]++
+			n := h.tenantConns[client.tenantID]
 			if client.apiKeyHash != "" {
 				h.keyed[client] = struct{}{}
 			}
 			h.mu.Unlock()
 			slog.Debug("client registered",
 				"tenant_id", client.tenantID,
-				"connections", h.tenantConns[client.tenantID],
+				"connections", n,
 			)
 
 		case client := <-h.unregister:
 			h.removeClient(client)
 
 		case msg := <-h.broadcast:
+			// Copy the subscriber set under the lock: Subscribe and
+			// Unsubscribe change it from the clients' read goroutines.
 			h.mu.RLock()
-			clients := h.clients[msg.key]
+			clients := make([]*Client, 0, len(h.clients[msg.key]))
+			for c := range h.clients[msg.key] {
+				clients = append(clients, c)
+			}
 			h.mu.RUnlock()
 
-			for client := range clients {
+			for _, client := range clients {
 				if !client.shouldReceive(msg.ownerUserID) {
 					// Not provably visible to this client (not the
 					// owner, anon, or an owner-less row we can't
@@ -147,10 +188,8 @@ func (h *Hub) Run() {
 					// SELECT that returned no rows under RLS.
 					continue
 				}
-				select {
-				case client.send <- msg.event:
-				default:
-					// Client send buffer full — drop it.
+				if !client.trySend(msg.event) {
+					// Send buffer full (or already removed) — drop it.
 					slog.Warn("dropping slow client",
 						"tenant_id", client.tenantID,
 						"key", msg.key,
@@ -169,6 +208,11 @@ func (h *Hub) Subscribe(client *Client, channel string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	// A removed client's read goroutine can still deliver a subscribe
+	// frame; adding it back would hand the broadcast loop a closed client.
+	if client.removed {
+		return
+	}
 	if h.clients[key] == nil {
 		h.clients[key] = make(map[*Client]bool)
 	}
@@ -229,10 +273,17 @@ func (h *Hub) ConnectionCount(tenantID string) int {
 }
 
 // removeClient unsubscribes the client from all channels and closes its
-// send channel. Safe to call multiple times.
+// send channel. Safe to call multiple times: only the first call does
+// anything (a dropped slow client is removed again when its read goroutine
+// unregisters it).
 func (h *Hub) removeClient(client *Client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+
+	if client.removed {
+		return
+	}
+	client.removed = true
 
 	client.mu.Lock()
 	subs := make([]string, len(client.subscriptions))
@@ -257,14 +308,7 @@ func (h *Hub) removeClient(client *Client) {
 	}
 
 	// Close send channel (writePump will exit).
-	select {
-	case _, ok := <-client.send:
-		if ok {
-			close(client.send)
-		}
-	default:
-		close(client.send)
-	}
+	client.closeSend()
 
 	slog.Debug("client unregistered", "tenant_id", client.tenantID)
 }

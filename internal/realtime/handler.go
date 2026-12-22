@@ -222,10 +222,7 @@ func HandleWebSocket(hub *Hub, authorize Authorize, originChecker func(*http.Req
 			"project_id": projectID,
 			"message":    "connected to eurobase realtime",
 		})
-		select {
-		case client.send <- welcome:
-		default:
-		}
+		client.trySend(welcome)
 
 		go writePump(client)
 		go readPump(client)
