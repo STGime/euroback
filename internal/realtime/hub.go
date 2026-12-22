@@ -5,6 +5,7 @@
 package realtime
 
 import (
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -201,8 +202,27 @@ func (h *Hub) Run() {
 	}
 }
 
-// Subscribe adds a client to the given channel.
-func (h *Hub) Subscribe(client *Client, channel string) {
+const (
+	// MaxSubscriptionsPerClient caps the channels one connection can be
+	// subscribed to at a time.
+	MaxSubscriptionsPerClient = 256
+	// MaxChannelLength caps a channel name in bytes.
+	MaxChannelLength = 256
+)
+
+var (
+	// ErrTooManySubscriptions: the connection is at MaxSubscriptionsPerClient.
+	ErrTooManySubscriptions = errors.New("too many subscriptions on this connection")
+	// ErrChannelTooLong: the channel name is longer than MaxChannelLength.
+	ErrChannelTooLong = errors.New("channel name too long")
+)
+
+// Subscribe adds a client to the given channel. Subscribing again to a
+// channel the client already has is a no-op.
+func (h *Hub) Subscribe(client *Client, channel string) error {
+	if len(channel) > MaxChannelLength {
+		return ErrChannelTooLong
+	}
 	key := client.tenantID + ":" + channel
 
 	h.mu.Lock()
@@ -211,18 +231,25 @@ func (h *Hub) Subscribe(client *Client, channel string) {
 	// A removed client's read goroutine can still deliver a subscribe
 	// frame; adding it back would hand the broadcast loop a closed client.
 	if client.removed {
-		return
+		return nil
+	}
+	if h.clients[key][client] {
+		return nil
+	}
+
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if len(client.subscriptions) >= MaxSubscriptionsPerClient {
+		return ErrTooManySubscriptions
 	}
 	if h.clients[key] == nil {
 		h.clients[key] = make(map[*Client]bool)
 	}
 	h.clients[key][client] = true
-
-	client.mu.Lock()
 	client.subscriptions = append(client.subscriptions, channel)
-	client.mu.Unlock()
 
 	slog.Debug("client subscribed", "tenant_id", client.tenantID, "channel", channel)
+	return nil
 }
 
 // Unsubscribe removes a client from the given channel.

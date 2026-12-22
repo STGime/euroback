@@ -1,6 +1,9 @@
 package realtime
 
 import (
+	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -162,5 +165,42 @@ func TestHub_ConcurrentRemove(t *testing.T) {
 	wg.Wait()
 	if got := h.ConnectionCount("p1"); got != 1 {
 		t.Errorf("ConnectionCount = %d, want 1", got)
+	}
+}
+
+// A connection can hold at most MaxSubscriptionsPerClient channels, a
+// repeated subscribe doesn't count again, and overlong names are refused.
+func TestHub_SubscriptionLimits(t *testing.T) {
+	h := startHub(t)
+	c := newTestClient(h, "p1", true, 4)
+	h.register <- c
+
+	for i := 0; i < MaxSubscriptionsPerClient; i++ {
+		if err := h.Subscribe(c, fmt.Sprintf("db:t%d", i)); err != nil {
+			t.Fatalf("subscribe %d: %v", i, err)
+		}
+	}
+	if err := h.Subscribe(c, "db:t0"); err != nil {
+		t.Errorf("repeated subscribe: %v", err)
+	}
+	if err := h.Subscribe(c, "db:one-too-many"); !errors.Is(err, ErrTooManySubscriptions) {
+		t.Errorf("subscribe over the cap: err = %v, want ErrTooManySubscriptions", err)
+	}
+	c.mu.Lock()
+	n := len(c.subscriptions)
+	c.mu.Unlock()
+	if n != MaxSubscriptionsPerClient {
+		t.Errorf("subscriptions = %d, want %d", n, MaxSubscriptionsPerClient)
+	}
+
+	// Unsubscribing frees a slot.
+	h.Unsubscribe(c, "db:t1")
+	if err := h.Subscribe(c, "db:new"); err != nil {
+		t.Errorf("subscribe after unsubscribe: %v", err)
+	}
+
+	other := newTestClient(h, "p1", true, 4)
+	if err := h.Subscribe(other, "db:"+strings.Repeat("x", MaxChannelLength)); !errors.Is(err, ErrChannelTooLong) {
+		t.Errorf("long channel: err = %v, want ErrChannelTooLong", err)
 	}
 }

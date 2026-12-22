@@ -87,7 +87,11 @@ func readPump(client *Client) {
 				client.trySend(resp)
 				continue
 			}
-			client.hub.Subscribe(client, msg.Channel)
+			if err := client.hub.Subscribe(client, msg.Channel); err != nil {
+				resp, _ := json.Marshal(map[string]string{"action": "error", "channel": msg.Channel, "error": err.Error()})
+				client.trySend(resp)
+				continue
+			}
 			ack, _ := json.Marshal(map[string]string{
 				"action":  "subscribed",
 				"channel": msg.Channel,
