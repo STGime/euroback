@@ -116,3 +116,69 @@ spec:
         - ports:
             - port: "25"
               protocol: TCP
+---
+# Egress for the Free projects' runner pool (functions-free.yaml): the same
+# in-cluster rules as `functions`, but the public internet on TCP 80 and 443
+# only (no UDP, so no QUIC), so a Free function can call web APIs and can't
+# be used as a general-purpose relay. Projects on other plans run on
+# `functions` (above) and keep every port.
+#
+# The runner's own platform lookups (function code, vault) connect directly
+# to the platform database, which isn't on 80 / 443: CI applies one more
+# policy for that, functions-free-platform-db, generated from the runner's
+# database address in eurobase-secrets (scripts/k8s/functions-free-db-policy.sh),
+# so the address isn't kept in this repository. Policies add up: the pod may
+# reach what any of them allows.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: functions-free-egress
+  namespace: eurobase
+spec:
+  podSelector:
+    matchLabels:
+      app: functions-free
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The gateway's internal storage callback (ctx.storage).
+    - to:
+        - podSelector:
+            matchLabels:
+              app: gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+    # The runner's PgBouncer (ctx.db.sql).
+    - to:
+        - podSelector:
+            matchLabels:
+              app: pgbouncer
+      ports:
+        - protocol: TCP
+          port: 6432
+    # The public internet, HTTP and HTTPS only.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443

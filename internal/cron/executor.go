@@ -29,8 +29,11 @@ import (
 // recorded as failures with a clear message).
 type FunctionInvoker struct {
 	RunnerURL string
-	Signer    *functions.Signer
-	Client    *http.Client
+	// FreeRunnerURL, when set, runs Free projects' functions on the Free
+	// runner pool (functions.Runners); "" = every project on RunnerURL.
+	FreeRunnerURL string
+	Signer        *functions.Signer
+	Client        *http.Client
 	// Record, when set, writes each invocation to the function's
 	// invocation log (functions.Service.LogInvocation), as the gateway
 	// does for HTTP calls, so scheduled and triggered runs show up in
@@ -363,7 +366,8 @@ func (inv *FunctionInvoker) Invoke(ctx context.Context, call FunctionCall) error
 	reqCtx, cancel := context.WithTimeout(ctx, 65*time.Second) // above the runner's 60 s on paid plans
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, inv.RunnerURL+"/invoke", body)
+	runnerURL := functions.Runners{Default: inv.RunnerURL, Free: inv.FreeRunnerURL}.For(call.Plan)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, runnerURL+"/invoke", body)
 	if err != nil {
 		return fmt.Errorf("build runner request: %w", err)
 	}

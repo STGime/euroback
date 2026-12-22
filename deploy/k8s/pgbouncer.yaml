@@ -184,8 +184,8 @@ spec:
     matchLabels:
       app: pgbouncer
 ---
-# The runner's pooler: only the functions runner and the ops smoke test may
-# connect (the gateway has its own pooler, pgbouncer-gateway.yaml); Alloy
+# The runner's pooler: only the functions runners (`functions`, and
+# `functions-free` for Free projects) and the ops smoke test may connect (the gateway has its own pooler, pgbouncer-gateway.yaml); Alloy
 # scrapes the sidecar's metrics.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -203,6 +203,9 @@ spec:
         - podSelector:
             matchLabels:
               app: functions
+        - podSelector:
+            matchLabels:
+              app: functions-free
         # scripts/ops/pgbouncer-smoke.sh (one-off verification pod)
         - podSelector:
             matchLabels:

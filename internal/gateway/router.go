@@ -336,6 +336,14 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 		poolCache = dbprovider.NewPoolCache(connCipher, repo, 30*time.Minute, 8)
 	}
 	enableSDKRouting := poolCache != nil && os.Getenv("TEAM_TIER_ROUTING") == "1"
+
+	// Free projects' functions run on the functions-free pool when
+	// FUNCTION_RUNNER_URL_FREE is set (its outbound traffic is limited to
+	// HTTP/HTTPS); unset, every project runs on fnRunnerURL.
+	fnRunners := functions.Runners{Default: fnRunnerURL}
+	if fnRunnerURL != "" {
+		fnRunners.Free = os.Getenv("FUNCTION_RUNNER_URL_FREE")
+	}
 	if enableSDKRouting {
 		slog.Info("Team-tier SDK routing enabled (TEAM_TIER_ROUTING=1)")
 	}
@@ -1499,7 +1507,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 				r.With(tenant.RequireMinRole("viewer")).Get("/{name}/metrics", functions.HandleMetrics(fnSvc))
 				// Console Test (#712): invoke through the public invoke path
 				// (runner, HMAC, limits, Team routing); developer+, audited.
-				r.With(tenant.RequireMinRole("developer"), tenant.PlatformTenantContext(pool, developerPool, tenantPoolResolver)).Post("/{name}/test", functions.HandleTestInvoke(pool, fnSvc, fnRunnerURL, fnSigner))
+				r.With(tenant.RequireMinRole("developer"), tenant.PlatformTenantContext(pool, developerPool, tenantPoolResolver)).Post("/{name}/test", functions.HandleTestInvoke(pool, fnSvc, fnRunners, fnSigner))
 			})
 
 			// Console end-user management — platform-authenticated.
@@ -1940,7 +1948,7 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 			r.Use(apiKeyMw.Handler)
 			r.Use(MaintenanceModeMiddleware)
 			r.Use(endUserMw.Handler)
-			r.HandleFunc("/{name}", functions.HandleInvoke(pool, sdkFnSvc, fnRunnerURL, fnSigner))
+			r.HandleFunc("/{name}", functions.HandleInvoke(pool, sdkFnSvc, fnRunners, fnSigner))
 		})
 
 		// Schedules — SDK control-plane for cron jobs. Closes #112.

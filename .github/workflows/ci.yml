@@ -437,21 +437,25 @@ jobs:
           # currently running, so this step changes config only; the new sha
           # arrives via `kubectl set image` in "Deploy to Kapsule", after
           # migrations. (First-ever create: no live object, `:latest` it is.)
-          apply_pinned() { # <manifest> <deployment> <container>
+          apply_pinned() { # <manifest> <deployment> <container> [<deployment a first create copies the image of>]
             # Explicit failure handling (not just `bash -e`, which doesn't
             # apply inside `[ $(…) ]` or `||` lists): an API error must
             # never look like "not found" and apply :latest unpinned.
             exists=$(kubectl -n eurobase get deployment "$2" --ignore-not-found -o name) \
               || { echo "apply_pinned: cannot read deployment/$2"; exit 1; }
+            src=$2
             if [ -z "$exists" ]; then
-              kubectl apply -f "$1" # first-ever create
-              return
+              if [ -z "${4:-}" ]; then
+                kubectl apply -f "$1" # first-ever create
+                return
+              fi
+              src=$4 # first create, pinned to the running image of $4
             fi
-            live=$(kubectl -n eurobase get deployment "$2" -o jsonpath="{.spec.template.spec.containers[?(@.name==\"$3\")].image}") \
-              || { echo "apply_pinned: cannot read deployment/$2"; exit 1; }
+            live=$(kubectl -n eurobase get deployment "$src" -o jsonpath="{.spec.template.spec.containers[?(@.name==\"$3\")].image}") \
+              || { echo "apply_pinned: cannot read deployment/$src"; exit 1; }
             # Exists but no image read (API hiccup, renamed container):
             # stop rather than silently applying :latest before migrations.
-            [ -n "$live" ] || { echo "apply_pinned: no image for container $3 in deployment/$2"; exit 1; }
+            [ -n "$live" ] || { echo "apply_pinned: no image for container $3 in deployment/$src"; exit 1; }
             sed -E "s#${REGISTRY}/${REGISTRY_NS}/[a-z-]+:latest#${live}#g" "$1" | kubectl apply -f -
           }
           # #653: RBAC + the published-userlist Secret, and the worker's
@@ -468,7 +472,11 @@ jobs:
           # net-allowed worker permissions never have a window of
           # reaching cluster-internal IPs.
           kubectl apply -f deploy/k8s/functions-networkpolicy.yaml
+          # The Free runner pool's route to the platform database, from the
+          # runner's database address (not kept in the repo; never printed).
+          scripts/k8s/functions-free-db-policy.sh | kubectl apply -f -
           apply_pinned deploy/k8s/functions.yaml functions deno-runner
+          apply_pinned deploy/k8s/functions-free.yaml functions-free deno-runner functions
           apply_pinned deploy/k8s/mcp-server.yaml mcp-server mcp-server
           # Health monitor → Discord #alerts. Reads DISCORD_ALERTS_WEBHOOK
           # from eurobase-secrets (optional key); no-ops if it's unset.
@@ -538,6 +546,9 @@ jobs:
           kubectl set image deployment/functions \
             deno-runner=${{ env.REGISTRY }}/${{ env.REGISTRY_NS }}/functions:${{ github.sha }} \
             -n eurobase
+          kubectl set image deployment/functions-free \
+            deno-runner=${{ env.REGISTRY }}/${{ env.REGISTRY_NS }}/functions:${{ github.sha }} \
+            -n eurobase
           kubectl set image deployment/mcp-server \
             mcp-server=${{ env.REGISTRY }}/${{ env.REGISTRY_NS }}/mcp-server:${{ github.sha }} \
             -n eurobase
@@ -555,6 +566,7 @@ jobs:
           kubectl rollout status deployment/worker -n eurobase --timeout=120s
           kubectl rollout status deployment/console -n eurobase --timeout=120s
           kubectl rollout status deployment/functions -n eurobase --timeout=120s
+          kubectl rollout status deployment/functions-free -n eurobase --timeout=120s
           kubectl rollout status deployment/mcp-server -n eurobase --timeout=120s
           kubectl rollout status deployment/pgbouncer -n eurobase --timeout=120s
           kubectl rollout status deployment/pgbouncer-gateway -n eurobase --timeout=120s
