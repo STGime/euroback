@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,14 +104,20 @@ editor or the /v1/db DDL endpoints; you do not need DATABASE_URL for that.`,
 				return fmt.Errorf("missing database url")
 			}
 
-			migrateArgs := []string{"-path", "./migrations", "-database", connStr, "up"}
-			if len(args) > 0 {
-				migrateArgs = append(migrateArgs, args[0])
+			target, err := newMigrateTarget(connStr)
+			if err != nil {
+				return err
 			}
+			warnPasswordFlag(dbURL, target)
+			tail := []string{"up"}
+			if len(args) > 0 {
+				tail = append(tail, args[0])
+			}
+			migrateArgs := target.args(tail...)
 
 			if dryRun {
 				fmt.Println("Run the following command:")
-				fmt.Printf("  migrate %s\n", strings.Join(migrateArgs, " "))
+				target.printCommand(tail...)
 				return nil
 			}
 
@@ -119,11 +126,12 @@ editor or the /v1/db DDL endpoints; you do not need DATABASE_URL for that.`,
 				PrintWarning("'migrate' CLI not found in PATH. Install it:")
 				fmt.Println("  brew install golang-migrate")
 				fmt.Println("\nOr run manually:")
-				fmt.Printf("  migrate %s\n", strings.Join(migrateArgs, " "))
+				target.printCommand(tail...)
 				return nil
 			}
 
 			c := exec.Command(migrateBin, migrateArgs...)
+			c.Env = target.env()
 			c.Stdout = os.Stdout
 			c.Stderr = os.Stderr
 			if err := c.Run(); err != nil {
@@ -134,7 +142,7 @@ editor or the /v1/db DDL endpoints; you do not need DATABASE_URL for that.`,
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print the command instead of running it")
-	cmd.Flags().StringVar(&dbURL, "database", "", "Database URL (overrides API lookup and $DATABASE_URL)")
+	cmd.Flags().StringVar(&dbURL, "database", "", "Database URL (overrides $DATABASE_URL; prefer $DATABASE_URL when the URL has a password: command arguments are visible to other users of the machine)")
 	return cmd
 }
 
@@ -160,11 +168,17 @@ func migrationsDownCmd() *cobra.Command {
 			if len(args) > 0 {
 				steps = args[0]
 			}
-			migrateArgs := []string{"-path", "./migrations", "-database", connStr, "down", steps}
+			target, err := newMigrateTarget(connStr)
+			if err != nil {
+				return err
+			}
+			warnPasswordFlag(dbURL, target)
+			tail := []string{"down", steps}
+			migrateArgs := target.args(tail...)
 
 			if dryRun {
 				fmt.Println("Run the following command:")
-				fmt.Printf("  migrate %s\n", strings.Join(migrateArgs, " "))
+				target.printCommand(tail...)
 				return nil
 			}
 
@@ -173,11 +187,12 @@ func migrationsDownCmd() *cobra.Command {
 				PrintWarning("'migrate' CLI not found in PATH. Install it:")
 				fmt.Println("  brew install golang-migrate")
 				fmt.Println("\nOr run manually:")
-				fmt.Printf("  migrate %s\n", strings.Join(migrateArgs, " "))
+				target.printCommand(tail...)
 				return nil
 			}
 
 			c := exec.Command(migrateBin, migrateArgs...)
+			c.Env = target.env()
 			c.Stdout = os.Stdout
 			c.Stderr = os.Stderr
 			if err := c.Run(); err != nil {
@@ -188,7 +203,7 @@ func migrationsDownCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print the command instead of running it")
-	cmd.Flags().StringVar(&dbURL, "database", "", "Database URL (overrides API lookup and $DATABASE_URL)")
+	cmd.Flags().StringVar(&dbURL, "database", "", "Database URL (overrides $DATABASE_URL; prefer $DATABASE_URL when the URL has a password: command arguments are visible to other users of the machine)")
 	return cmd
 }
 
@@ -234,3 +249,75 @@ func migrationsStatusCmd() *cobra.Command {
 	}
 }
 
+// migrateTarget is a database URL split for the migrate child process: the
+// password goes into its environment (PGPASSWORD, read by the Postgres
+// drivers), never into its arguments, which other users of the machine can
+// read (ps, /proc/<pid>/cmdline).
+type migrateTarget struct {
+	url      string // URL without the password
+	password string // "" when the URL has none
+}
+
+func newMigrateTarget(connStr string) (migrateTarget, error) {
+	u, err := url.Parse(connStr)
+	// No host is fine: migrate takes host=… in the query string, and a
+	// Unix socket (postgres:///db?host=/var/run/postgresql).
+	if err != nil || u.Scheme == "" || u.Opaque != "" {
+		return migrateTarget{}, fmt.Errorf("the database setting must be a URL such as postgres://user:password@host:5432/db")
+	}
+	var t migrateTarget
+	if u.User != nil {
+		if pw, ok := u.User.Password(); ok && pw != "" {
+			t.password = pw
+			u.User = url.User(u.User.Username())
+		}
+	}
+	q := u.Query()
+	if pw := q.Get("password"); pw != "" {
+		if t.password == "" {
+			t.password = pw
+		}
+		q.Del("password")
+		u.RawQuery = q.Encode()
+	}
+	t.url = u.String()
+	return t, nil
+}
+
+func (t migrateTarget) args(tail ...string) []string {
+	return append([]string{"-path", "./migrations", "-database", t.url}, tail...)
+}
+
+// display is the command to show the user: the password is not printed.
+func (t migrateTarget) display(tail ...string) string {
+	cmd := "migrate " + strings.Join(t.args(tail...), " ")
+	if t.password != "" {
+		cmd = "PGPASSWORD=*** " + cmd
+	}
+	return cmd
+}
+
+// printCommand prints the command for the user to run, and how to give it
+// the password.
+func (t migrateTarget) printCommand(tail ...string) {
+	fmt.Printf("  %s\n", t.display(tail...))
+	if t.password != "" {
+		fmt.Println("  (set PGPASSWORD to the database password; it is not printed)")
+	}
+}
+
+// warnPasswordFlag warns when the password came in through --database: it
+// is then in this command's own arguments.
+func warnPasswordFlag(flagValue string, t migrateTarget) {
+	if flagValue != "" && t.password != "" {
+		PrintWarning("--database has a password, so it is visible in this command's arguments to other users of the machine; prefer $DATABASE_URL.")
+	}
+}
+
+func (t migrateTarget) env() []string {
+	env := os.Environ()
+	if t.password != "" {
+		env = append(env, "PGPASSWORD="+t.password)
+	}
+	return env
+}
