@@ -7,7 +7,7 @@
 import { PUBLIC_API_URL } from '$env/static/public';
 
 export const FALLBACK_SDK_VERSION = '0.15.0';
-export const FALLBACK_CLI_VERSION = '0.7.2';
+export const FALLBACK_CLI_VERSION = '0.8.0';
 
 export interface LatestReleases {
 	sdk: string;
