@@ -108,6 +108,7 @@ editor or the /v1/db DDL endpoints; you do not need DATABASE_URL for that.`,
 			if err != nil {
 				return err
 			}
+			warnPasswordFlag(dbURL, target)
 			tail := []string{"up"}
 			if len(args) > 0 {
 				tail = append(tail, args[0])
@@ -116,7 +117,7 @@ editor or the /v1/db DDL endpoints; you do not need DATABASE_URL for that.`,
 
 			if dryRun {
 				fmt.Println("Run the following command:")
-				fmt.Printf("  %s\n", target.display(tail...))
+				target.printCommand(tail...)
 				return nil
 			}
 
@@ -125,7 +126,7 @@ editor or the /v1/db DDL endpoints; you do not need DATABASE_URL for that.`,
 				PrintWarning("'migrate' CLI not found in PATH. Install it:")
 				fmt.Println("  brew install golang-migrate")
 				fmt.Println("\nOr run manually:")
-				fmt.Printf("  %s\n", target.display(tail...))
+				target.printCommand(tail...)
 				return nil
 			}
 
@@ -141,7 +142,7 @@ editor or the /v1/db DDL endpoints; you do not need DATABASE_URL for that.`,
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print the command instead of running it")
-	cmd.Flags().StringVar(&dbURL, "database", "", "Database URL (overrides API lookup and $DATABASE_URL)")
+	cmd.Flags().StringVar(&dbURL, "database", "", "Database URL (overrides $DATABASE_URL; prefer $DATABASE_URL when the URL has a password: command arguments are visible to other users of the machine)")
 	return cmd
 }
 
@@ -171,12 +172,13 @@ func migrationsDownCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			warnPasswordFlag(dbURL, target)
 			tail := []string{"down", steps}
 			migrateArgs := target.args(tail...)
 
 			if dryRun {
 				fmt.Println("Run the following command:")
-				fmt.Printf("  %s\n", target.display(tail...))
+				target.printCommand(tail...)
 				return nil
 			}
 
@@ -185,7 +187,7 @@ func migrationsDownCmd() *cobra.Command {
 				PrintWarning("'migrate' CLI not found in PATH. Install it:")
 				fmt.Println("  brew install golang-migrate")
 				fmt.Println("\nOr run manually:")
-				fmt.Printf("  %s\n", target.display(tail...))
+				target.printCommand(tail...)
 				return nil
 			}
 
@@ -201,7 +203,7 @@ func migrationsDownCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Print the command instead of running it")
-	cmd.Flags().StringVar(&dbURL, "database", "", "Database URL (overrides API lookup and $DATABASE_URL)")
+	cmd.Flags().StringVar(&dbURL, "database", "", "Database URL (overrides $DATABASE_URL; prefer $DATABASE_URL when the URL has a password: command arguments are visible to other users of the machine)")
 	return cmd
 }
 
@@ -258,12 +260,14 @@ type migrateTarget struct {
 
 func newMigrateTarget(connStr string) (migrateTarget, error) {
 	u, err := url.Parse(connStr)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	// No host is fine: migrate takes host=… in the query string, and a
+	// Unix socket (postgres:///db?host=/var/run/postgresql).
+	if err != nil || u.Scheme == "" || u.Opaque != "" {
 		return migrateTarget{}, fmt.Errorf("the database setting must be a URL such as postgres://user:password@host:5432/db")
 	}
 	var t migrateTarget
 	if u.User != nil {
-		if pw, ok := u.User.Password(); ok {
+		if pw, ok := u.User.Password(); ok && pw != "" {
 			t.password = pw
 			u.User = url.User(u.User.Username())
 		}
@@ -291,6 +295,23 @@ func (t migrateTarget) display(tail ...string) string {
 		cmd = "PGPASSWORD=*** " + cmd
 	}
 	return cmd
+}
+
+// printCommand prints the command for the user to run, and how to give it
+// the password.
+func (t migrateTarget) printCommand(tail ...string) {
+	fmt.Printf("  %s\n", t.display(tail...))
+	if t.password != "" {
+		fmt.Println("  (set PGPASSWORD to the database password; it is not printed)")
+	}
+}
+
+// warnPasswordFlag warns when the password came in through --database: it
+// is then in this command's own arguments.
+func warnPasswordFlag(flagValue string, t migrateTarget) {
+	if flagValue != "" && t.password != "" {
+		PrintWarning("--database has a password, so it is visible in this command's arguments to other users of the machine; prefer $DATABASE_URL.")
+	}
 }
 
 func (t migrateTarget) env() []string {

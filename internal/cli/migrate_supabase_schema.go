@@ -112,10 +112,19 @@ the file path or --output - to write to stdout.`,
 				"--no-privileges",
 				"--no-tablespaces",
 				"--schema=public",
-				dbURL,
 			}
+			// The password goes to pg_dump through its environment, not
+			// its arguments (visible to other users of the machine).
+			dumpCmd := exec.CommandContext(ctx, "pg_dump")
+			if target, err := newMigrateTarget(dbURL); err == nil {
+				dumpArgs = append(dumpArgs, target.url)
+				dumpCmd.Env = target.env()
+			} else {
+				dumpArgs = append(dumpArgs, dbURL)
+			}
+			dumpCmd.Args = append([]string{"pg_dump"}, dumpArgs...)
 			fmt.Fprintln(cmd.ErrOrStderr(), "Running pg_dump (schema-only, public schema)...")
-			dump, err := exec.CommandContext(ctx, "pg_dump", dumpArgs...).Output()
+			dump, err := dumpCmd.Output()
 			if err != nil {
 				// Surface pg_dump's stderr in the wrapped error so
 				// the tenant sees the real reason (auth failed,
