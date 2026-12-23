@@ -18,7 +18,7 @@
 			<div class="space-y-4">
 				<p class="text-sm text-gray-700 leading-relaxed">
 					The Database section is where you design your schema and manage data. Each project gets its own
-					isolated PostgreSQL database with full SQL access.
+					PostgreSQL schema with full SQL access: on Free and Pro in a shared PostgreSQL cluster, on Pro+, Team and Legal Team in a database of its own.
 				</p>
 
 				<h3 class="text-lg font-semibold text-gray-900">Creating a table</h3>
