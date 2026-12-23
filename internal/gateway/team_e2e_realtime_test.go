@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,8 +16,10 @@ import (
 	gojwt "github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eurobase/euroback/internal/auth"
+	"github.com/eurobase/euroback/internal/enduser"
 	"github.com/eurobase/euroback/internal/realtime"
 )
 
@@ -28,7 +31,14 @@ import (
 // session ends closes it.
 func realtimeSessionChecks(t *testing.T, env *teamEnv) {
 	ctx := context.Background()
-	authorize := buildRealtimeAuthorize(env.gw, env.dev, auth.NewPlatformAuthMiddleware(env.platformAuth))
+	// The app-user suspension check, on the project's own database (the
+	// dedicated runtime pool for a project with one). A fresh service per
+	// call, so its short cache doesn't hide a change made by the check.
+	tenantPool := func(context.Context, string) (*pgxpool.Pool, error) { return env.rt, nil }
+	banned := func(ctx context.Context, project banProject, userID string) (bool, error) {
+		return newRealtimeBanCheck(enduser.NewAuthService(env.gw), tenantPool)(ctx, project, userID)
+	}
+	authorize := buildRealtimeAuthorize(env.gw, env.dev, auth.NewPlatformAuthMiddleware(env.platformAuth), banned)
 
 	connect := func(token string) (realtime.AuthorizedClient, error) {
 		ac, err := authorize(ctx, token, env.projectID)
@@ -68,6 +78,14 @@ func realtimeSessionChecks(t *testing.T, env *teamEnv) {
 	}
 	setRole := func(uid, role string) error {
 		return exec(`UPDATE project_members SET role = $3 WHERE project_id = $1 AND user_id = $2`, env.projectID, uid, role)
+	}
+	// The project's admin API for app users (secret key).
+	adminUsers := func(method, path string) *httpResult {
+		req := httptest.NewRequest(method, "http://"+env.slug+".eurobase.test/v1/auth/admin/users"+path, nil)
+		req.Header.Set("apikey", env.secretKey)
+		rec := httptest.NewRecorder()
+		env.router.ServeHTTP(rec, req)
+		return &httpResult{req: method + " " + path, code: rec.Code, body: rec.Body.String()}
 	}
 	// An app user's access token, through the SDK's own sign-in.
 	appUserToken := func(name string) (string, error) {
@@ -215,6 +233,45 @@ func realtimeSessionChecks(t *testing.T, env *teamEnv) {
 		if err := expect("app user, nothing changed", user, true); err != nil {
 			return err
 		}
+		parsed, _, err := gojwt.NewParser().ParseUnverified(tok, gojwt.MapClaims{})
+		if err != nil {
+			return err
+		}
+		sub, _ := parsed.Claims.GetSubject()
+
+		// The app user is suspended, then unsuspended, with the token
+		// still valid.
+		if r := adminUsers("POST", "/"+sub+"/suspend"); r.code != http.StatusOK {
+			return fmt.Errorf("suspend: %w", r)
+		}
+		unsuspended := false
+		unsuspend := func() error {
+			if unsuspended {
+				return nil
+			}
+			unsuspended = true
+			if r := adminUsers("DELETE", "/"+sub+"/suspend"); r.code != http.StatusOK {
+				return fmt.Errorf("unsuspend: %w", r)
+			}
+			return nil
+		}
+		defer func() {
+			if err := unsuspend(); err != nil {
+				t.Errorf("%v", err)
+			}
+		}()
+		if err := expect("app user suspended", user, false); err != nil {
+			return err
+		}
+		if _, err := authorize(ctx, tok, env.projectID); !errors.Is(err, realtime.ErrForbidden) {
+			return fmt.Errorf("suspended app user connecting: err = %v, want ErrForbidden", err)
+		}
+		if err := unsuspend(); err != nil {
+			return err
+		}
+		if err := expect("app user unsuspended", user, true); err != nil {
+			return err
+		}
 
 		// The project's signing secret changes (tokens signed with the old
 		// one stop being valid).
@@ -259,11 +316,6 @@ func realtimeSessionChecks(t *testing.T, env *teamEnv) {
 		}
 
 		// The token expires while the connection is open.
-		parsed, _, err := gojwt.NewParser().ParseUnverified(tok, gojwt.MapClaims{})
-		if err != nil {
-			return err
-		}
-		sub, _ := parsed.Claims.GetSubject()
 		now := time.Now()
 		short, err := gojwt.NewWithClaims(gojwt.SigningMethodHS256, gojwt.MapClaims{
 			"sub": sub, "type": "enduser", "project_id": env.projectID,
