@@ -175,8 +175,8 @@ pods in eurobase + ingress-nginx      alloy-logs pod                       Scale
    (`kubectl -n eurobase rollout restart deploy/gateway`) and confirm the old
    pod's lines are still there.
 
-Useful queries: `{app="functions"} |= "[runner] BUG"`,
-`{namespace="eurobase", level="ERROR"}`, `{app="functions"} |= "[tenant-db]"`.
+Useful queries: `{app=~"functions|functions-free"} |= "[runner] BUG"`,
+`{namespace="eurobase", level="ERROR"}`, `{app=~"functions|functions-free"} |= "[tenant-db]"`.
 
 **Rollback:** `kubectl delete -f deploy/k8s/cockpit/alloy-logs.yaml` (the
 apps are unaffected; they only write to stdout). Lines already in Cockpit

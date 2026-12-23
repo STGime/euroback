@@ -618,7 +618,7 @@ func main() {
 	// ── Edge Functions runner URL (internal ClusterIP of the Deno runner) ──
 	fnRunnerURL := os.Getenv("FUNCTION_RUNNER_URL") // e.g. http://functions:8000
 	if fnRunnerURL != "" {
-		slog.Info("edge functions runner configured", "url", fnRunnerURL)
+		slog.Info("edge functions runner configured", "url", fnRunnerURL, "free_url", os.Getenv("FUNCTION_RUNNER_URL_FREE"))
 	} else {
 		slog.Warn("FUNCTION_RUNNER_URL not set, edge function invocation will return 501")
 	}

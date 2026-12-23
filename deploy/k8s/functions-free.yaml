@@ -1,0 +1,128 @@
+##############################################################################
+# Eurobase Edge Functions Runner for Free projects — Deployment + Service
+#
+# The same runner image and settings as functions.yaml, on pods of their own
+# so a NetworkPolicy can treat them differently: Free projects' functions
+# may reach the public internet on TCP 80 / 443 only, and the pod's egress
+# is bandwidth-limited (functions-networkpolicy.yaml, functions-free-egress).
+# Projects on every other plan keep the `functions` pool, unchanged.
+#
+# The gateway and the worker send Free projects here only while
+# FUNCTION_RUNNER_URL_FREE is set on them (functions.Runners); unset, every
+# project runs on `functions`. Rollback: unset it.
+#
+# Off until it is switched on: `replicas: 0`, no HPA, so the pool takes no
+# room on the node (and no surge pod during deploys) while nothing routes
+# to it. Switch-on, in one change: remove `replicas: 0`, apply
+# functions-free-hpa.yaml in CI, check the node has room for 1–2 more
+# runner pods (256 Mi each, + 1 surge during a rollout); then set
+# FUNCTION_RUNNER_URL_FREE. Never set it while this pool has no pods:
+# every Free invocation would fail.
+#
+# A project runs on one pool at a time, so its per-tenant connection limit
+# (FuncConnLimit) is unchanged. Each pod holds up to 3 direct
+# platform-lookup connections: + 3–6 at HPA 1–2, + 3 more during a rollout.
+#
+# Removing it (kubectl apply doesn't prune):
+#   kubectl -n eurobase delete deploy,svc,hpa functions-free --ignore-not-found
+#   kubectl -n eurobase delete networkpolicy functions-free-egress functions-free-platform-db --ignore-not-found
+##############################################################################
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: functions-free
+  namespace: eurobase
+  labels:
+    app: functions-free
+    component: runtime
+spec:
+  # Off until switch-on (see the header). Then remove this line: the HPA
+  # (functions-free-hpa.yaml) owns the replica count, and a fixed value
+  # here would reset it on every deploy.
+  replicas: 0
+  selector:
+    matchLabels:
+      app: functions-free
+  template:
+    metadata:
+      labels:
+        app: functions-free
+        component: runtime
+      annotations:
+        # Cilium's bandwidth manager caps the pod's egress (all of it:
+        # internet, gateway, pooler), shared by every Free project on
+        # the pod.
+        kubernetes.io/egress-bandwidth: "20M"
+    spec:
+      containers:
+        - name: deno-runner
+          image: rg.fr-par.scw.cloud/eurobase-app/functions:latest
+          ports:
+            - containerPort: 8000
+              protocol: TCP
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          envFrom:
+            - secretRef:
+                name: eurobase-secrets
+          env:
+            - name: PORT
+              value: "8000"
+            - name: MAX_CONCURRENT_ISOLATES
+              value: "50"
+            - name: CODE_CACHE_SIZE
+              value: "200"
+            - name: CODE_CACHE_TTL_SECONDS
+              value: "300"
+            # Closes Phase 2 of GHSA-7428-mvpp-rhr7 layer 3: strict
+            # HMAC verification on every /invoke request. Missing or
+            # invalid signature → 401. Soft-mode warnings observed in
+            # logs after the PR 3c rollout window stabilised should now
+            # be impossible — every gateway pod has the secret and
+            # signs its requests.
+            - name: FUNCTIONS_RUNNER_HMAC_REQUIRE_SIGNED
+              value: "true"
+            # #641 PR 3: tenant (ctx.db.sql) connections go through
+            # PgBouncer's tenant alias; user/password are set per tenant.
+            # The runner's own platform lookups stay direct.
+            - name: FUNC_DB_POOLER_URL
+              value: postgres://pgbouncer.eurobase.svc.cluster.local:6432/eurobase_tenant?sslmode=disable
+      imagePullSecrets:
+        - name: scw-registry
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: functions-free
+  namespace: eurobase
+  labels:
+    app: functions-free
+spec:
+  type: ClusterIP
+  selector:
+    app: functions-free
+  ports:
+    - port: 8000
+      targetPort: 8000
+      protocol: TCP

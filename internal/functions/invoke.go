@@ -138,7 +138,7 @@ type logSinkKey struct{}
 // runner is in soft-mode (warn-only) — gateway pods without the secret
 // can keep working until the secret + corresponding env var land in
 // every environment.
-func HandleInvoke(pool *pgxpool.Pool, svc *Service, runnerURL string, signer *Signer) http.HandlerFunc {
+func HandleInvoke(pool *pgxpool.Pool, svc *Service, runners Runners, signer *Signer) http.HandlerFunc {
 	client := NewRunnerClient()
 
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -174,6 +174,7 @@ func HandleInvoke(pool *pgxpool.Pool, svc *Service, runnerURL string, signer *Si
 
 		start := time.Now()
 
+		runnerURL := runners.For(projectCtx.Plan)
 		if runnerURL == "" {
 			// No runner configured — log and return 501. No log_lines
 			// possible when we never called the runner.

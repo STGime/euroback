@@ -10,12 +10,16 @@
 # SMTP is enabled on the node security group, so a timeout on 25 points
 # at the Cilium deny; the endpoint check below confirms it. Opens TCP connections and closes them; sends nothing.
 #
+# Also checks the Free projects' pool (app: functions-free) when it runs.
+#
 # Usage: ./scripts/ops/functions-egress-probe.sh
 set -euo pipefail
 
 NS=eurobase
 SMTP_HOST=${SMTP_HOST:-smtp-relay.brevo.com}
 HTTPS_HOST=${HTTPS_HOST:-www.scaleway.com}
+# Answers on every TCP port, so a timeout there means the policy dropped it.
+PORTS_HOST=${PORTS_HOST:-portquiz.net}
 
 pod=$(kubectl -n "$NS" get pods -l app=functions --field-selector=status.phase=Running \
   -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
@@ -83,4 +87,39 @@ else
   fi
 fi
 
-if [[ $fail == 0 ]]; then echo "OK: port 25 blocked, submission and HTTPS open"; else echo "UNEXPECTED: see above"; exit 1; fi
+# The Free projects' pool (functions-free.yaml), if deployed: HTTP / HTTPS
+# open, every other port blocked, the platform database reachable (the
+# runner's own lookups; functions-free-platform-db). The database address
+# is read inside the pod and never printed.
+free=$(kubectl -n "$NS" get pods -l app=functions-free --field-selector=status.phase=Running \
+  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+if [[ -z $free ]]; then
+  echo "no Running functions-free pod (Free pool not deployed): skipped"
+else
+  echo "Free pool pod $free"
+  pod=$free
+  r=$(probe "$HTTPS_HOST" 443); echo "HTTPS $HTTPS_HOST:443 → $r (want OPEN)"; [[ $r == OPEN ]] || fail=1
+  r=$(probe "$HTTPS_HOST" 80);  echo "HTTP  $HTTPS_HOST:80  → $r (want OPEN)"; [[ $r == OPEN ]] || fail=1
+  # In-cluster: the runner's pooler (ctx.db.sql) and the gateway's storage
+  # callback (ctx.storage).
+  for target in pgbouncer.eurobase.svc.cluster.local:6432 gateway.eurobase.svc.cluster.local:8080; do
+    r=$(probe "${target%:*}" "${target##*:}"); echo "TCP   $target → $r (want OPEN)"; [[ $r == OPEN ]] || fail=1
+  done
+  for port in 22 25 587 2525 8443 5432; do
+    r=$(probe "$PORTS_HOST" "$port")
+    echo "TCP   $PORTS_HOST:$port → $r (want BLOCKED (timeout))"
+    [[ $r == "BLOCKED (timeout)" ]] || fail=1
+  done
+  r=$(kubectl -n "$NS" exec "$pod" -c deno-runner -- deno eval --quiet "
+    const u = new URL(Deno.env.get('DATABASE_URL_FUNCTION_RUNNER') ?? '');
+    const t = new Promise((r) => setTimeout(() => r('BLOCKED (timeout)'), 5000));
+    const c = Deno.connect({ hostname: u.hostname, port: Number(u.port || 5432) })
+      .then((conn) => { conn.close(); return 'OPEN'; })
+      .catch((e) => 'ERROR (' + e.name + ')');
+    console.log(await Promise.race([c, t]));
+    Deno.exit(0);
+  " 2>/dev/null || echo "probe failed")
+  echo "platform database → $r (want OPEN)"; [[ $r == OPEN ]] || fail=1
+fi
+
+if [[ $fail == 0 ]]; then echo "OK: port 25 blocked, submission and HTTPS open; Free pool web-only (if deployed)"; else echo "UNEXPECTED: see above"; exit 1; fi

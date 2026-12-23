@@ -731,8 +731,10 @@ func main() {
 		}
 		fnInvoker = &cron.FunctionInvoker{
 			RunnerURL: fnRunnerURL,
-			Signer:    signer,
-			Client:    &http.Client{Timeout: 65 * time.Second},
+			// Free projects' runs go to the functions-free pool when set.
+			FreeRunnerURL: os.Getenv("FUNCTION_RUNNER_URL_FREE"),
+			Signer:        signer,
+			Client:        &http.Client{Timeout: 65 * time.Second},
 			// Scheduled and triggered runs go to the function's invocation
 			// log like HTTP calls (the gateway's runtime role may INSERT).
 			Record: functions.NewService(pool, nil).LogInvocation,

@@ -84,7 +84,8 @@ data:
         }
       }
 
-      // Customer function output stays out. The runner's stdout also carries
+      // Customer function output stays out (both runner pools: `functions`
+      // and the Free projects' `functions-free`). The runner's stdout also carries
       // what tenant code prints (console.log in the Worker, and the ctx.log
       // mirror "[fn:<project>] LEVEL: …"); that stays in edge_function_logs.
       // Keep the runner's own lines (prefixes below), the runner-written
@@ -94,12 +95,12 @@ data:
       // with one of these prefixes: treat runner lines in Cockpit as hints,
       // not proof. The rate limit below bounds what one tenant can push.
       stage.match {
-        selector            = `{app="functions"} !~ "^(\\[(runner|tenant-db|vault)\\]|\\[fn\\] |\\[fn:[^\\]]+\\] (Worker error|vault\\.get failed)|Eurobase Function Runner|rejecting |HMAC_SECRET|accepting unsigned|Failed to load function|FATAL|error: |Warning|    at )"`
+        selector            = `{app=~"functions|functions-free"} !~ "^(\\[(runner|tenant-db|vault)\\]|\\[fn\\] |\\[fn:[^\\]]+\\] (Worker error|vault\\.get failed)|Eurobase Function Runner|rejecting |HMAC_SECRET|accepting unsigned|Failed to load function|FATAL|error: |Warning|    at )"`
         action              = "drop"
         drop_counter_reason = "customer_function_output"
       }
       stage.match {
-        selector = `{app="functions"}`
+        selector = `{app=~"functions|functions-free"}`
         stage.limit {
           rate  = 20
           burst = 200

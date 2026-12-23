@@ -68,8 +68,8 @@ var headerNameRe = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 // HandleTestInvoke — POST /platform/projects/{id}/functions/{name}/test.
 // Mounted behind PlatformTenantContext (project context; a Team project's
 // dedicated pool for the end-user lookup) and RequireMinRole("developer").
-func HandleTestInvoke(pool *pgxpool.Pool, svc *Service, runnerURL string, signer *Signer) http.HandlerFunc {
-	invoke := HandleInvoke(pool, svc, runnerURL, signer)
+func HandleTestInvoke(pool *pgxpool.Pool, svc *Service, runners Runners, signer *Signer) http.HandlerFunc {
+	invoke := HandleInvoke(pool, svc, runners, signer)
 	return func(w http.ResponseWriter, r *http.Request) {
 		projectID := chi.URLParam(r, "id")
 		name := chi.URLParam(r, "name")

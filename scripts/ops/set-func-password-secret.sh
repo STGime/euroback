@@ -40,9 +40,12 @@ for _ in $(seq 1 30); do
 done
 echo "    ${line:-no log line yet — check: kubectl -n $NS logs deployment/worker | grep 'tenant function logins'}"
 
-echo "==> restarting the functions runner (starts per-tenant connections)"
-kubectl -n "$NS" rollout restart deployment/functions
-kubectl -n "$NS" rollout status deployment/functions --timeout=180s
+echo "==> restarting the functions runners (start per-tenant connections)"
+for d in functions functions-free; do
+  kubectl -n "$NS" get deployment "$d" >/dev/null 2>&1 || continue
+  kubectl -n "$NS" rollout restart "deployment/$d"
+  kubectl -n "$NS" rollout status "deployment/$d" --timeout=180s
+done
 
 echo
 echo "✅ $KEY set; worker and functions restarted."
