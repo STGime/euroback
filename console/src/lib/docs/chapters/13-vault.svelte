@@ -6,6 +6,9 @@
 				<p class="text-sm text-gray-700 leading-relaxed">
 					Vault is Eurobase's built-in encrypted secrets storage. Store API keys, credentials, and sensitive configuration securely &mdash; encrypted with AES-256-GCM, accessible via the console, API, and SDK. All secrets stay in EU infrastructure.
 				</p>
+				<p class="text-sm text-gray-700 leading-relaxed">
+					Keep secrets in the vault, not in your SQL. Don't write API keys, passwords or tokens into database functions, views, policies, column defaults or comments: those are definitions, not encrypted values. Code that needs a secret reads it from the vault, in an edge function (<code class="bg-gray-100 rounded px-1">ctx.vault</code>) or on your server.
+				</p>
 
 				<h3 class="text-lg font-semibold text-gray-900">Storing secrets</h3>
 				<p class="text-sm text-gray-700 leading-relaxed">
