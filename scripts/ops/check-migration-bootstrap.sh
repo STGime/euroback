@@ -50,6 +50,12 @@ spec:
                   FROM pg_auth_members am JOIN pg_roles r ON r.oid = am.roleid
                  WHERE am.member = 'eurobase_function_runner'::regrole AND r.rolname ~ '^tenant_[0-9a-f_]+_func$';
                 SELECT 'auth.email() live lookup: ' || (pg_get_functiondef('auth.email()'::regprocedure) LIKE '%FROM users%');
+                SELECT 'tenant auth_email() live lookup: ' || count(*) FILTER (WHERE p.oid IS NOT NULL AND pg_get_functiondef(p.oid) LIKE '%FROM ' || quote_ident(t.schema_name) || '.users%') || '/' || count(*)
+                  FROM (SELECT pr.schema_name, n.oid AS nspoid
+                          FROM public.projects pr
+                          JOIN pg_namespace n ON n.nspname = pr.schema_name
+                         WHERE pr.schema_name IS NOT NULL) t
+                  LEFT JOIN pg_proc p ON p.pronamespace = t.nspoid AND p.proname = 'auth_email';
 YAML
 
 for _ in $(seq 1 45); do
