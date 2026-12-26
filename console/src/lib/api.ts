@@ -910,6 +910,27 @@ export class EurobaseAPI {
 		return `${this.baseURL}/platform/auth/signup/challenge`;
 	}
 
+	/** URL that starts developer-account OAuth sign-in for a provider
+	 *  ("github" / "google"). A plain link (GET redirect) — not fetch, so
+	 *  the browser follows the provider round-trip and lands back on
+	 *  /login with the session (or an error) in the URL fragment. */
+	oauthStartURL(provider: string): string {
+		return `${this.baseURL}/platform/auth/oauth/${provider}`;
+	}
+
+	/** Which OAuth providers the gateway has configured. Empty list (or a
+	 *  network error) hides the buttons. */
+	async oauthProviders(): Promise<string[]> {
+		try {
+			const res = await fetch(`${this.baseURL}/platform/auth/oauth-providers`, { credentials: 'omit', cache: 'no-store' });
+			if (!res.ok) return [];
+			const body = await res.json();
+			return Array.isArray(body?.providers) ? body.providers : [];
+		} catch {
+			return [];
+		}
+	}
+
 	/** Whether signup needs a solved challenge: the endpoint answers 404
 	 *  when the check is off. Any other answer (or a network error) counts
 	 *  as on, so the widget shows the problem instead of a signup that the

@@ -474,6 +474,29 @@ func main() {
 		slog.Warn("DATABASE_URL_DEVELOPER not set — console passkeys disabled")
 	}
 
+	// ── Developer-account OAuth sign-in (GitHub #1135 / Google #1136) ──
+	// Optional: enabled per provider when its app credentials are set.
+	// The provider redirect_uri is built from the gateway's public base
+	// (PLATFORM_BASE_URL, e.g. https://api.eurobase.app); the session is
+	// handed back to the console at CONSOLE_URL.
+	{
+		oauthBase := os.Getenv("PLATFORM_BASE_URL")
+		oauthProviders := map[string]auth.PlatformOAuthProvider{
+			"github": {
+				ClientID:     os.Getenv("GITHUB_OAUTH_CLIENT_ID"),
+				ClientSecret: os.Getenv("GITHUB_OAUTH_CLIENT_SECRET"),
+			},
+			"google": {
+				ClientID:     os.Getenv("GOOGLE_OAUTH_CLIENT_ID"),
+				ClientSecret: os.Getenv("GOOGLE_OAUTH_CLIENT_SECRET"),
+			},
+		}
+		platformAuthSvc.EnablePlatformOAuth(oauthProviders, oauthBase, consoleURL)
+		if names := platformAuthSvc.PlatformOAuthProviderNames(); len(names) > 0 {
+			slog.Info("developer-account oauth enabled", "providers", names)
+		}
+	}
+
 	// ── Set up GatewayAPI SMS client (optional — degrades gracefully) ──
 	smsAPIToken := os.Getenv("GATEWAYAPI_TOKEN")
 	smsSender := os.Getenv("SMS_SENDER")
