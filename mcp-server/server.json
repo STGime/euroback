@@ -1,0 +1,48 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "app.eurobase/eurobase",
+  "title": "Eurobase (eurobase.app)",
+  "description": "Manage Postgres, auth, storage, secrets and edge functions on an EU-hosted, GDPR-native backend.",
+  "version": "1.0.0",
+  "websiteUrl": "https://eurobase.app",
+  "repository": {
+    "url": "https://github.com/STGime/euroback",
+    "source": "github",
+    "subfolder": "mcp-server"
+  },
+  "icons": [
+    {
+      "src": "https://eurobase.app/favicon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": ["any"]
+    },
+    {
+      "src": "https://eurobase.app/eurobase-logo-square-light.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.eurobase.app/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer token. Create one in the Eurobase console under Account > Personal Access Tokens; read-only access is the default.",
+          "value": "Bearer {token}",
+          "isRequired": true,
+          "isSecret": true,
+          "variables": {
+            "token": {
+              "description": "Eurobase Personal Access Token for one project",
+              "placeholder": "eb_ptk_...",
+              "isRequired": true,
+              "isSecret": true
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
