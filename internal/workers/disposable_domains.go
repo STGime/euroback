@@ -36,23 +36,29 @@ import (
 //     (protectedMailDomains), e.g. "gmail.com" or "co.uk" for
 //     "hotmail.co.uk" (single-label entries like "com" are skipped as
 //     non-domains before that);
-//   - it would add more than disposableMaxAdded or remove more than
-//     disposableMaxRemovedShare of the list's current rows (a truncated or
-//     rewritten list), except when the list has no rows yet.
+//   - it would add more than disposableAddLimit(current rows) or remove
+//     more than disposableMaxRemovedShare of the list's current rows (a
+//     truncated or rewritten list), except when the list has no rows yet.
 //
 // Entries that aren't plain domain names, or are public suffixes ("co.uk",
 // which would block a whole registry through the parent-domain match at
 // signup), are skipped one by one.
 const (
-	disposableSyncEvery       = 7 * 24 * time.Hour
-	disposableCheckEvery      = 6 * time.Hour
-	disposableHTTPTimeout     = 60 * time.Second
-	disposableMaxBytes        = 8 << 20
-	disposableMinDomains      = 5000
-	disposableMaxDomains      = 200000
-	// Normal upstream churn is tens of domains a week; a bigger jump means
-	// a rewritten or tampered list.
-	disposableMaxAdded        = 500
+	disposableSyncEvery   = 7 * 24 * time.Hour
+	disposableCheckEvery  = 6 * time.Hour
+	disposableHTTPTimeout = 60 * time.Second
+	disposableMaxBytes    = 8 << 20
+	disposableMinDomains  = 5000
+	disposableMaxDomains  = 200000
+	// Upstream usually adds tens of domains a week, but merges batches of
+	// a few hundred to a couple of thousand at times (December 2026: 1,634
+	// in two weeks, mostly generated domain farms). A run may add up to
+	// disposableMaxAddedShare of the current rows, at least
+	// disposableMinAddLimit; more than that means a rewritten or tampered
+	// list. A refused run adds nothing, so the next one carries the same
+	// backlog: the share must stay above two weeks of normal churn.
+	disposableMinAddLimit     = 500
+	disposableMaxAddedShare   = 0.25
 	disposableMaxRemovedShare = 0.10
 	disposableListReason      = "disposable email (disposable-email-domains list)"
 	disposableLockKey         = "eurobase/disposable-domain-sync"
@@ -265,6 +271,15 @@ func parseDisposableList(r io.Reader) ([]string, error) {
 	return out, nil
 }
 
+// disposableAddLimit is how many domains one run may add to a list that
+// already has current rows.
+func disposableAddLimit(current int) int {
+	if l := int(disposableMaxAddedShare * float64(current)); l > disposableMinAddLimit {
+		return l
+	}
+	return disposableMinAddLimit
+}
+
 // protectedParentOf returns the protected provider that d equals or is a
 // parent domain of, or "" when there is none.
 func protectedParentOf(d string) string {
@@ -309,8 +324,8 @@ func applyDisposableDomains(ctx context.Context, pool *pgxpool.Pool, domains []s
 		return res, fmt.Errorf("diff: %w", err)
 	}
 	if current > 0 {
-		if toAdd > disposableMaxAdded {
-			return res, fmt.Errorf("would add %d domains (limit %d); refusing", toAdd, disposableMaxAdded)
+		if limit := disposableAddLimit(current); toAdd > limit {
+			return res, fmt.Errorf("would add %d domains (limit %d); refusing", toAdd, limit)
 		}
 		if float64(toRemove) > disposableMaxRemovedShare*float64(current) {
 			return res, fmt.Errorf("would remove %d of %d listed domains (limit %.0f%%); refusing",

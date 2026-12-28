@@ -170,6 +170,38 @@ func TestDisposableDomainSync(t *testing.T) {
 	if res.Added != 3 || res.Removed != 10 {
 		t.Fatalf("second sync: %+v, want added 3 removed 10", res)
 	}
+	// Upstream merges a batch above the old fixed cap of 500 but within
+	// the share: accepted. Then one above the share: refused.
+	var current int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM public.platform_blocked_signup_domains WHERE source = 'disposable_list'`).Scan(&current)
+	limit := disposableAddLimit(current)
+	if limit <= disposableMinAddLimit {
+		t.Fatalf("limit %d for %d rows, want above the floor", limit, current)
+	}
+	batch := func(prefix string, n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("zz-disp-%s-%05d.example", prefix, i)
+		}
+		return out
+	}
+	kept := append([]string{"zz-disp-new-1.example", "zz-disp-new-2.example", "zz-disp-new-3.example"}, batch("b1", limit)...)
+	body = listOf(disposableMinDomains+10, kept...)
+	res, err = syncDisposableDomains(ctx, pool, srv.Client(), srv.URL)
+	if err != nil {
+		t.Fatalf("batch within the limit: %v", err)
+	}
+	if res.Added != limit || res.Removed != 0 {
+		t.Fatalf("batch within the limit: %+v, want added %d", res, limit)
+	}
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM public.platform_blocked_signup_domains WHERE source = 'disposable_list'`).Scan(&current)
+	tooMany := disposableAddLimit(current) + 1
+	body = listOf(disposableMinDomains+10, append(kept, batch("b2", tooMany)...)...)
+	if _, err := syncDisposableDomains(ctx, pool, srv.Client(), srv.URL); err == nil {
+		t.Fatalf("batch of %d over the limit accepted", tooMany)
+	}
+	body = listOf(disposableMinDomains+10, kept...)
+
 	var manualKept int
 	_ = pool.QueryRow(ctx, `SELECT count(*) FROM public.platform_blocked_signup_domains WHERE domain LIKE 'zz-manual-%'`).Scan(&manualKept)
 	if manualKept != 1 {
@@ -194,6 +226,20 @@ func TestDisposableDomainSync(t *testing.T) {
 	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotFound) })
 	if _, err := syncDisposableDomains(ctx, pool, srv.Client(), srv.URL); err == nil {
 		t.Fatal("404 accepted")
+	}
+}
+
+func TestDisposableAddLimit(t *testing.T) {
+	for _, c := range []struct{ current, want int }{
+		{0, disposableMinAddLimit},
+		{1000, disposableMinAddLimit},
+		{2000, disposableMinAddLimit},
+		{10455, 2613},
+		{12000, 3000},
+	} {
+		if got := disposableAddLimit(c.current); got != c.want {
+			t.Errorf("disposableAddLimit(%d) = %d, want %d", c.current, got, c.want)
+		}
 	}
 }
 
