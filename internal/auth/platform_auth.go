@@ -80,6 +80,10 @@ type PlatformAuthService struct {
 	// signupChallenge, when set (EnableSignupChallenge), makes signup
 	// require a solved proof-of-work challenge (signup_challenge.go).
 	signupChallenge *SignupChallenge
+
+	// oauth, when set (EnablePlatformOAuth), lets developers sign in to
+	// their console account with a social provider (platform_oauth.go).
+	oauth *platformOAuthConfig
 }
 
 // WaitlistError is returned when a signup attempt is blocked by the allowlist.

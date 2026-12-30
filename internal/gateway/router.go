@@ -738,6 +738,14 @@ func NewRouter(pool *pgxpool.Pool, developerPool *pgxpool.Pool, migrationExec *q
 		r.Post("/auth/passkey/login/finish", auth.HandlePasskeyLoginFinish(platformAuthSvc))
 		r.Post("/auth/passkey/step-up", auth.HandlePasskeyStepUp(platformAuthSvc))
 
+		// Developer-account OAuth sign-in (GitHub #1135 / Google #1136).
+		// The redirect starts the flow; the provider calls back here and we
+		// hand the session back to the console. No-ops (bounce to login with
+		// an error) when the provider isn't configured.
+		r.Get("/auth/oauth-providers", auth.HandlePlatformOAuthProviders(platformAuthSvc))
+		r.Get("/auth/oauth/{provider}", auth.HandlePlatformOAuthRedirect(platformAuthSvc))
+		r.Get("/auth/oauth/{provider}/callback", auth.HandlePlatformOAuthCallback(platformAuthSvc))
+
 		// SSO — Team-tier organizations sign in via their configured
 		// OIDC IdP. Both routes are unauthenticated (the whole point
 		// of SSO is that the caller has no session yet). The

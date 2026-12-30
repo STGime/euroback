@@ -28,6 +28,11 @@ const (
 	// Tokens are handed to tools; account- and org-level actions refuse
 	// them (RequireConsoleSession).
 	LoginViaPAT = "pat"
+	// LoginViaOAuth: developer-account sign-in via a social provider
+	// (GitHub #1135 / Google #1136). Like password/passkey it does NOT
+	// satisfy an organization's sso_required (only LoginViaSSO does), which
+	// the "treated as password" default above already enforces.
+	LoginViaOAuth = "oauth"
 )
 
 // Claims holds the authenticated user's identity extracted from a JWT.

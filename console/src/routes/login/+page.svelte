@@ -34,6 +34,9 @@
 	let needsVerification = $state(false);
 	let resending = $state(false);
 	let resent = $state(false);
+	// Developer-account OAuth (GitHub #1135 / Google #1136). Populated from
+	// the gateway so only configured providers get a button.
+	let oauthProviders = $state<string[]>([]);
 
 	// Minimum length must match PlatformPasswordMinLength on the backend
 	// (internal/auth/password_policy.go). The backend is authoritative;
@@ -185,12 +188,21 @@
 			history.replaceState({}, '', window.location.pathname + window.location.search);
 			return true;
 		}
+		// OAuth callback error (GitHub/Google). Success lands via the
+		// access_token branch above, same as SSO.
+		const oauthErr = params.get('oauth_error');
+		if (oauthErr) {
+			error = params.get('oauth_error_msg') || 'Sign-in failed — please try again.';
+			history.replaceState({}, '', window.location.pathname + window.location.search);
+			return true;
+		}
 		return false;
 	}
 
 	onMount(() => {
 		passkeyAvailable = passkeysSupported();
 		void handleSSOFragment();
+		api.oauthProviders().then((p) => { oauthProviders = p; }).catch(() => { /* hide buttons */ });
 		if (ssoRequired) {
 			ssoMode = true;
 			try {
@@ -727,16 +739,48 @@
 						</button>
 					</form>
 
-					{#if !isSignUp && !isForgotPassword}
-						<!-- Team-tier SSO entry-point. Renders under the
-						     password form so password sign-in stays the
-						     primary path; the "with SSO" button expands
-						     the two-step email→IdP flow above. -->
+					{#if !isForgotPassword && oauthProviders.length > 0}
+						<!-- Developer-account OAuth (GitHub #1135 / Google #1136).
+						     Plain links — the gateway runs the redirect round-trip
+						     and lands back on /login with the session in the URL
+						     fragment. Shown on both sign-in and sign-up. -->
 						<div class="mt-4 flex items-center gap-3">
 							<div class="h-px flex-1 bg-gray-200"></div>
 							<span class="text-xs text-gray-400 uppercase tracking-wide">or</span>
 							<div class="h-px flex-1 bg-gray-200"></div>
 						</div>
+						{#if oauthProviders.includes('github')}
+							<a
+								href={api.oauthStartURL('github')}
+								class="mt-4 w-full inline-flex items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-eurobase-600 focus:ring-offset-2 transition-colors"
+							>
+								<svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.73.5.75 5.48.75 11.75c0 4.96 3.22 9.17 7.69 10.65.56.1.77-.24.77-.54 0-.27-.01-1-.02-1.95-3.13.68-3.79-1.51-3.79-1.51-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.68.08-.68 1.13.08 1.72 1.16 1.72 1.16 1 .17 2.62 1.22 3.26.93.1-.72.39-1.22.71-1.5-2.5-.28-5.13-1.25-5.13-5.56 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.42.11-2.96 0 0 .95-.3 3.1 1.15a10.8 10.8 0 0 1 5.65 0c2.15-1.45 3.1-1.15 3.1-1.15.61 1.54.23 2.68.11 2.96.72.79 1.16 1.79 1.16 3.02 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.03.76 2.08 0 1.5-.01 2.71-.01 3.08 0 .3.2.65.78.54a10.7 10.7 0 0 0 7.68-10.65C23.25 5.48 18.27.5 12 .5Z"/></svg>
+								Continue with GitHub
+							</a>
+						{/if}
+						{#if oauthProviders.includes('google')}
+							<a
+								href={api.oauthStartURL('google')}
+								class="mt-3 w-full inline-flex items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 shadow-sm hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-eurobase-600 focus:ring-offset-2 transition-colors"
+							>
+								<svg class="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.52 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3h3.88c2.27-2.09 3.57-5.17 3.57-8.87Z"/><path fill="#34A853" d="M12 24c3.24 0 5.96-1.08 7.95-2.91l-3.88-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.28v3.09A12 12 0 0 0 12 24Z"/><path fill="#FBBC05" d="M5.27 14.29A7.2 7.2 0 0 1 4.89 12c0-.8.14-1.57.38-2.29V6.62H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.38l3.99-3.09Z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.62l3.99 3.09C6.22 6.86 8.87 4.75 12 4.75Z"/></svg>
+								Continue with Google
+							</a>
+						{/if}
+					{/if}
+
+					{#if !isSignUp && !isForgotPassword}
+						<!-- Team-tier SSO entry-point. Renders under the
+						     password form so password sign-in stays the
+						     primary path; the "with SSO" button expands
+						     the two-step email→IdP flow above. -->
+						{#if oauthProviders.length === 0}
+							<div class="mt-4 flex items-center gap-3">
+								<div class="h-px flex-1 bg-gray-200"></div>
+								<span class="text-xs text-gray-400 uppercase tracking-wide">or</span>
+								<div class="h-px flex-1 bg-gray-200"></div>
+							</div>
+						{/if}
 						{#if passkeyAvailable}
 							<!-- Passkey sign-in (#621) — no email needed; the
 							     browser lists the passkeys it holds. -->
