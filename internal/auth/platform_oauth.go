@@ -46,8 +46,10 @@ var (
 	// ErrOAuthNotEnabled: the provider isn't configured on this gateway.
 	ErrOAuthNotEnabled = errors.New("this sign-in method is not available")
 	// ErrOAuthAccountExists: the email already belongs to an account, so we
-	// won't silently link the provider to it (takeover guard).
-	ErrOAuthAccountExists = errors.New("an account with this email already exists — sign in with your email, then link this provider from account settings")
+	// won't silently link the provider to it (takeover guard). The message
+	// deliberately does NOT mention linking from settings — that flow isn't
+	// built yet (follow-up); restore the "then link …" wording once it is.
+	ErrOAuthAccountExists = errors.New("an account with this email already exists — please sign in with your email instead")
 	// ErrOAuthMFARequired: the account has passkey MFA; OAuth can't step up
 	// mid-redirect, so it's refused rather than allowed to bypass MFA.
 	ErrOAuthMFARequired = errors.New("this account uses passkey two-factor sign-in — sign in with your email and passkey")
