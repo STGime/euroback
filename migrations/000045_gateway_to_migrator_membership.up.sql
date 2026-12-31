@@ -24,8 +24,9 @@ BEGIN;
 
 -- Idempotent: re-running is safe; PG silently no-ops a redundant GRANT.
 --
--- WITH INHERIT TRUE is explicit (#632): eurobase_migrator is NOINHERIT
--- on Scaleway, and on PG16 a grant's inherit option defaults to the
+-- WITH INHERIT TRUE is explicit (#632): the migrator role created by
+-- scripts/db/apply-migrations.sh is NOINHERIT (prod's migrator is INHERIT,
+-- rolinherit=true), and on PG16 a grant's inherit option defaults to the
 -- member's INHERIT attribute — so a plain GRANT gives membership without
 -- inherited privileges and the USAGE check below fails on any freshly
 -- built database. Prod passed originally because the grant had already
